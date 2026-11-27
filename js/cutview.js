@@ -260,7 +260,7 @@
           });
           if (!drawn) {
             // too small on screen to draw: a block in its colour
-            ctx.fillStyle = d.kind === 'person' ? '#3d7fd0' : d.kind === 'ahu' ? '#aab4bf' : d.kind === 'register' ? (look === 'return' ? '#7b8590' : '#dfe5ea') : def.color;
+            ctx.fillStyle = d.kind === 'person' ? '#3d7fd0' : d.kind === 'ahu' ? '#aab4bf' : d.kind === 'register' ? (look === 'return' ? '#7b8590' : '#dfe5ea') : (S.defOf(d) || def).color;
             ctx.beginPath(); ctx.roundRect(x0, y0, Math.max(3, x1 - x0), Math.max(3, y1 - y0), 2); ctx.fill();
             if (mode === 'heat') { ctx.fillStyle = 'rgba(255,90,42,0.45)'; ctx.fill(); } else if (mode === 'cool') { ctx.fillStyle = 'rgba(47,155,255,0.45)'; ctx.fill(); }
             ctx.strokeStyle = 'rgba(8,11,16,0.75)'; ctx.lineWidth = 1; ctx.stroke();
@@ -473,7 +473,7 @@
       if (dr.kind === 'device') {
         const d = dr.obj, dx = scene.dx, ds = Math.round((w.s - dr.start.s) / dx) * dx, dz = Math.round((w.z - dr.start.z) / stepZ) * stepZ;
         if (!dr.moved && Math.abs(ds) < 1e-9 && Math.abs(dz) < 1e-9) return;
-        const tall = S.deviceSpan(d.kind, g.depth)[1] - S.deviceSpan(d.kind, g.depth)[0];
+        const tall = S.deviceSpan(S.lookOf(d), g.depth)[1] - S.deviceSpan(S.lookOf(d), g.depth)[0];
         const nx = r4(g.alongX ? dr.x + ds : dr.x), ny = r4(g.alongX ? dr.y : dr.y + ds), nz = r4(Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, nx, ny) - tall, dr.z + dz)));
         if (nx === d.x && ny === d.y && d.z === nz) return;
         for (const en of dr.ends) S.setDuctEnd(en, r4(en.x + nx - dr.x), r4(en.y + ny - dr.y));

@@ -485,7 +485,7 @@
       if (dr.type === 'device') {
         let nx = this.clampX(sn(orig.x + ddx)), ny = this.clampY(sn(orig.y + ddy)), na = o.angle;
         // a thing that lives on a wall clicks to the wall it is dragged to (Alt lets go of the wall)
-        const m = e.altKey ? null : S.mountAt(scene, o.kind, orig.x + ddx, orig.y + ddy, this.isRoom(), { w: o.w, h: o.h });
+        const m = e.altKey ? null : S.mountAt(scene, S.lookOf(o), orig.x + ddx, orig.y + ddy, this.isRoom(), { w: o.w, h: o.h });
         if (m) { nx = m.x; ny = m.y; na = m.angle; }
         if (nx === o.x && ny === o.y && na === o.angle) return;
         o.x = nx; o.y = ny; o.angle = na;

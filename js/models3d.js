@@ -441,12 +441,142 @@
       k.cyl(bar, 0.012, low * 0.5, 'y', L / 2 + 0.025, -H / 2 + kick + low * 0.68, W * 0.4);
       k.cyl(bar, 0.012, up * 0.6, 'y', L / 2 + 0.025, H / 2 - up * 0.55, W * 0.4);
     },
+    // ---- everyday things by name (scene.js, NAMED): each fills the box its name gives it ----
+    // a bath fan: a slotted face plate flush in the ceiling, its housing and duct above it
+    bathfan(k) {
+      const { L, H, W } = k.c;
+      const white = k.mat(0xf2f4f6, 0.5), dark = k.mat(0x20242a, 0.7), galv = k.mat(0xb8c0c8, 0.4, 0.55);
+      k.box(white, L, 0.02, W, 0, -H / 2 + 0.01, 0);
+      for (let i = 0; i < 5; i++) k.box(dark, L * 0.78, 0.006, W * 0.07, 0, -H / 2 - 0.002, (i - 2) * W * 0.16);
+      if (k.c.plan) {
+        k.box(galv, L * 0.8, 0.17, W * 0.8, 0, H / 2 + 0.085, 0);
+        k.cyl(galv, 0.05, 0.45, 'x', L * 0.4 + 0.2, H / 2 + 0.1, 0);
+      }
+    },
+    // a range hood: a steel canopy with a filter and lamps underneath, and a chimney up the wall behind it
+    hood(k) {
+      const { L, H, W } = k.c;
+      const steel = k.mat(0xc9d0d7, 0.3, 0.7), dark = k.mat(0x1d2126, 0.7);
+      const lamp = k.mat(0xfff1d0, 0.4, 0, k.c.off ? null : { emissive: 0xffe2a8, emissiveIntensity: 0.6 });
+      k.box(steel, L, H * 0.42, W, 0, -H / 2 + H * 0.21, 0);
+      k.box(dark, L * 0.86, 0.008, W * 0.9, 0, -H / 2 - 0.003, 0);
+      for (const s of [-1, 1]) k.box(lamp, 0.07, 0.006, 0.07, L * 0.3, -H / 2 - 0.007, s * W * 0.3);
+      const up = H * 0.58 + (k.c.plan ? k.c.ceil : 0.3);
+      k.box(steel, L * 0.45, up, W * 0.36, -L * 0.27, -H / 2 + H * 0.42 + up / 2, 0);
+    },
+    // a shower: a tray, two glass sides, the pipe and head, and steam while it runs
+    shower(k) {
+      const { L, H, W } = k.c, T = k.T;
+      const tray = k.mat(0xe9edf0, 0.4), chrome = k.mat(0xb9c2cb, 0.2, 0.8);
+      const glass = k.mat(0xbfe3f5, 0.1, 0, { transparent: true, opacity: 0.2, depthWrite: false });
+      k.box(tray, L, 0.08, W, 0, -H / 2 + 0.04, 0);
+      k.box(glass, 0.012, H - 0.1, W, L / 2 - 0.006, 0.04, 0).userData.noShadow = true;
+      k.box(glass, L, H - 0.1, 0.012, 0, 0.04, W / 2 - 0.006).userData.noShadow = true;
+      k.cyl(chrome, 0.012, H * 0.9, 'y', -L / 2 + 0.05, -H * 0.05, 0);
+      k.cyl(chrome, 0.012, 0.26, 'x', -L / 2 + 0.17, H * 0.39, 0);
+      k.cyl(chrome, 0.07, 0.02, 'y', -L / 2 + 0.3, H * 0.38, 0);
+      if (k.c.off) return;
+      for (let i = 0; i < 6; i++) {
+        const puff = k.ball(new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false }), 0.1, 0, 0, 0);
+        puff.userData.noShadow = true; puff.visible = false; puff.renderOrder = 4;
+        k.mist.push({ mesh: puff, phase: i / 6, x: -L * 0.15, y: -H * 0.2 });
+      }
+    },
+    // a portable electric heater: a dark case with a glowing grille, on feet
+    spaceheater(k) {
+      const { L, H, W } = k.c;
+      const body = k.mat(0x2f343b, 0.5, 0.3), grille = k.glowing(k.mat(0x8a8f96, 0.5, 0.5), 1.2), acc = k.mat(0xff7a45, 0.5);
+      k.box(body, L, H * 0.9, W, 0, H * 0.05, 0);
+      k.box(grille, 0.01, H * 0.6, W * 0.8, L / 2 + 0.004, H * 0.08, 0);
+      for (const s of [-1, 1]) k.box(body, L * 1.25, H * 0.1, 0.04, 0, -H / 2 + H * 0.05, s * W * 0.35);
+      k.cyl(acc, 0.02, 0.012, 'y', 0, H / 2 + 0.004, W * 0.3);
+    },
+    // a window air conditioner: a case through the wall, louvres to the room, its coil outdoors
+    windowac(k) {
+      const { L, H, W } = k.c;
+      const body = k.glowing(k.mat(0xeef1f4, 0.5), 0.4), dark = k.mat(0x20242a, 0.7), slat = k.glowing(k.mat(0xc9d6e2, 0.5)), fins = k.mat(0x8a929b, 0.5, 0.5);
+      k.box(body, L, H, W, 0, 0, 0);
+      k.grille(dark, slat, 1, H * 0.1, H * 0.55, W * 0.86, 5);
+      k.box(dark, 0.008, H * 0.12, W * 0.5, L / 2 + 0.003, -H * 0.34, 0);
+      k.box(fins, 0.008, H * 0.8, W * 0.9, -L / 2 - 0.003, 0, 0);
+    },
+    // a clothes dryer: a white box with a round door, a control panel, and its vent pipe out of the back
+    dryer(k) {
+      const { L, H, W } = k.c;
+      const white = k.glowing(k.mat(0xf1f3f5, 0.4), 0.12), dark = k.mat(0x2a2f36, 0.5), glass = k.mat(0x39424d, 0.2, 0.3), bar = k.mat(0x9aa2ab, 0.3, 0.7), galv = k.mat(0xb8c0c8, 0.4, 0.55);
+      const r = Math.min(H, W) * 0.3;
+      k.box(white, L, H, W, 0, 0, 0);
+      k.cyl(bar, r, 0.02, 'x', L / 2 + 0.01, -H * 0.06, 0, null, null, 28);
+      k.cyl(glass, r * 0.78, 0.026, 'x', L / 2 + 0.012, -H * 0.06, 0, null, null, 28);
+      k.box(dark, 0.012, H * 0.1, W * 0.8, L / 2 + 0.004, H * 0.4, 0);
+      k.cyl(galv, 0.05, 0.22, 'x', -L / 2 - 0.1, -H * 0.3, 0);
+    },
+    // a television: a dark screen that is lit while it is on, on a low stand
+    tv(k) {
+      const { L, H, W } = k.c;
+      const dark = k.mat(0x14171b, 0.3, 0.3), wood = k.mat(0x6f5a44, 0.6);
+      const screen = k.mat(0x0c1016, 0.2, 0.1, k.c.off ? null : { emissive: 0x3a6ea8, emissiveIntensity: 0.6 });
+      k.box(dark, 0.04, H * 0.86, W, -L * 0.2, H * 0.07, 0);
+      k.box(screen, 0.006, H * 0.78, W * 0.96, -L * 0.2 + 0.024, H * 0.07, 0);
+      k.box(dark, 0.06, H * 0.12, W * 0.1, -L * 0.2, -H / 2 + H * 0.07, 0);
+      k.box(dark, L * 0.8, H * 0.03, W * 0.4, 0, -H / 2 + H * 0.015, 0);
+      if (k.c.plan && k.c.floor > 0.05) k.box(wood, Math.max(L, 0.4), k.c.floor, W * 1.05, 0.05, -H / 2 - k.c.floor / 2, 0);
+    },
+    // a desk with a computer: the tower underneath, a screen and a keyboard on top
+    computer(k) {
+      const { L, H, W } = k.c;
+      const wood = k.mat(0xb08a5a, 0.6), dark = k.mat(0x20242a, 0.5, 0.3);
+      const screen = k.mat(0x0c1016, 0.2, 0.1, k.c.off ? null : { emissive: 0x4c86c6, emissiveIntensity: 0.55 });
+      const top = -H / 2 + H * 0.63, legs = top + H / 2;
+      k.box(wood, L, 0.03, W, 0, top, 0);
+      for (const s of [-1, 1]) k.box(wood, L * 0.9, legs, 0.03, 0, -H / 2 + legs / 2, s * (W / 2 - 0.02));
+      k.box(dark, L * 0.6, legs * 0.62, 0.18, 0, -H / 2 + legs * 0.31, -W * 0.3);
+      k.box(dark, 0.03, H * 0.3, W * 0.45, -L * 0.2, top + 0.05 + H * 0.15, 0);
+      k.box(screen, 0.004, H * 0.26, W * 0.42, -L * 0.2 + 0.018, top + 0.05 + H * 0.15, 0);
+      k.box(dark, 0.05, 0.06, 0.1, -L * 0.2, top + 0.035, 0);
+      k.box(dark, L * 0.22, 0.012, W * 0.36, L * 0.15, top + 0.022, 0);
+    },
+    // a ceiling light: a rim against the ceiling and a glowing glass bowl
+    light(k) {
+      const { L, H, W } = k.c;
+      const rim = k.mat(0xdfe3e8, 0.4, 0.3), glass = k.mat(0xfff4d6, 0.4, 0, k.c.off ? null : { emissive: 0xffe6a8, emissiveIntensity: 0.9 });
+      const r = Math.min(L, W) / 2;
+      k.cyl(rim, r, H * 0.3, 'y', 0, H / 2 - H * 0.15, 0, null, null, 28);
+      const bowl = k.ball(glass, r * 0.9, 0, H * 0.2, 0); bowl.scale.y = (H * 0.7) / (r * 0.9); bowl.userData.noShadow = true;
+    },
+    // a tank water heater: the tank on its base, the water pipes on top, a flue to the ceiling
+    waterheater(k) {
+      const { L, H, W } = k.c;
+      const tank = k.glowing(k.mat(0xe4e7ea, 0.45, 0.1), 0.12), dark = k.mat(0x3a414b, 0.5, 0.4), cu = k.mat(0xb87333, 0.35, 0.7), galv = k.mat(0xb8c0c8, 0.4, 0.55);
+      const r = Math.min(L, W) / 2 * 0.95, up = k.c.plan ? k.c.ceil : 0.3;
+      k.cyl(tank, r, H * 0.9, 'y', 0, -H * 0.03, 0, null, null, 28);
+      k.cyl(dark, r * 1.02, H * 0.05, 'y', 0, -H / 2 + H * 0.025, 0, null, null, 28);
+      k.box(dark, 0.02, H * 0.12, r * 0.5, r, -H * 0.3, 0);
+      for (const s of [-1, 1]) k.cyl(cu, 0.012, H * 0.12, 'y', 0, H / 2 - H * 0.03, s * r * 0.5);
+      if (up > 0.02) k.cyl(galv, 0.04, up + H * 0.08, 'y', -r * 0.3, H / 2 + up / 2 - H * 0.04, 0);
+    },
+    // an open fireplace: brick with a mantel, the fire in its opening, a hearth, the chimney breast above
+    fireplace(k) {
+      const { L, H, W, d } = k.c;
+      const lit = !k.c.off && (d.power || 0) > 0;
+      const brick = k.mat(0x8a4b3a, 0.8), stone = k.mat(0xb9b2a6, 0.7), black = k.mat(0x15161a, 0.8);
+      const fire = k.mat(lit ? 0x40180a : 0x15161a, 0.4, 0, lit ? { emissive: 0xff6a1e, emissiveIntensity: 1 } : null);
+      if (lit) k.fire.push(fire);
+      const up = k.c.plan ? k.c.ceil : 0.4;
+      k.box(brick, L, H * 0.9, W, 0, -H * 0.05, 0);
+      k.box(stone, L * 1.15, H * 0.08, W * 1.06, L * 0.05, H / 2 - H * 0.04, 0);
+      k.box(black, 0.02, H * 0.5, W * 0.56, L / 2 + 0.002, -H / 2 + H * 0.27, 0);
+      k.box(fire, 0.012, H * 0.22, W * 0.4, L / 2 + 0.012, -H / 2 + H * 0.13, 0);
+      k.box(stone, L * 0.7, 0.03, W * 0.8, L / 2 + L * 0.35, -H / 2 + 0.015, 0);
+      if (up > 0.02) k.box(brick, L * 0.9, up, W * 0.5, -L * 0.05, H / 2 + up / 2, 0);
+    },
   };
 
   // Build the model of one device into group g. c: { L, H, W, plan, upright, floor, ceil, off, d }.
   function build(T, g, d, c) {
     const k = new Kit(T, g, Object.assign({ d, off: d.on === false }, c));
-    const fn = BUILD[d.kind];
+    // (by the name it goes by; a named thing with no shape of its own takes the shape of its plain kind)
+    const S = window.AirScene, look = S.lookOf(d), fn = BUILD[look] || BUILD[S.baseOf(look)];
     if (fn) fn(k);
     else k.box(k.mat(0x9aa3ad), c.L, c.H, c.W, 0, 0, 0);
     g.traverse((o) => {

@@ -73,6 +73,51 @@
   const pulse = (t, speed) => 0.5 + 0.5 * Math.sin(t * speed);
 
   const ART = {
+    // ---- everyday things by name (the rest take the picture of their plain kind) ----
+    bathfan(ctx, w, h) {
+      body(ctx, w, h, '#eef1f4', 2);
+      ctx.strokeStyle = 'rgba(40,50,62,0.75)'; ctx.lineWidth = 1; ctx.beginPath();
+      for (let i = 1; i <= 4; i++) { const y = -h / 2 + i * h / 5; ctx.moveTo(-w / 2 + 2, y); ctx.lineTo(w / 2 - 2, y); }
+      ctx.stroke();
+    },
+    hood(ctx, w, h) {
+      // (it hangs over the range: seen through, so the range underneath still shows)
+      ctx.save(); ctx.globalAlpha *= 0.62;
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#aeb7c0', '#e3e8ed'), 2);
+      ctx.restore();
+      ctx.strokeStyle = 'rgba(40,50,62,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(-w / 2 + 2.5, -h / 2 + 2.5, w - 5, h - 5);
+    },
+    shower(ctx, w, h) {
+      body(ctx, w, h, '#e4edf3', 2);
+      ctx.strokeStyle = 'rgba(70,110,140,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(-w / 2 + 2.5, -h / 2 + 2.5, w - 5, h - 5);
+      ctx.fillStyle = '#6b7783'; ctx.beginPath(); ctx.arc(0, 0, Math.max(1.5, Math.min(w, h) * 0.07), 0, 7); ctx.fill();
+      ctx.fillStyle = '#9aa6b2'; ctx.beginPath(); ctx.arc(-w / 2 + Math.max(3, w * 0.2), 0, Math.max(2, Math.min(w, h) * 0.12), 0, 7); ctx.fill();
+    },
+    dryer(ctx, w, h) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#dfe4e9', '#f8fafb'), 2);
+      ctx.strokeStyle = 'rgba(70,82,96,0.85)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, 0, Math.min(w, h) * 0.3, 0, 7); ctx.stroke();
+    },
+    waterheater(ctx, w, h) {
+      const r = Math.min(w, h) / 2;
+      ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 6; ctx.fillStyle = '#e4e7ea'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = INKY; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r - 0.5, 0, 7); ctx.stroke();
+      ctx.fillStyle = '#b87333'; for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(0, s * r * 0.45, Math.max(1.2, r * 0.14), 0, 7); ctx.fill(); }
+    },
+    tv(ctx, w, h, d) {
+      body(ctx, w, h, '#14171b', 1.5);
+      if (d.on) { const b = Math.max(1.5, w * 0.3); ctx.fillStyle = 'rgba(90,150,220,0.85)'; ctx.fillRect(w / 2 - b - 0.5, -h / 2 + 1.5, b, h - 3); }
+    },
+    computer(ctx, w, h) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#b08a5a', '#c9a676'), 2);
+      ctx.fillStyle = '#20242a'; ctx.fillRect(-w * 0.28, -h * 0.22, Math.max(2, w * 0.12), h * 0.44);
+      ctx.fillStyle = '#3a414b'; ctx.fillRect(w * 0.08, -h * 0.16, w * 0.2, h * 0.32);
+    },
+    light(ctx, w, h, d) {
+      const r = Math.min(w, h) / 2;
+      ctx.save(); if (d.on) { ctx.shadowColor = 'rgba(255,230,160,0.95)'; ctx.shadowBlur = 10; }
+      ctx.fillStyle = d.on ? '#fff1c9' : '#c9ccd0'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill(); ctx.restore();
+      ctx.strokeStyle = INKY; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r - 0.5, 0, 7); ctx.stroke();
+    },
     // radiator / electric heater: pale metal with fins, glowing when it is giving heat
     heater(ctx, w, h, d, t, mode) {
       const vert = h >= w;
@@ -1240,7 +1285,7 @@
     }
 
     drawDevice(ctx, d, sx, sy, sc, alpha, mode) {
-      const def = S.DEVICES[d.kind], w = d.w * sc, h = d.h * sc;
+      const look = S.lookOf(d), def = S.DEVICES[look] || S.DEVICES[d.kind], w = d.w * sc, h = d.h * sc;
       if (d.kind === 'sensor') {
         // a sensor is a dot in its chart colour with a light ring, so it reads on any background
         const r = Math.max(5, Math.min(w, h) / 2);
@@ -1257,7 +1302,7 @@
       ctx.save();
       ctx.translate(sx, sy); ctx.rotate(d.angle * Math.PI / 180);
       ctx.globalAlpha = alpha * (d.on ? 1 : 0.45);
-      const art = ART[d.kind];
+      const art = ART[look] || ART[S.baseOf(look)];
       if (art && Math.min(w, h) >= 4) art(ctx, w, h, d, this.animT || 0, mode, this.sideView);
       else {
         // too small to draw in detail: a plain block in the device's colour

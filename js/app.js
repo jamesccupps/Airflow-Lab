@@ -22,6 +22,7 @@
     shadows: true,              // shadows in the 3D view
     cloud: true,                // 3D air drawn through the rooms in the 3D view
     ceilingShow: true,          // in the 3D view, a see-through ceiling over the rooms (ducts run above it)
+    folded: {},                 // groups of the list of things on the left that are folded shut
     wallsFade: true,            // in the 3D view, walls between the eye and the rooms turn to glass when seen from the side
     gpu3: true,                 // run 3D air on the graphics card when the browser can
   };
@@ -296,7 +297,7 @@
   function autosave() { try { localStorage.setItem(STORE_KEY, lastCommitted); } catch (e) { /* storage may be off */ } }
   function savePrefs() {
     try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow }));
+      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow, folded: state.folded }));
     } catch (e) { /* ignore */ }
   }
   // Call after any finished change to the layout.
@@ -657,7 +658,7 @@
       case 'fan': return fmt.flow(deviceFlow(d));
       case 'supply': return fmt.flow(d.flow) + ' at ' + fmt.temp(d.temp, 0);
       case 'exhaust': return fmt.flow(-d.flow);
-      case 'smoke': return d.smoke + ' g/s';
+      case 'smoke': return d.as === 'range' ? fmt.power(d.power) : d.smoke > 0 ? d.smoke + ' g/s' : '';
       case 'sensor': return fmt.q(state.chartQ, sensorRead(d, state.chartQ));
       default: return '';
     }
@@ -665,7 +666,7 @@
   function describe(d) {
     const v = deviceValue(d);
     if (d.kind === 'register') { const t = registerTerm(d); return (!t ? 'Register' : t.tree.side === 'R' ? 'Return' : 'Supply') + ' · ' + (d.on ? v : 'shut'); }
-    return (d.kind === 'sensor' ? d.name : S.DEVICES[d.kind].label) + (v ? ' · ' + v : '') + (d.on ? '' : ' (off)');
+    return (d.kind === 'sensor' ? d.name : S.defOf(d).label) + (v ? ' · ' + v : '') + (d.on ? '' : ' (off)');
   }
   // Air through an open window or door, as "in / out" of the room where that makes sense.
   function openingAir(o) {
@@ -947,8 +948,8 @@
       actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
     }
-    title.textContent = def.label;
-    body.append(el('p', 'hintline', def.what));
+    title.textContent = S.defOf(obj).label;
+    body.append(el('p', 'hintline', S.defOf(obj).what));
     // how high it sits (floor-plan layouts): shown by the Side view and 3D, and used by 3D air
     const heightField = () => {
       if (!plan) return;
@@ -1024,6 +1025,10 @@
         set('fw', fmt.power(sys.fanW));
       };
       liveSel();
+    }
+    if (obj.kind === 'ceilfan' && sc.mode === 'plan' && !state.sim3) {
+      body.append(el('p', 'hintline warn', 'With flat air it does nothing: a ceiling fan stirs the air up and down. Turn on 3D air to see it work.'));
+      actionRow(body, [['Turn on 3D air', () => { sc.air3d = true; sc.air3dFine = false; commit(); makeSim(); state.dirty = false; refreshAll(); toast('3D air is on: warm air now rises, and the ceiling fan pushes it back down.', 5000); }, 'primary', 'Turn on 3D air|Air that also moves up and down. The same as "Air moves: In 3D" under Conditions.']]);
     }
     // what it connects to, and the quick way to connect it
     if (sc.mode === 'plan' && obj.kind === 'ahu') {
@@ -1144,6 +1149,78 @@
     sensor: 'Click where you want to measure. Its readings appear in the sensor chart at the bottom.',
     measure: 'Drag between two points to see how far apart they are. It clicks to wall ends. Esc clears it.',
   };
+  // ---- the list of things to place, on the left: by what they are called, in groups that fold ----
+  const ICON = {
+    radiator: '<path d="M5 6v12M9 6v12M13 6v12M17 6v12M3 8h16M3 16h16M19 10h2"/>',
+    spaceheater: '<rect x="6" y="5" width="12" height="13" rx="2"/><path d="M9 9h6M9 12h6M9 15h6M7 21h10"/>',
+    baseboard: '<rect x="2" y="11" width="20" height="6" rx="1.5"/><path d="M6 11v6M10 11v6M14 11v6M18 11v6M13 2l-3 4h3l-2 3"/>',
+    hwbaseboard: '<rect x="2" y="11" width="20" height="6" rx="1.5"/><path d="M6 11v6M10 11v6M14 11v6M18 11v6M12 2c1.6 2 2.4 3 2.4 4.2a2.4 2.4 0 0 1-4.8 0C9.6 5 10.4 4 12 2z"/>',
+    radiant: '<path d="M4 6h16v4H4v4h16v4H4"/>',
+    stove: '<rect x="5" y="9" width="14" height="11" rx="1.5"/><path d="M9 9V3M9 13h6v4H9z"/>',
+    fireplace: '<path d="M4 20V8h16v12M2 8h20M8 20v-6a4 4 0 0 1 8 0v6M12 19c-1.5-1-1.5-2.5 0-4 1.5 1.5 1.5 3 0 4z"/>',
+    heatpump: '<rect x="3" y="5" width="18" height="8" rx="2"/><path d="M7 17c0 1.5-1 1.5-1 3M12 17c0 1.5-1 1.5-1 3M17 17c0 1.5-1 1.5-1 3M6 10h12"/>',
+    windowac: '<rect x="3" y="6" width="18" height="12" rx="1.5"/><path d="M6 10h9M6 13h9M18 10v3M3 21h18"/>',
+    cooler: '<path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"/>',
+    ahu: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="12" r="3.5"/><path d="M15 8v8M18 8v8"/>',
+    duct: '<path d="M3 9h11a3 3 0 0 1 3 3v9M3 15h8v6"/><path d="M6 9v6M10 9v6" stroke-width="1"/>',
+    register: '<rect x="4" y="7" width="16" height="10" rx="1.5"/><path d="M7 10l2 4M11 10l2 4M15 10l2 4"/>',
+    ceilfan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c-1-5 5-6 4-2M14 12c5-1 6 5 2 4M12 14c1 5-5 6-4 2M10 12c-5 1-6-5-2-4"/>',
+    fan: '<path d="M3 7h12M3 12h17M3 17h12M16 8l4 4-4 4"/>',
+    bathfan: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12h8M8 15h8"/>',
+    hood: '<path d="M9 3h6v6l5 6v3H4v-3l5-6zM4 15h16"/>',
+    exhaust: '<path d="M19 4v16" stroke-width="3.5"/><path d="M4 12h11M11 8l4 4-4 4"/>',
+    supply: '<path d="M5 4v16" stroke-width="3.5"/><path d="M9 12h11M16 8l4 4-4 4"/>',
+    shower: '<path d="M5 20V8a4 4 0 0 1 8 0M9 9h8M10 12v2M13 12v3M16 12v2M11.5 16v2M14.5 17v2"/>',
+    humid: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11zM9 14h6M12 11v6"/>',
+    dehum: '<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11zM9 14h6"/>',
+    person: '<circle cx="12" cy="7.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+    range: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M4 9h16M8 6h.01M12 6h.01M16 6h.01"/><rect x="7.5" y="12" width="9" height="6" rx="1"/>',
+    fridge: '<rect x="6" y="3" width="12" height="18" rx="1.5"/><path d="M6 10h12M9 6v2M9 13v3"/>',
+    dryer: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><circle cx="12" cy="13" r="4.5"/><path d="M7 6h3"/>',
+    tv: '<rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 21h8M12 17v4"/>',
+    computer: '<rect x="3" y="4" width="13" height="9" rx="1"/><path d="M2 17h16M9.5 13v4"/><rect x="18" y="8" width="4" height="12" rx="1"/>',
+    light: '<path d="M8 14a6 6 0 1 1 8 0c-.8.8-1 1.5-1 2.5H9c0-1-.2-1.7-1-2.5zM9.5 20h5"/>',
+    waterheater: '<rect x="7" y="5" width="10" height="16" rx="3"/><path d="M10 5V2M14 5V2M10 15h4"/>',
+    rack: '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M8 8h8M8 12h8M8 16h8"/>',
+    appliance: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',
+    smoke: '<path d="M7 18a4 4 0 0 1 .5-8A5 5 0 0 1 17 9.5a4.3 4.3 0 0 1 0 8.5z"/>',
+    sensor: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/>',
+  };
+  const THINGS = [
+    ['Heating', ['radiator', 'spaceheater', 'baseboard', 'hwbaseboard', 'radiant', 'stove', 'fireplace']],
+    ['Cooling', ['heatpump', 'windowac', 'cooler']],
+    ['Ducted system', ['ahu', 'duct', 'register']],
+    ['Fans and vents', ['ceilfan', 'fan', 'bathfan', 'hood', 'exhaust', 'supply']],
+    ['Moisture', ['shower', 'humid', 'dehum']],
+    ['In the room', ['person', 'range', 'fridge', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
+    ['Measure', ['sensor']],
+  ];
+  const DUCT_TIP = 'Duct (J)|Click the front of an air handler (supply) or its back (return), then click point to point to a room. Double-click to finish: the run ends in a register.';
+  function buildPalette() {
+    const nav = $('tools');
+    for (const [cap, ids] of THINGS) {
+      const head = el('button', 'cap fold', cap); head.type = 'button'; head.dataset.group = cap;
+      head.setAttribute('aria-expanded', state.folded[cap] ? 'false' : 'true');
+      nav.append(head);
+      for (const id of ids) {
+        const def = S.DEVICES[id], b = el('button', 'item'); b.type = 'button'; b.dataset.tool = id; b.dataset.group = cap;
+        b.dataset.tip = id === 'duct' ? DUCT_TIP : def.label + (def.key ? ' (' + def.key + ')' : '') + '|' + def.what;
+        b.innerHTML = '<svg viewBox="0 0 24 24">' + (ICON[id] || ICON.appliance) + '</svg>';
+        b.append(el('span', null, id === 'duct' ? 'Duct' : def.short || def.label));
+        b.hidden = !!state.folded[cap];
+        nav.append(b);
+      }
+    }
+  }
+  // Show each group folded or open, the way state.folded says.
+  function applyFolds() {
+    for (const n of $('tools').querySelectorAll('[data-group]')) {
+      const shut = !!state.folded[n.dataset.group];
+      if (n.classList.contains('cap')) n.setAttribute('aria-expanded', shut ? 'false' : 'true'); else n.hidden = shut;
+    }
+  }
+  function foldGroup(cap) { state.folded[cap] = !state.folded[cap]; applyFolds(); savePrefs(); }
+
   // ---- the tool card: what the picked tool makes and how to use it, written over the picture ----
   const ON_WALL = ['Click a wall', 'or drag along the wall to set its width'];
   const MOUNT_STEPS = {
@@ -1170,6 +1247,9 @@
     register: { what: 'The grille at the end of a duct. It does nothing until a duct from an air handler reaches it.', then: 'Drawing a duct puts one at its loose end, so this tool is rarely needed.' },
     ahu: { then: 'Next: click it and use "Run a supply duct", or pick Duct.' },
     heatpump: { then: 'It needs no ducts.' },
+    hood: { then: 'Place the Range first, then the hood on the wall over it.' },
+    bathfan: { then: 'Add a Shower to see the steam it clears.' },
+    ceilfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions (or use the button in its settings once it is placed).') },
     sensor: { then: 'Its readings appear in the sensor chart at the bottom.' },
     radiant: { then: 'Set its size with Depth and Width once it is placed.' },
   };
@@ -1180,7 +1260,8 @@
     let steps = help.steps || [], keys = help.keys || 'Esc cancels';
     if (def) {
       const m = S.MOUNT[t];
-      steps = state.cutView ? ['Click where it goes: on the line of the cut, at that height'] : slice3d ? ['Click the back of the slice where it goes'] : m ? MOUNT_STEPS[m] : ['Click where it goes'];
+      steps = state.cutView ? ['Click where it goes: on the line of the cut, at that height'] : slice3d ? ['Click the back of the slice where it goes']
+        : S.ON_CEILING[t] ? [state.view3d ? 'Click the spot on the ceiling where it goes' : 'Click where it goes: it is put on the ceiling there'] : m ? MOUNT_STEPS[m] : ['Click where it goes'];
       keys = (state.cutView || slice3d ? '' : 'R turns it · ' + (m ? 'Alt frees it from the wall · ' : '')) + 'Esc cancels';
     }
     card.textContent = '';
@@ -1398,7 +1479,7 @@
           rows.push(['tip-hint', erase ? 'Click to remove it' : 'Click to change it · double-click to ' + (o.on ? 'shut' : 'open') + ' it']);
           return rows;
         }
-        const def = S.DEVICES[o.kind], rows = [['tip-title', (o.kind === 'sensor' ? 'Sensor ' + o.name : def.label) + (o.on ? '' : ' (switched off)')], ['tip-line', def.what]];
+        const def = S.defOf(o), rows = [['tip-title', (o.kind === 'sensor' ? 'Sensor ' + o.name : def.label) + (o.on ? '' : ' (switched off)')], ['tip-line', def.what]];
         if (o.kind === 'sensor') rows.push(['tip-line', QS.map((q) => fmt.q(q, sensorRead(o, q))).filter((t) => t !== '–').join(' · ')]);
         else {
           const u = o.on ? unitOf(o) : null, v = deviceValue(o);
@@ -1679,7 +1760,12 @@
   app.frame = frame;       // one turn of the main loop (for checking the page while it is not on screen)
   window.Lab = app;
 
-  $('tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { app.editor.cancel(true); toolPicked(b.dataset.tool); setTool(b.dataset.tool); } });
+  buildPalette();
+  $('tools').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.classList.contains('cap')) { foldGroup(b.dataset.group); return; }
+    app.editor.cancel(true); toolPicked(b.dataset.tool); setTool(b.dataset.tool);
+  });
   $('viewSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !b.disabled) setShow(b.dataset.show); });
   $('btnPlay').addEventListener('click', () => setPlaying(!state.playing));
   $('btnReset').addEventListener('click', resetSim);
@@ -1745,7 +1831,7 @@
     add('#8fc7f2', 'Window');
     add('#b98b5c', 'Door');
     add('#3a424c', 'Vent');
-    for (const k in S.DEVICES) add(k === 'sensor' ? PALETTE[0] : S.DEVICES[k].color, S.DEVICES[k].label);
+    for (const k in S.DEVICES) if (!S.DEVICES[k].base) add(k === 'sensor' ? window.AirChart.PALETTE[0] : S.DEVICES[k].color, S.DEVICES[k].label);
   }
   // a list that was just used should not keep the keyboard either, or the tool keys stop working
   document.addEventListener('change', (e) => { if (e.target && e.target.tagName === 'SELECT') e.target.blur(); });
@@ -1767,6 +1853,7 @@
     if (typeof p.cloud === 'boolean') state.cloud = p.cloud;
     if (typeof p.wallsFade === 'boolean') state.wallsFade = p.wallsFade;
     if (typeof p.ceiling === 'boolean') state.ceilingShow = p.ceiling;
+    if (p.folded && typeof p.folded === 'object') { for (const k in p.folded) if (p.folded[k] === true) state.folded[k] = true; applyFolds(); }
     if (typeof p.gpu3 === 'boolean') state.gpu3 = p.gpu3;
     // (the 3D view always starts off: it is switched on with its button)
   } catch (e) { /* ignore */ }

@@ -47,6 +47,13 @@ known limit. This file is what to keep in mind when changing or publishing it.
   puts a floor under the divergence: do not tighten its tolerance.
 - `js/scene.js`: the layout (walls, openings, devices, ducts, roof, weather), materials with R-values, thermostat
   control, room readings and the example layouts. `rasterize` turns a layout into a grid.
+- Everyday things (a bath fan, a range hood, a radiator, a shower) are `NAMED` in `scene.js`: each is one of
+  the plain kinds with its own size, settings and name. A placed one keeps the plain kind in `kind` (the physics
+  goes by that) and its name in `as`; `S.lookOf(d)` / `S.defOf(d)` give the name and its definition, and the
+  label, the 3D shape (`models3d.js`), the Side view drawing (`elevation.js`), the floor-plan picture
+  (`render.js`), the height (`deviceSpanOf`) and the wall magnet (`MOUNT`) all go by the name, falling back to
+  the plain kind. A new everyday thing is an entry in `NAMED`, a height, an icon and a place in `THINGS`
+  (`app.js`), and a shape in each of the three drawing files.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice
   and meltwater of a building drawn from above. The air solvers hand the roof joules and get temperatures back, so
   the books balance.

@@ -104,5 +104,36 @@ console.log('D6. ceiling fan in 3D air');
   check('it stirs the warm air under the ceiling back down', still.spread > 5 && stirred.spread < 0.3 * still.spread && stirred.speed > 0.5, `floor to ceiling: ${still.spread.toFixed(1)} K without it, ${stirred.spread.toFixed(1)} K with it after 90 s`);
 }
 
+console.log('D7. everyday things by name');
+{
+  // a bathroom with a shower and its fan, and a range with its hood, placed by their names
+  const scene = room({ tout: 0, tinit: 20 }, (s) => {
+    S.addDevice(s, 'bathfan', 6, 4, 0); S.addDevice(s, 'shower', 8.4, 2.6, 180);
+    S.addDevice(s, 'range', 4, 2.4, 90, { on: false }); S.addDevice(s, 'hood', 4, 2.4, 90, { on: false });
+    S.addDevice(s, 'radiator', 5, 5.7, 270, { on: false });
+  });
+  const by = (as) => scene.devices.find((d) => d.as === as), dp = scene.depth;
+  check('a named thing is its plain kind with a name, and keeps both through a save and open',
+    by('bathfan').kind === 'exhaust' && by('hood').kind === 'exhaust' && by('radiator').kind === 'heater' && by('shower').kind === 'smoke' && by('range').kind === 'smoke'
+    && S.defOf(by('bathfan')).label === 'Bath fan' && S.defOf(by('radiator')).label === 'Radiator',
+    scene.devices.map((d) => d.as + ' = ' + d.kind).join(', '));
+  const fan = S.deviceSpan(by('bathfan'), dp), hood = S.deviceSpan(by('hood'), dp), range = S.deviceSpan(by('range'), dp);
+  check('the bath fan is in the ceiling, and the hood hangs over the range with room to cook under it', fan[0] > dp - 0.1 && hood[0] - range[1] > 0.5 && hood[1] < dp,
+    `fan at ${fan[0].toFixed(2)} m under a ${dp.toFixed(2)} m ceiling; range top ${range[1].toFixed(2)} m, hood from ${hood[0].toFixed(2)} m`);
+  check('they come with their own settings', Math.abs(by('bathfan').flow + 0.03776) < 1e-9 && Math.abs(by('hood').flow + 0.1416) < 1e-9 && by('radiator').tstat === true && by('shower').moist === 4e-4 && by('shower').smoke === 0);
+  // the fan and the shower at work in the flat model
+  const sim = S.createSim(scene);
+  for (let k = 0; k < 400; k++) { S.control(sim, DT); sim.step(DT); }
+  const cells = sim.rooms[0], vol = cells.length * sim.dx * sim.dx * sim.depth, drawn = sim.leak[cells[0]] * vol;
+  check('what the bath fan takes out, outdoor air replaces', Math.abs(drawn / 0.03776 - 1) < 0.02, `${(drawn * 2118.88).toFixed(1)} CFM drawn in for 80 CFM out`);
+  const w0 = roomWater(sim), t0 = sim.time;
+  run(scene, sim, 120);
+  check('the shower puts water into the air', roomWater(sim) > w0 + 0.01, `${((roomWater(sim) - w0) * 1000).toFixed(0)} g more in the air after ${(sim.time - t0).toFixed(0)} s, with the fan running`);
+  // a thing that belongs on a wall goes to the wall
+  const m = S.mountAt(scene, 'hood', 5, 2.5, null), wm = S.mountAt(scene, 'windowac', 3.3, 4, null);
+  check('a hood clicks flat onto the wall behind the range, a window unit into the wall', m && m.how === 'on' && Math.abs(m.y - (2 + 0.1 + 0.3)) < 1e-6 && m.angle === 90 && wm && wm.how === 'in' && Math.abs(wm.x - 3) < 1e-6,
+    m && wm ? `hood centre ${m.y.toFixed(2)} m, facing ${m.angle}; window unit on the wall line at x = ${wm.x.toFixed(2)} m` : 'no wall found');
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

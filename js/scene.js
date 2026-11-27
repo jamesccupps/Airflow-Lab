@@ -80,18 +80,18 @@
 
   // w is the size along the device's direction (angle), h the size across it, both in grid units.
   const DEVICES = {
-    heater: { label: 'Heater', key: 'H', color: '#ff7a45', w: 2, h: 8, fields: ['power', 'tstat'], defaults: { power: 1500, tstat: false, setpoint: 21.111 }, what: 'Adds heat to the air around it.' },
-    cooler: { label: 'Cooler', key: 'C', color: '#4fb3ff', w: 2, h: 8, fields: ['cooling', 'tstat'], defaults: { power: -1758, tstat: false, setpoint: 23.889 }, what: 'Takes heat out of the air around it.' },
+    heater: { label: 'Heater', color: '#ff7a45', w: 2, h: 8, fields: ['power', 'tstat'], defaults: { power: 1500, tstat: false, setpoint: 21.111 }, what: 'Adds heat to the air around it.' },
+    cooler: { label: 'Portable air conditioner', short: 'Portable AC', key: 'C', color: '#4fb3ff', w: 2, h: 8, fields: ['cooling', 'tstat'], defaults: { power: -1758, tstat: false, setpoint: 23.889 }, what: 'A room air conditioner on a stand. It takes heat out of the air around it and sends that heat outdoors.' },
     fan: { label: 'Fan', key: 'F', color: '#c3ccd8', w: 2, h: 6, fields: ['speed', 'cfm'], directional: true, defaults: { speed: 3.048 }, what: 'Pushes air the way its arrow points.' },
     supply: { label: 'Supply vent', key: 'S', color: '#5fd4c4', w: 2, h: 6, fields: ['flow', 'temp', 'rh', 'throw'], directional: true, defaults: { flow: 0.09439, temp: 12.778, speed: 1.524, rh: 50 }, what: 'Blows fresh air into the room at a set temperature.' },
-    exhaust: { label: 'Exhaust', key: 'X', color: '#c78bff', w: 2, h: 6, fields: ['exflow'], defaults: { flow: -0.09439 }, what: 'Pulls air out of the room.' },
+    exhaust: { label: 'Wall exhaust fan', key: 'X', color: '#c78bff', w: 2, h: 6, fields: ['exflow'], defaults: { flow: -0.09439 }, what: 'A fan that pulls air out of the room. Set in an outside wall it blows outdoors, and outdoor air comes in elsewhere to replace it.' },
     smoke: { label: 'Smoke source', key: 'M', color: '#a9b1bb', w: 4, h: 4, fields: ['smoke', 'power', 'moist'], defaults: { smoke: 0.2, power: 500, moist: 0 }, what: 'Gives off smoke and some heat, like a stove or a fire.' },
     person: { label: 'Person', key: 'P', color: '#ffd166', w: 4, h: 6, fields: ['power', 'co2', 'moist'], defaults: { power: 75, co2: 0.0052, moist: 1.4e-5 }, what: 'Gives off body heat, moisture and CO₂.' },
     rack: { label: 'Server rack', key: 'K', color: '#8d97ff', w: 10, h: 6, fields: ['power', 'speed', 'cfm'], directional: true, defaults: { power: 2000, speed: 1.524 }, what: 'Gives off heat and blows air through itself the way its arrow points.' },
     heatpump: { label: 'Heat pump', key: 'U', color: '#35c9a5', w: 2, h: 8, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 3517, setpoint: 21.111, mode: 'auto', thru: 0.18878, jet: 3.556 }, what: 'Ductless heat pump head. Heats or cools the air it blows out to hold its room at the set temperature.' },
     ahu: { label: 'Air handler', key: 'A', color: '#4aa3df', w: 6, h: 12, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 10551, setpoint: 21.111, mode: 'auto', thru: 0.56634, jet: 4.064, fan: 100, filter: 'm8', sense: -1 }, what: 'Blower and coil. Pulls air in at the back, heats or cools it, and blows it out the front to hold the set temperature. Run ducts from its front to supply registers and from its back to return grilles, or leave it bare to work on the room it stands in.' },
     register: { label: 'Register', key: 'Y', color: '#7fd0c2', w: 2, h: 4, fields: [], directional: true, defaults: {}, what: 'The end of a duct. On the supply side of an air handler it blows air into the room the way its arrow points; on the return side it draws room air back to the unit.' },
-    baseboard: { label: 'Baseboard heater', color: '#f2a35e', w: 2, h: 14, fields: ['power', 'tstat'], defaults: { power: 1000, tstat: true, setpoint: 21.111 }, what: 'A long, low electric or hot-water heater along the foot of a wall.' },
+    baseboard: { label: 'Electric baseboard', color: '#f2a35e', w: 2, h: 14, fields: ['power', 'tstat'], defaults: { power: 1000, tstat: true, setpoint: 21.111 }, what: 'An electric baseboard heater along the foot of a wall, on its own thermostat. About 250 W for every foot of length.' },
     radiant: { label: 'Heated floor', color: '#e58a4a', w: 20, h: 20, fields: ['capacity', 'setpoint'], thermostat: true, store: true, defaults: { capacity: 2000, setpoint: 21.111, mode: 'heat' }, what: 'Tubing or cable in the floor. It warms the floor, and the floor warms the room, slowly and evenly. Set its size with Depth and Width.' },
     stove: { label: 'Wood stove', color: '#3a3f47', w: 6, h: 6, fields: ['power', 'exflow'], defaults: { power: 4000, flow: -0.01416 }, what: 'Gives off a lot of heat and sends room air up its chimney, which pulls outdoor air into the house to replace it.' },
     ceilfan: { label: 'Ceiling fan', color: '#d9c9a8', w: 12, h: 12, fields: ['speed'], directional: true, defaults: { speed: 1.0 }, what: 'Pushes air down from the ceiling and so stirs warm air back to the floor. It needs air that can move up and down: 3D air in a floor plan, or a side view (turn it to point down).' },
@@ -101,11 +101,52 @@
     sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
   };
   const MAX_SENSORS = 8;
+
+  // Everyday things by name. Each is one of the kinds above with its own size, settings, height and
+  // looks: a bath fan is an exhaust in the ceiling, a range hood an exhaust over the range, a shower a
+  // source of steam. A thing placed from one of these keeps the plain kind (the physics goes by that)
+  // and carries its name in `as`; the tool, the label, the picture and the height go by the name.
+  const NAMED = {
+    // heating
+    radiator: { base: 'heater', key: 'H', label: 'Radiator', w: 2, h: 8, defaults: { power: 1500, tstat: true }, what: 'A hot-water or steam radiator on a thermostat. The air it warms rises, which is why radiators stand under windows. The boiler and its pipes are not drawn.' },
+    spaceheater: { base: 'heater', label: 'Space heater', w: 2, h: 4, defaults: { power: 1500, tstat: false }, what: 'A portable electric heater: 1,500 W on high.' },
+    hwbaseboard: { base: 'baseboard', label: 'Hot-water baseboard', w: 2, h: 18, defaults: { power: 1000, tstat: true }, what: 'A hot-water (hydronic) baseboard: fin tube along the foot of a wall, fed by a boiler. About 550 BTU/h for every foot of length. The boiler and its pipes are not drawn.' },
+    fireplace: { base: 'stove', label: 'Fireplace', w: 4, h: 12, defaults: { power: 2500, flow: -0.118 }, what: 'An open fireplace. It warms the room some and sends a lot of room air up the chimney, which pulls outdoor air into the house.' },
+    // cooling
+    windowac: { base: 'cooler', label: 'Window air conditioner', short: 'Window AC', w: 4, h: 6, defaults: { power: -2345, tstat: true }, what: 'A window air conditioner, 8,000 BTU/h, set in a wall or window. Its heat goes outdoors.' },
+    // fans and vents
+    bathfan: { base: 'exhaust', label: 'Bath fan', color: '#b9a6ef', w: 4, h: 4, defaults: { flow: -0.03776 }, what: 'A ceiling exhaust fan, as in a bathroom: 80 CFM out through a duct to outdoors. Outdoor air comes in elsewhere to replace it.' },
+    hood: { base: 'exhaust', label: 'Range hood', color: '#aeb7c0', w: 6, h: 8, defaults: { flow: -0.1416 }, what: 'A kitchen exhaust hood: 300 CFM to outdoors. Put it over a Range to catch its heat, steam and smoke.' },
+    // water in the air
+    shower: { base: 'smoke', label: 'Shower', color: '#9fd0ea', w: 8, h: 8, defaults: { smoke: 0, power: 600, moist: 4e-4 }, what: 'A hot shower running: a lot of steam and some heat. A bath fan carries the steam out, given a way for house air to come in (an open door).' },
+    // in the room
+    range: { base: 'smoke', label: 'Range', w: 6, h: 8, defaults: { smoke: 0.02, power: 1500, moist: 2e-4 }, what: 'A kitchen range with something cooking: heat, steam and a little smoke.' },
+    fridge: { base: 'appliance', label: 'Refrigerator', w: 8, h: 8, defaults: { power: 150 }, what: 'A refrigerator: the heat it takes out of the food, and its own electricity, end up in the room.' },
+    dryer: { base: 'stove', label: 'Clothes dryer', color: '#e3e8ee', w: 6, h: 6, defaults: { power: 500, flow: -0.0708 }, what: 'A vented clothes dryer. It warms the room a little and blows 150 CFM of room air outdoors, which outdoor air replaces.' },
+    tv: { base: 'appliance', label: 'Television', color: '#3a414b', w: 2, h: 12, defaults: { power: 120 }, what: 'A television: its electricity ends up as heat in the room.' },
+    computer: { base: 'appliance', label: 'Computer', color: '#b08a5a', w: 6, h: 12, defaults: { power: 200 }, what: 'A desk with a computer and screen: about 200 W of heat.' },
+    light: { base: 'appliance', label: 'Ceiling light', color: '#fff1c9', w: 4, h: 4, defaults: { power: 60 }, what: 'A ceiling light: its electricity ends up as heat in the room.' },
+    waterheater: { base: 'appliance', label: 'Water heater', w: 6, h: 6, defaults: { power: 120 }, what: 'A tank water heater: the heat its tank and pipes lose to the room.' },
+  };
+  for (const id of Object.keys(NAMED)) {
+    const v = NAMED[id], b = DEVICES[v.base];
+    DEVICES[id] = Object.assign({}, b, v, { key: v.key, short: v.short, defaults: Object.assign({}, b.defaults, v.defaults) });
+  }
+  DEVICES.smoke.what = 'Gives off smoke and some heat: a candle, a fire, a test of where the air goes.';
+  DEVICES.appliance.label = 'Other heat source';
+  // The name a thing goes by (for its label, picture, height and the way it is placed), its definition
+  // under that name, and the plain kind behind a name.
+  const lookOf = (d) => (typeof d === 'string' ? d : d.as && DEVICES[d.as] ? d.as : d.kind);
+  const defOf = (d) => DEVICES[lookOf(d)];
+  const baseOf = (kind) => (DEVICES[kind] && DEVICES[kind].base) || kind;
+  // Things that go on the ceiling.
+  const ON_CEILING = { ceilfan: 1, bathfan: 1, light: 1, register: 1 };
   // How a thing likes to be placed: the magnet the editor uses, in every view.
   //   'on'  flat against a wall, facing the room: a heat pump head, a baseboard heater
   //   'in'  set into a wall, facing the room: a supply or exhaust grille
   //   'by'  usually stood against a wall, so it clicks to one that is close: a radiator, a range
-  const MOUNT = { heatpump: 'on', baseboard: 'on', supply: 'in', exhaust: 'in', heater: 'by', cooler: 'by', smoke: 'by', appliance: 'by' };
+  const MOUNT = { heatpump: 'on', baseboard: 'on', hwbaseboard: 'on', fireplace: 'on', hood: 'on', supply: 'in', exhaust: 'in', windowac: 'in',
+    heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
   // Where a thing of this kind would sit against the wall nearest (x, y): its centre and the way it
   // faces, which is away from the wall on the side the point is on. null when no wall is close
   // enough or the spot is a doorway. isRoom(x, y) says which side is indoors, for a point on the
@@ -129,8 +170,9 @@
     const lo = sz.h / 2 + half, hi = L - lo;
     const s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / dx) * dx)) : L / 2;
     for (const o of scene.openings) {
-      if (o.wall !== w.id || (o.kind !== 'door' && how !== 'in')) continue;
-      if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;       // a doorway (or, for a grille, any opening)
+      // a doorway is no place for anything; a grille cannot go where a window is, but a window unit can
+      if (o.wall !== w.id || (o.kind !== 'door' && (how !== 'in' || kind === 'windowac'))) continue;
+      if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;
     }
     // which side: the one the point is on; for a point on the wall itself, the indoor side
     let sg = pr.perp >= 0 ? 1 : -1;
@@ -175,7 +217,9 @@
   function addDevice(scene, kind, x, y, angle, over) {
     const def = DEVICES[kind];
     if (kind === 'ceilfan' && scene.mode === 'section' && !angle) angle = 90;      // it blows down
-    const d = Object.assign({ id: scene.seq++, kind, x, y, ...deviceSize(scene, kind), angle: angle || 0, on: true }, def.defaults, over || {});
+    // (placed under a name: the plain kind, with the name in `as`)
+    const d = Object.assign({ id: scene.seq++, kind: def.base || kind, x, y, ...deviceSize(scene, kind), angle: angle || 0, on: true }, def.defaults, over || {});
+    if (def.base) d.as = kind;
     if (kind === 'sensor') {
       const others = scene.devices.filter((x) => x.kind === 'sensor');
       let slot = 0; while (others.some((x) => x.slot === slot)) slot++;
@@ -255,7 +299,7 @@
     return [z0, z1];
   }
   function deviceSpan(d, depth) {
-    const kind = typeof d === 'string' ? d : d.kind, span = deviceSpanOf(kind, depth);
+    const kind = lookOf(d), span = deviceSpanOf(kind, depth);
     if (typeof d !== 'string' && d.z != null) {
       // set by hand: the same height of thing, with its bottom where it was put
       // (a sensor may be put above the ceiling, to read the attic)
@@ -274,7 +318,21 @@
   const inAttic = (scene, d) => d.kind === 'sensor' && d.z != null && d.z + 0.08 >= scene.depth;
   function deviceSpanOf(kind, depth) {
     switch (kind) {
-      case 'heater': return [0.05, 0.65];
+      case 'heater': case 'radiator': return [0.05, 0.65];
+      case 'spaceheater': return [0, 0.45];
+      case 'hwbaseboard': return [0.03, 0.25];
+      case 'fireplace': return [0, 1.2];
+      case 'windowac': return [0.9, 1.3];
+      case 'bathfan': return [depth - 0.06, depth + 0.02];
+      case 'hood': return [1.6, Math.min(1.9, depth - 0.2)];
+      case 'shower': return [0, Math.min(2.1, depth - 0.15)];
+      case 'range': return [0, 0.92];
+      case 'fridge': return [0, Math.min(1.75, depth - 0.2)];
+      case 'dryer': return [0, 1.0];
+      case 'tv': return [0.5, 1.2];
+      case 'computer': return [0, 1.15];
+      case 'light': return [depth - 0.12, depth - 0.02];
+      case 'waterheater': return [0, Math.min(1.5, depth - 0.3)];
       case 'cooler': return [0.8, 1.4];
       case 'fan': return [0.2, 1.4];
       case 'supply': case 'exhaust': return [depth - 0.5, depth - 0.15];
@@ -1207,7 +1265,9 @@
     for (const d of Array.isArray(s.devices) ? s.devices : []) {
       const def = DEVICES[d.kind];
       if (!def) continue;
-      const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, deviceSize(out, d.kind).w, 0.1, 10), h: num(d.h, deviceSize(out, d.kind).h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
+      const as = d.as && DEVICES[d.as] && DEVICES[d.as].base === d.kind ? d.as : null, sz = deviceSize(out, as || d.kind);
+      const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, sz.w, 0.1, 10), h: num(d.h, sz.h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
+      if (as) nd.as = as;
       for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water']) {
         if (def.defaults[k] != null) nd[k] = num(d[k], def.defaults[k], -1e5, 1e5);
       }
@@ -1449,6 +1509,42 @@
       }
     },
     {
+      id: 'home', label: 'A small home with the everyday things (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'A small home';
+        s.note = 'A kitchen and living room with a bathroom in the corner, on a cold day, with the things a home usually has. Someone is cooking and the shower is running. The range hood takes the heat and steam off the range; the bath fan in the ceiling carries the steam of the shower out, and house air comes in through the open bathroom door to replace it. Switch the fan off and press Fast, and the steam spreads through the house instead; shut the bathroom door as well and the bathroom fogs up (Show, Humidity). A radiator under the window and a hot-water baseboard hold the rooms at 70 °F, and the ceiling fan pushes the warm air under the ceiling back down. Whatever the two exhaust fans send out, outdoor air replaces: the house runs a little cooler and drier for it.';
+        s.env = { tout: -2, tinit: 20, wind: 1, windFrom: 'W', ceiling: 'r38' };
+        s.air3d = true;
+        const w = addRoom(s, 2.6, 1.6, 10.2, 6.4, 'insulated', 0.2);         // top, right, bottom, left
+        addOpening(s, w[0], 4.0, 1.2, 'window', false, 'double');
+        addOpening(s, w[2], 5.0, 1.2, 'window', false, 'double');
+        addOpening(s, w[1], 3.7, 0.9, 'door', false);
+        // the bathroom, in the top right corner
+        const b1 = addWall(s, 8.0, 1.6, 8.0, 3.8, 'drywall', 0.1); addWall(s, 8.0, 3.8, 10.2, 3.8, 'drywall', 0.1);
+        addOpening(s, b1, 1.5, 0.8, 'door', true);                           // (open: the fan needs house air to come in by)
+        addDevice(s, 'shower', 9.7, 2.1, 180);
+        addDevice(s, 'bathfan', 8.8, 2.9, 0);
+        addDevice(s, 'sensor', 8.6, 2.2, 0, { name: 'Bathroom' });
+        // the kitchen, along the top wall
+        addDevice(s, 'range', 3.8, 2.0, 90);
+        addDevice(s, 'hood', 3.8, 2.0, 90);
+        addDevice(s, 'fridge', 5.0, 2.1, 90);
+        // the living room
+        addDevice(s, 'radiator', 5.2, 6.2, 270);
+        addDevice(s, 'hwbaseboard', 2.8, 4.4, 0);
+        addDevice(s, 'ceilfan', 5.6, 4.4, 0);
+        addDevice(s, 'light', 7.0, 3.0, 0);
+        addDevice(s, 'tv', 9.0, 3.95, 90);                                   // against the bathroom wall
+        addDevice(s, 'person', 4.6, 3.0, 270);
+        addDevice(s, 'person', 6.4, 5.0, 0);
+        addDevice(s, 'sensor', 6.2, 4.0, 0, { name: 'Living room' });
+        // the corner with the laundry
+        addDevice(s, 'waterheater', 9.7, 5.9, 180);
+        addDevice(s, 'dryer', 8.9, 6.0, 270, { on: false });
+        return s;
+      }
+    },
+    {
       id: 'breeze', layer: 'smoke', label: 'Cross-breeze through two rooms (floor plan)',
       build() {
         const s = newScene('plan'); s.name = 'Cross-breeze';
@@ -1489,7 +1585,7 @@
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
-    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, psy,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, psy,
     gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });

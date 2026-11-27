@@ -47,6 +47,67 @@
   const toFloor = (p, x, w, fill, from) => { const y = from == null ? p.h / 2 : from; if (p.yf > y + 1) rr(p.ctx, x, y, w, p.yf - y, 0, fill, null); };
 
   const ELEV = {
+    // ---- everyday things by name (the rest are drawn as their plain kind) ----
+    shower(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, h / 2 - Math.max(3, h * 0.04), w, Math.max(3, h * 0.04), 1, '#e9edf0');                 // the tray
+      rr(c, L, T + h * 0.04, w, h * 0.92, 1, 'rgba(190,227,245,0.2)', 'rgba(190,227,245,0.75)');       // the glass
+      c.strokeStyle = '#b9c2cb'; c.lineWidth = 2; c.beginPath(); c.moveTo(L + w * 0.12, h / 2); c.lineTo(L + w * 0.12, T + h * 0.1); c.lineTo(L + w * 0.4, T + h * 0.1); c.stroke();
+      rr(c, L + w * 0.32, T + h * 0.1, w * 0.18, Math.max(2, h * 0.02), 1, '#b9c2cb', null);
+      if (p.on) {
+        c.strokeStyle = 'rgba(160,210,240,0.85)'; c.lineWidth = 1; c.setLineDash([3, 5]); c.lineDashOffset = -(p.t * 40) % 8; c.beginPath();
+        for (let i = 0; i < 4; i++) { const x = L + w * (0.34 + i * 0.045); c.moveTo(x, T + h * 0.14); c.lineTo(x, T + h * 0.7); }
+        c.stroke(); c.setLineDash([]);
+      }
+    },
+    tv(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      toFloor(p, L - w * 0.03, w * 1.06, '#6f5a44');                                                    // the stand it is on
+      if (p.view === 'side') { rr(c, -2, T, 4, h * 0.9, 1, '#14171b'); return; }
+      rr(c, L, T, w, h * 0.9, 2, '#14171b');
+      rr(c, L + 2, T + 2, w - 4, h * 0.9 - 4, 1, p.on && p.view === 'front' ? '#3a6ea8' : '#0c1016', null);
+      rr(c, -w * 0.05, T + h * 0.9, w * 0.1, h * 0.1, 0, '#14171b', null);
+    },
+    computer(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, top = T + h * 0.37;
+      rr(c, L, top, w, Math.max(2, h * 0.03), 0, '#b08a5a');
+      for (const s of [-1, 1]) rr(c, s * (w / 2 - 2) - 1.5, top, 3, h / 2 - top, 0, '#b08a5a', null);
+      rr(c, L + w * 0.08, top + h * 0.2, w * 0.14, h * 0.4, 1, DARK, null);
+      rr(c, -w * 0.22, T, w * 0.44, h * 0.3, 2, DARK); rr(c, -w * 0.2, T + 2, w * 0.4, h * 0.3 - 4, 1, p.on ? '#4c86c6' : '#0c1016', null);
+      rr(c, -w * 0.03, T + h * 0.3, w * 0.06, h * 0.07, 0, DARK, null);
+    },
+    light(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T, w, h * 0.3, 1, '#dfe3e8');
+      c.save(); if (p.on) { c.shadowColor = 'rgba(255,230,160,0.95)'; c.shadowBlur = 12; }
+      c.fillStyle = p.on ? '#fff1c9' : '#c9ccd0'; c.beginPath(); c.ellipse(0, T + h * 0.3, w * 0.45, h * 0.7, 0, 0, Math.PI); c.fill(); c.restore();
+    },
+    waterheater(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      toCeil(p, -w * 0.3, Math.max(3, w * 0.14), '#b8c0c8');
+      rr(c, L + w * 0.03, T + h * 0.06, w * 0.94, h * 0.9, w * 0.12, '#e4e7ea');
+      rr(c, L, h / 2 - h * 0.05, w, h * 0.05, 1, '#3a414b', null);
+      for (const s of [-1, 1]) rr(c, s * w * 0.25 - 1.5, T, 3, h * 0.07, 0, '#b87333', null);
+      rr(c, w * 0.2, h * 0.2, Math.max(3, w * 0.12), h * 0.12, 1, '#3a414b', null);
+    },
+    dryer(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T, w, h, 2, '#f1f3f5');
+      rr(c, L + w * 0.1, T + h * 0.05, w * 0.8, h * 0.1, 1, '#2a2f36', null);
+      if (p.view !== 'side') { disc(c, 0, h * 0.08, Math.min(w, h) * 0.3, '#9aa2ab', INK); disc(c, 0, h * 0.08, Math.min(w, h) * 0.23, '#39424d'); }
+    },
+    bathfan(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, box = Math.max(5, 0.17 * p.sc);
+      rr(c, L + w * 0.1, T - box, w * 0.8, box, 1, '#b8c0c8');                                           // the housing, above the ceiling
+      rr(c, L, T, w, Math.max(2, h), 1, '#f2f4f6');
+    },
+    windowac(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T, w, h, 3, '#eef1f4');
+      const t = warm(p, 0.5); if (t) rr(c, L, T, w, h, 3, t, null);
+      if (p.view === 'front') grille(p, L + w * 0.07, T + h * 0.12, w * 0.86, h * 0.5, 5);
+      else if (p.view === 'back') lines(c, L + 2, T + 2, w - 4, h - 4, Math.max(4, Math.round(w / 4)), 'rgba(90,100,112,0.8)', true);
+    },
     // column radiator: fins between two rails, on feet
     heater(p) {
       const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, foot = h * 0.12, t = warm(p);
@@ -310,7 +371,8 @@
   //      yCeil, yFloor: where the ceiling and the floor are on screen }.
   // Returns false when the thing is too small on screen to draw (the caller then draws a block).
   function draw(ctx, d, x0, y0, x1, y1, o) {
-    const fn = ELEV[d.kind], w = x1 - x0, h = y1 - y0;
+    // (a named thing with no drawing of its own is drawn as its plain kind)
+    const S = window.AirScene, look = S.lookOf(d), fn = ELEV[look] || ELEV[S.baseOf(look)], w = x1 - x0, h = y1 - y0;
     if (!fn || w < 6 || (h < 6 && d.kind !== 'register' && d.kind !== 'radiant')) return false;
     const cy = (y0 + y1) / 2;
     ctx.save();

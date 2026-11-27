@@ -171,6 +171,7 @@
       if (d.kind === 'register') { const lk = app.registerLook(d); return lk === 'warm' ? 'heat' : lk === 'cool' ? 'cool' : null; }
       const st = app.unitState(d);
       if (st) return st === 'idle' ? null : st;
+      if (d.as === 'shower') return 'run';                 // (steam, not a glow)
       switch (d.kind) {
         case 'heater': case 'baseboard': case 'stove': case 'smoke': return d.power > 0 ? 'heat' : null;
         case 'cooler': return 'cool';
@@ -654,6 +655,8 @@
       const app = this.app, tool = app.state.tool, ed = app.editor;
       const opening = tool === 'window' || tool === 'door' || tool === 'vent';
       if (opening && ed.opDrag) return this.onWall(e, ed.opDrag.wall);
+      // a thing for the ceiling goes where the pointer is on the ceiling
+      if (S.ON_CEILING[tool]) { const pc = this.planeAt(e, this.depth); if (pc) return pc; }
       if (opening || S.DEVICES[tool]) {
         const s = this.setRay(e);
         // the first solid thing the pointer is on: a wall (not one turned to glass) or the floor
@@ -906,7 +909,7 @@
       const see = (color, o) => new T.MeshBasicMaterial({ color, transparent: true, opacity: o == null ? 0.45 : o, depthWrite: false });
       const GOOD = 0x7dffb0, BAD = 0xff6b6b;
       if (g.type === 'device') {
-        const d = g.d, [t0, t1] = S.deviceSpan(d.kind, dp);
+        const d = g.d, [t0, t1] = S.deviceSpan(d, dp);
         if (!this.ghostDev) {
           const grp = new T.Group();
           if (d.kind === 'sensor') grp.add(new T.Mesh(new T.SphereGeometry(0.09, 16, 12), see(0xffffff, 0.85)));

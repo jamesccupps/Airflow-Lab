@@ -24,15 +24,21 @@ draw is sent anywhere.
 | **A cut through the building** | **Smoke, CO₂ and humidity** |
 | ![The Side view: an upright cut through the house, with the attic, the ceiling insulation and the snow to scale](docs/side-view.png) | ![Smoke from a range rising and leaving through a high opening](docs/kitchen-smoke.png) |
 
+![A small home in 3D: a range under its hood, a refrigerator, a bathroom with a shower and a bath fan in the ceiling, a radiator under the window, a ceiling fan](docs/home-3d.png)
+
 ## What you can do
 
 - **Draw a building.** Walls in twelve constructions and glass in four, each
   with its real R-value; windows, doors and vents at their own heights. In feet
   and inches or in metres. Select, move, turn, duplicate, undo.
-- **Put things in it.** Heater, air conditioner, heat pump, baseboard, heated
-  floor, wood stove, fans and a ceiling fan, supply and exhaust vents,
-  humidifier and dehumidifier, people, a range, a server rack, appliances.
-  Heating and cooling run on thermostats you set.
+- **Put things in it**, by the names you know them by. Radiators, electric and
+  hot-water baseboards, a heated floor, a wood stove, a fireplace; a mini-split
+  heat pump, window and portable air conditioners; a ceiling fan, a bath fan in
+  the ceiling, a range hood, wall exhaust and supply; a shower, a humidifier, a
+  dehumidifier; a range, refrigerator, dryer, water heater, lights, TV,
+  computer, people, a server rack. Each lands where a real one goes (a hood on
+  the wall over the range, a bath fan in the ceiling) and heating and cooling
+  run on thermostats you set.
 - **Run ducts.** An air handler with supply and return runs, tees, registers
   and return grilles, dampers and a filter, run in the ceiling, the attic or
   in the open. Round sizes are picked for you or set by hand; the program works
@@ -53,9 +59,10 @@ draw is sent anywhere.
   temperature, air speed, humidity, smoke, CO₂ and pressure.
 - **Skip ahead.** Fast-forward covers hours of building time in seconds.
 
-Ten example layouts are in the **Examples** list: a radiator under a cold
-window, a ducted house, a house under snow with ice dams, a summer attic, a
-smoky kitchen, a server room and more. Point at anything for what it is and its
+Eleven example layouts are in the **Examples** list: a small home with the
+everyday things in it, a radiator under a cold window, a ducted house, a house
+under snow with ice dams, a summer attic, a smoky kitchen, a server room and
+more. Point at anything for what it is and its
 reading; the **Guide** button explains the rest.
 
 ## What it models
@@ -115,6 +122,12 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **The floor loses nothing** to the ground or a crawl space.
 - **Electricity is an estimate** of watts and kWh per device. There are no
   circuits yet.
+- **Hot-water heating has no boiler or pipes**: a radiator or a hot-water
+  baseboard is given its heat. A shut door passes no air, so a bath fan behind
+  one draws its air in through the outside walls.
+- **A fan in flat air** is counted over the whole height of the room, so a
+  pedestal fan reads far more CFM than a real one. With 3D air it is its own
+  size.
 - **One storey**, and one roof shape over the whole building.
 
 It is a tool for learning and exploring. Verify independently before sizing
