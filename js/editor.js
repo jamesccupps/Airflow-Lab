@@ -1,4 +1,9 @@
 // Airflow Lab editing: mouse and keyboard tools that change the layout.
+//
+// The tools work on points of the floor plan. The floor plan's own canvas gives them straight from
+// the mouse; the 3D view (view3d.js) hands in the point where the pointer meets the floor or a wall,
+// with how many pixels a metre is there (scaleOverride), so the same tools, magnets and previews
+// work in both. What a tool is about to do is in `ghost`, which each view draws its own way.
 (function () {
   'use strict';
   const S = window.AirScene;
@@ -13,6 +18,7 @@
       this.ghost = null; this.hover = null; this.hoverHandle = false;
       this.drag = null; this.pan = null; this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.duct = null;
       this.last = null;
+      this.scaleOverride = 0;         // pixels per metre under the pointer, when another view is handing in the points
       canvas.addEventListener('pointerdown', (e) => this.onDown(e));
       canvas.addEventListener('pointermove', (e) => this.onMove(e));
       canvas.addEventListener('pointerup', (e) => this.onUp(e));
@@ -34,7 +40,8 @@
       const w = this.app.toWorld(sx, sy);
       return { x: w.x, y: w.y, sx, sy };
     }
-    px(m) { return m * this.app.state.view.scale; }
+    sc() { return this.scaleOverride || this.app.state.view.scale; }
+    px(m) { return m * this.sc(); }
 
     // --- snapping ------------------------------------------------------------
     snap(v, fine) { const st = S.snapSteps(this.scene), g = fine ? st.fine : st.coarse; return r4(Math.round(v / g) * g); }
@@ -42,7 +49,7 @@
     clampY(y) { return Math.max(0, Math.min(S.sceneH(this.scene), y)); }
     // Grid point near p; an existing wall end close by wins, so corners meet.
     snapPt(p, e, skipWall) {
-      let best = null, bd = 10 / this.app.state.view.scale;
+      let best = null, bd = 10 / this.sc();
       for (const w of this.scene.walls) {
         if (w === skipWall) continue;
         for (const [x, y] of [[w.x1, w.y1], [w.x2, w.y2]]) {
@@ -103,7 +110,7 @@
     // those, the grid. `skip` lists ducts to leave out (the ones being dragged).
     ductSnap(p, e, skip, skipDev) {
       skip = skip || [];
-      const scene = this.scene, sc = this.app.state.view.scale, pad = 7 / sc;
+      const scene = this.scene, sc = this.sc(), pad = 7 / sc;
       for (let i = scene.devices.length - 1; i >= 0; i--) {
         const d = scene.devices[i];
         if ((d.kind !== 'ahu' && d.kind !== 'register') || d === skipDev) continue;
@@ -147,7 +154,7 @@
           if (pr.d < tol && pr.t * L > tol && (1 - pr.t) * L > tol) S.splitDuct(scene, k, x, y);
         }
       }
-      return S.addDuct(scene, x1, y1, x2, y2, { size: o.size, kind: o.kind, ins: o.ins, where: o.where });
+      return S.addDuct(scene, x1, y1, x2, y2, { size: o.size, kind: o.kind, ins: o.ins, where: this.app.ductPlace(o.where) });
     }
     // True when nothing is at this duct end: no unit, no register, no other duct.
     freeEnd(x, y, own) {
@@ -181,7 +188,7 @@
     }
 
     nearestWall(p) {
-      let best = null, bd = Math.max(0.4, 16 / this.app.state.view.scale);
+      let best = null, bd = Math.max(0.4, 16 / this.sc());
       for (const w of this.scene.walls) {
         const pr = S.projectOnWall(w, p.x, p.y);
         if (pr.d < bd) { bd = pr.d; best = { wall: w, s: pr.s }; }
@@ -190,11 +197,11 @@
     }
 
     hitTest(p) {
-      const scene = this.scene, tol = 5 / this.app.state.view.scale;
+      const scene = this.scene, tol = 5 / this.sc();
       for (let i = scene.devices.length - 1; i >= 0; i--) {
         const d = scene.devices[i];
         // a heated floor covers a whole area: it is picked by its edge, so what lies on it can still be reached
-        if (d.kind === 'radiant') { const m = 9 / this.app.state.view.scale; if (S.pointInDevice(d, p.x, p.y, tol) && !S.pointInDevice(Object.assign({}, d, { w: d.w - 2 * m, h: d.h - 2 * m }), p.x, p.y, 0)) return { type: 'device', obj: d }; continue; }
+        if (d.kind === 'radiant') { const m = 9 / this.sc(); if (S.pointInDevice(d, p.x, p.y, tol) && !S.pointInDevice(Object.assign({}, d, { w: d.w - 2 * m, h: d.h - 2 * m }), p.x, p.y, 0)) return { type: 'device', obj: d }; continue; }
         if (S.pointInDevice(d, p.x, p.y, tol)) return { type: 'device', obj: d };
       }
       for (let i = (scene.ducts || []).length - 1; i >= 0; i--) {
@@ -214,17 +221,43 @@
       return null;
     }
 
-    deviceGhost(p) {
-      const kind = this.tool, def = S.DEVICES[kind], dx = this.scene.dx;
+    // The thing a device tool is about to place at p. One that belongs on a wall clicks to a wall
+    // that is near, facing the room (Alt lets go of the wall).
+    deviceGhost(p, e) {
+      const kind = this.tool, def = S.DEVICES[kind], dx = this.scene.dx, app = this.app;
       const sn = (v) => r4(Math.round(v / dx) * dx);
-      return Object.assign({ kind, x: this.clampX(sn(p.x)), y: this.clampY(sn(p.y)), ...S.deviceSize(this.scene, kind), angle: this.app.state.toolOpts.angle, on: true }, def.defaults);
+      const g = Object.assign({ kind, x: this.clampX(sn(p.x)), y: this.clampY(sn(p.y)), ...S.deviceSize(this.scene, kind), angle: app.state.toolOpts.angle, on: true }, def.defaults);
+      const m = e && e.altKey ? null : S.mountAt(this.scene, kind, p.x, p.y, (x, y) => app.roomAt(x, y) >= 0);
+      if (m) { g.x = m.x; g.y = m.y; g.angle = m.angle; g.mounted = m.how; }
+      return g;
+    }
+    isRoom() { const app = this.app; return (x, y) => app.roomAt(x, y) >= 0; }
+
+    // --- starting and ending a drag of something already picked (the 3D view uses these too) ---
+    beginMove(type, obj, p) {
+      const scene = this.scene;
+      this.drag = { kind: 'move', type, obj, start: p, orig: Object.assign({}, obj), moved: false };
+      // duct ends on a unit or register go where it goes; the neighbours of a duct stay joined to it
+      if (type === 'device' && (obj.kind === 'ahu' || obj.kind === 'register')) this.drag.ends = S.ductEndsOn(scene, obj);
+      else if (type === 'duct') this.drag.ends = S.ductEndsAt(scene, obj.x1, obj.y1, obj).concat(S.ductEndsAt(scene, obj.x2, obj.y2, obj));
+    }
+    beginTurn(d) {
+      const a = d.angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+      // duct ends on an air handler turn with it: remember where they sit on the unit
+      const ends = d.kind === 'ahu' ? S.ductEndsOn(this.scene, d).map((en) => Object.assign(en, { lx: (en.x - d.x) * c + (en.y - d.y) * s, ly: -(en.x - d.x) * s + (en.y - d.y) * c })) : [];
+      this.drag = { kind: 'rotate', obj: d, moved: false, ends };
+    }
+    endDrag() {
+      const dr = this.drag; this.drag = null;
+      if (dr && dr.moved) this.app.commit();
+      return !!(dr && dr.moved);
     }
 
     // The round handle that turns the selected device: where it is, and whether p is on it.
     turnHandle() {
       const app = this.app, sel = app.getSelected();
       if (!sel || app.state.sel.type !== 'device' || sel.kind === 'sensor') return null;
-      const a = sel.angle * Math.PI / 180, r = sel.w / 2 + 22 / app.state.view.scale;
+      const a = sel.angle * Math.PI / 180, r = sel.w / 2 + 22 / this.sc();
       return { d: sel, x: sel.x + Math.cos(a) * r, y: sel.y + Math.sin(a) * r };
     }
     onTurnHandle(p) {
@@ -233,10 +266,11 @@
     }
 
     // --- pointer -------------------------------------------------------------
-    onDown(e) {
-      const p = this.pos(e);
-      this.canvas.setPointerCapture(e.pointerId);
-      if (e.button === 1 || e.button === 2) {
+    // (at: the point, when another view is handing it in)
+    onDown(e, at) {
+      const p = at || this.pos(e);
+      if (!at) this.canvas.setPointerCapture(e.pointerId);
+      if (!at && (e.button === 1 || e.button === 2)) {
         const v = this.app.state.view;
         this.pan = { sx: p.sx, sy: p.sy, vx: v.x, vy: v.y, moved: false, button: e.button };
         return;
@@ -247,12 +281,7 @@
       if (tool === 'select') {
         const sel = app.getSelected();
         const turn = this.onTurnHandle(p);
-        if (turn) {
-          const d = turn.d, a = d.angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-          // duct ends on an air handler turn with it: remember where they sit on the unit
-          const ends = d.kind === 'ahu' ? S.ductEndsOn(scene, d).map((en) => Object.assign(en, { lx: (en.x - d.x) * c + (en.y - d.y) * s, ly: -(en.x - d.x) * s + (en.y - d.y) * c })) : [];
-          this.drag = { kind: 'rotate', obj: d, moved: false, ends }; this.canvas.style.cursor = 'grabbing'; return;
-        }
+        if (turn) { this.beginTurn(turn.d); this.canvas.style.cursor = 'grabbing'; return; }
         if (sel && app.state.sel.type === 'wall') {
           for (const which of [1, 2]) {
             const ex = which === 1 ? sel.x1 : sel.x2, ey = which === 1 ? sel.y1 : sel.y2;
@@ -272,10 +301,7 @@
         const hit = this.hitTest(p);
         if (hit) {
           app.select({ type: hit.type, id: hit.obj.id });
-          this.drag = { kind: 'move', type: hit.type, obj: hit.obj, start: p, orig: Object.assign({}, hit.obj), moved: false };
-          // duct ends on a unit or register go where it goes; the neighbours of a duct stay joined to it
-          if (hit.type === 'device' && (hit.obj.kind === 'ahu' || hit.obj.kind === 'register')) this.drag.ends = S.ductEndsOn(scene, hit.obj);
-          else if (hit.type === 'duct') this.drag.ends = S.ductEndsAt(scene, hit.obj.x1, hit.obj.y1, hit.obj).concat(S.ductEndsAt(scene, hit.obj.x2, hit.obj.y2, hit.obj));
+          this.beginMove(hit.type, hit.obj, p);
         } else if (this.nearCut(p)) this.drag = { kind: 'cut', moved: false };       // the dashed line the Side view looks along
         else {
           // empty air: dragging moves the view; a plain click picks the room it belongs to
@@ -327,7 +353,7 @@
         this.updateGhost(p, e);
       } else if (S.DEVICES[tool]) {
         if (tool === 'sensor' && !app.canAddSensor()) { app.setTool('select'); return; }
-        const g = this.deviceGhost(p);
+        const g = this.deviceGhost(p, e);
         const d = S.addDevice(scene, tool, g.x, g.y, g.angle);
         app.commit();
         if (tool === 'sensor') app.onSensorPlaced();
@@ -337,8 +363,8 @@
       }
     }
 
-    onMove(e) {
-      const p = this.pos(e), app = this.app;
+    onMove(e, at) {
+      const p = at || this.pos(e), app = this.app;
       this.last = { p, alt: e.altKey, shift: e.shiftKey };
       app.state.cursor = { x: p.x, y: p.y };
       if (this.pan) {
@@ -397,7 +423,7 @@
         if (m && m.pressed) { const sp = this.snapPt(p, { altKey: true }); m.x2 = sp.x; m.y2 = sp.y; }
         this.ghost = m ? { type: 'measure', x1: m.x1, y1: m.y1, x2: m.x2, y2: m.y2 } : null;
       } else if (S.DEVICES[tool]) {
-        this.ghost = { type: 'device', d: this.deviceGhost(p) };
+        this.ghost = { type: 'device', d: this.deviceGhost(p, e) };
       } else this.ghost = null;
     }
 
@@ -457,9 +483,12 @@
       if (!dr.moved && Math.hypot(this.px(ddx), this.px(ddy)) < 4) return;
       const o = dr.obj, orig = dr.orig;
       if (dr.type === 'device') {
-        const nx = this.clampX(sn(orig.x + ddx)), ny = this.clampY(sn(orig.y + ddy));
-        if (nx === o.x && ny === o.y) return;
-        o.x = nx; o.y = ny;
+        let nx = this.clampX(sn(orig.x + ddx)), ny = this.clampY(sn(orig.y + ddy)), na = o.angle;
+        // a thing that lives on a wall clicks to the wall it is dragged to (Alt lets go of the wall)
+        const m = e.altKey ? null : S.mountAt(scene, o.kind, orig.x + ddx, orig.y + ddy, this.isRoom(), { w: o.w, h: o.h });
+        if (m) { nx = m.x; ny = m.y; na = m.angle; }
+        if (nx === o.x && ny === o.y && na === o.angle) return;
+        o.x = nx; o.y = ny; o.angle = na;
         for (const en of dr.ends || []) S.setDuctEnd(en, r4(en.x + nx - orig.x), r4(en.y + ny - orig.y));
       } else if (dr.type === 'duct') {
         const W = S.sceneW(scene), H = S.sceneH(scene);
@@ -499,9 +528,9 @@
       });
     }
 
-    onUp(e) {
-      const p = this.pos(e), app = this.app, scene = this.scene, opts = app.state.toolOpts;
-      if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+    onUp(e, at) {
+      const p = at || this.pos(e), app = this.app, scene = this.scene, opts = app.state.toolOpts;
+      if (!at && this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
       if (this.pan) {
         const pan = this.pan; this.pan = null;
         if (!pan.moved && pan.button === 2) this.cancel(true);
@@ -558,11 +587,12 @@
       }
     }
 
-    onDbl(e) {
+    // (hit: the thing under the pointer, when another view has already found it)
+    onDbl(e, hit) {
       if (this.tool === 'wall') { this.wall = null; this.ghost = null; return; }
       if (this.tool === 'duct') { this.finishDuct(); return; }
       if (this.tool !== 'select') return;
-      const hit = this.hitTest(this.pos(e));
+      if (hit === undefined) hit = this.hitTest(this.pos(e));
       if (!hit) return;
       if (hit.type === 'opening') { hit.obj.open = !hit.obj.open; this.app.commit(); }
       else if (hit.type === 'device' && hit.obj.kind !== 'sensor') { hit.obj.on = !hit.obj.on; this.app.commit(); }

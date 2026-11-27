@@ -19,12 +19,13 @@
       this.cam = { s0: 0, zTop: 3, scale: 60 }; this.fitted = '';
       this.img = document.createElement('canvas'); this.ictx = this.img.getContext('2d');
       this.hits = []; this.drag = null; this.hover = null;
+      this.ghost = null;          // the thing a device tool is about to place here
       this.ps = new Float32Array(NP * TRAIL * 2); this.pl = new Float32Array(NP);
       canvas.addEventListener('pointerdown', (e) => this.onDown(e));
       canvas.addEventListener('pointermove', (e) => this.onMove(e));
       canvas.addEventListener('pointerup', (e) => this.onUp(e));
       canvas.addEventListener('pointercancel', () => { this.drag = null; });
-      canvas.addEventListener('pointerleave', () => { this.hover = null; });
+      canvas.addEventListener('pointerleave', () => { this.hover = null; this.ghost = null; this.app.state.viewHover = null; });
       canvas.addEventListener('wheel', (e) => { e.preventDefault(); const r = canvas.getBoundingClientRect(); this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
       canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     }
@@ -126,7 +127,7 @@
       this.drawField(g);
       const top = this.top, hits = this.hits = [];
       const sel = state.sel, isSel = (type, id) => sel && sel.type === type && sel.id === id;
-      const hit = (type, obj, x0, y0, x1, y1, drag) => hits.push({ type, obj, x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1), drag });
+      const hit = (type, obj, x0, y0, x1, y1, drag) => !obj.ghost && hits.push({ type, obj, x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1), drag });
       const outline = (x0, y0, x1, y1) => { ctx.strokeStyle = ACCENT; ctx.lineWidth = 2; ctx.strokeRect(Math.min(x0, x1) - 3, Math.min(y0, y1) - 3, Math.abs(x1 - x0) + 6, Math.abs(y1 - y0) + 6); };
 
       // the ground, the floor, and the ceiling over the rooms
@@ -206,7 +207,7 @@
 
       // ducts above the ceiling: a ring where one crosses the cut, a bar where one runs along it
       for (const k of scene.ducts || []) {
-        const look = app.ductLook(k), D = look.size, zc = dp + 0.12 + D / 2;
+        const look = app.ductLook(k), D = look.size, zc = S.ductHeight(k, dp, D);
         const a1 = g.A(k.x1, k.y1), a2 = g.A(k.x2, k.y2), c1 = g.C(k.x1, k.y1), c2 = g.C(k.x2, k.y2), at = g.cut.at;
         const tone = look.tone === 'warm' ? '#f2a070' : look.tone === 'cool' ? '#7fbcf2' : '#c6ced6';
         let box = null;
@@ -225,7 +226,8 @@
 
       // equipment and people: solid on the cut, faint when further back in the same room
       this.labels = [];
-      for (const d of scene.devices) {
+      if (this.ghost && !S.DEVICES[state.tool]) this.ghost = null;
+      for (const d of this.ghost ? scene.devices.concat([this.ghost]) : scene.devices) {
         const def = S.DEVICES[d.kind]; if (!def) continue;
         const a = d.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), hw = d.w / 2, hh = d.h / 2;
         let aLo = Infinity, aHi = -Infinity, cLo = Infinity, cHi = -Infinity;
@@ -240,7 +242,7 @@
           if (here < 0 || there < 0 || sim.roomOf[here] < 0 || sim.roomOf[here] !== sim.roomOf[there]) continue;   // in another room
         }
         const [t0, t1] = S.deviceSpan(d, dp), x0 = X(aLo), x1 = X(aHi), y0 = Y(t1), y1 = Y(t0);
-        ctx.globalAlpha = (onCut ? 1 : 0.42) * (d.on === false ? 0.5 : 1);
+        ctx.globalAlpha = (onCut ? 1 : 0.42) * (d.on === false ? 0.5 : 1) * (d.ghost ? 0.65 : 1);
         if (d.kind === 'sensor') {
           const r = Math.max(5, 0.08 * sc), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
           ctx.beginPath(); ctx.arc(cx, cy, r + 2, 0, 7); ctx.fillStyle = '#f4f6f8'; ctx.fill();
@@ -251,7 +253,7 @@
           // the thing as it looks from here (elevation.js): from the front when it points at us, the
           // back when it points away, side on otherwise
           const fr = g.alongX ? ca : sa, toward = g.alongX ? sa : -ca;
-          const look = d.kind === 'register' ? app.registerLook(d) : null, mode = app.view3d ? app.view3d.doing(d) : null;
+          const look = d.kind === 'register' && !d.ghost ? app.registerLook(d) : null, mode = app.view3d && !d.ghost ? app.view3d.doing(d) : null;
           const drawn = window.AirElevation.draw(ctx, d, x0, y0, x1, y1, {
             view: Math.abs(toward) >= Math.abs(fr) ? (toward > 0 ? 'front' : 'back') : 'side', dir: fr >= 0 ? 1 : -1,
             t: this.t, mode, look, sc, yCeil: Y(dp), yFloor: Y(0),
@@ -267,7 +269,19 @@
           if (isSel('device', d.id)) { ctx.globalAlpha = 1; outline(x0, y0, Math.max(x0 + 3, x1), Math.max(y0 + 3, y1)); }
         }
         ctx.globalAlpha = 1;
+        if (d.ghost) {
+          // the preview of what a click will place: a dashed frame round it
+          ctx.setLineDash([5, 4]); ctx.strokeStyle = d.mounted ? '#7dffb0' : ACCENT; ctx.lineWidth = 1.5;
+          ctx.strokeRect(Math.min(x0, x1) - 4, y0 - 4, Math.max(8, Math.abs(x1 - x0)) + 8, Math.max(8, y1 - y0) + 8); ctx.setLineDash([]);
+          continue;
+        }
         if (onCut) this.labels.push({ text: app.describe(d), x: (x0 + x1) / 2, y: y0 - (d.kind === 'person' ? 0.3 * sc : 0) - 13 });
+      }
+
+      // the thing under the pointer
+      if (this.hover && !this.drag) {
+        const h = hits.find((q) => q.type === this.hover.type && q.obj.id === this.hover.id);
+        if (h && !isSel(h.type, h.obj.id)) { ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5; ctx.strokeRect(h.x0 - 2, h.y0 - 2, h.x1 - h.x0 + 4, h.y1 - h.y0 + 4); }
       }
 
       // moving air in the plane of the cut (3D air only)
@@ -401,18 +415,29 @@
     // ---- pointer ----------------------------------------------------------------------------
     at(e) { const r = this.canvas.getBoundingClientRect(); return { sx: e.clientX - r.left, sy: e.clientY - r.top }; }
     hitAt(p) { for (let i = this.hits.length - 1; i >= 0; i--) { const h = this.hits[i]; if (p.sx >= h.x0 && p.sx <= h.x1 && p.sy >= h.y0 && p.sy <= h.y1) return h; } return null; }
+    // The thing a device tool would place at this spot: on the line of the cut, at this height. One that
+    // goes on a wall clicks to a wall the cut crosses, facing the room.
+    candidate(p, tool) {
+      const app = this.app, scene = app.state.scene, g = this.geom(), w = this.toWorld(p.sx, p.sy);
+      const dx = scene.dx, sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4, pt = g.pt(sn(w.s));
+      const d = Object.assign({ ghost: true, kind: tool, x: Math.max(0, Math.min(S.sceneW(scene), pt[0])), y: Math.max(0, Math.min(S.sceneH(scene), pt[1])), ...S.deviceSize(scene, tool), angle: app.state.toolOpts.angle, on: true }, S.DEVICES[tool].defaults);
+      const raw = g.pt(w.s), m = S.mountAt(scene, tool, raw[0], raw[1], (x, y) => app.roomAt(x, y) >= 0);
+      if (m && (g.C(m.wall.x1, m.wall.y1) - g.cut.at) * (g.C(m.wall.x2, m.wall.y2) - g.cut.at) < 0) { d.x = m.x; d.y = m.y; d.angle = m.angle; d.mounted = m.how; }
+      const span = S.deviceSpan(tool, g.depth), tall = span[1] - span[0];
+      d.z = Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, d.x, d.y) - tall, Math.round((w.z - tall / 2) / 0.05) * 0.05));
+      return d;
+    }
     onDown(e) {
       const p = this.at(e), app = this.app, scene = app.state.scene, tool = app.state.tool, g = this.geom();
+      app.state.viewHover = null;
       this.canvas.setPointerCapture(e.pointerId);
       if (e.button !== 0) { this.drag = { kind: 'pan', sx: p.sx, sy: p.sy, s0: this.cam.s0, zTop: this.cam.zTop, moved: false }; return; }
       const w = this.toWorld(p.sx, p.sy);
       if (S.DEVICES[tool]) {
         // place the thing here: on the line of the cut, at this height
         if (tool === 'sensor' && !app.canAddSensor()) { app.setTool('select'); return; }
-        const dx = scene.dx, sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4, pt = g.pt(sn(w.s));
-        const d = S.addDevice(scene, tool, Math.max(0, Math.min(S.sceneW(scene), pt[0])), Math.max(0, Math.min(S.sceneH(scene), pt[1])), app.state.toolOpts.angle);
-        const span = S.deviceSpan(d.kind, g.depth), tall = span[1] - span[0];
-        d.z = Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, d.x, d.y) - tall, Math.round((w.z - tall / 2) / 0.05) * 0.05));
+        const c = this.candidate(p, tool), d = S.addDevice(scene, tool, c.x, c.y, c.angle);
+        d.z = c.z; this.ghost = null;
         app.commit(); if (tool === 'sensor') app.onSensorPlaced();
         app.setTool('select'); app.select({ type: 'device', id: d.id });
         return;
@@ -428,7 +453,15 @@
     }
     onMove(e) {
       const p = this.at(e), dr = this.drag, app = this.app, scene = app.state.scene, g = this.geom();
-      if (!dr) { const h = this.hitAt(p); this.canvas.style.cursor = h ? (h.drag ? 'move' : 'pointer') : 'default'; return; }
+      if (!dr) {
+        const tool = app.state.tool;
+        if (S.DEVICES[tool]) { this.ghost = this.candidate(p, tool); this.hover = null; app.state.viewHover = null; this.canvas.style.cursor = 'crosshair'; return; }
+        const h = this.hitAt(p);
+        this.ghost = null; this.hover = h ? { type: h.type, id: h.obj.id } : null;
+        app.state.viewHover = h ? { type: h.type, id: h.obj.id, sx: p.sx, sy: p.sy } : null;
+        this.canvas.style.cursor = h ? (tool === 'erase' ? 'pointer' : h.drag ? 'move' : 'pointer') : 'default';
+        return;
+      }
       if (dr.kind === 'pan') {
         const mx = p.sx - dr.sx, my = p.sy - dr.sy;
         if (!dr.moved && Math.abs(mx) + Math.abs(my) < 4) return;

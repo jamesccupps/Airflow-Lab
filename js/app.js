@@ -14,13 +14,14 @@
     scene: null, sim: null, playing: true, speed: 1, tool: 'select', sel: null,
     layer: 'temp', particles: true, labels: true, units: 'us', noteHidden: false,
     view: { x: 0, y: 0, scale: 60 }, range: { auto: true, lo: 0, hi: 30 },
-    toolOpts: { wallMat: 'insulated', wallTU: 2, angle: 0, glazing: 'double', duct: { size: 0, kind: 'metal', ins: 'r6', where: 'in' } },
+    toolOpts: { wallMat: 'insulated', wallTU: 2, angle: 0, glazing: 'double', duct: { size: 0, kind: 'metal', ins: 'r6', where: 'auto' } },
     cursor: null, dirty: false, chartQ: 'temp', dockOpen: false, dims: true, ff: false,
     show: 'plan', view3d: false, cutView: false,     // which view of the layout is on screen: 'plan', 'side' or '3d'
     sim3: null, slice: 1.5,     // 3D air (when the layout asks for it), and the height of the slice the flat picture shows, m
     roofShow: 'ghost',          // how a roof is drawn: 'ghost' (see-through), 'solid' or 'off'
     shadows: true,              // shadows in the 3D view
     cloud: true,                // 3D air drawn through the rooms in the 3D view
+    ceilingShow: true,          // in the 3D view, a see-through ceiling over the rooms (ducts run above it)
     wallsFade: true,            // in the 3D view, walls between the eye and the rooms turn to glass when seen from the side
     gpu3: true,                 // run 3D air on the graphics card when the browser can
   };
@@ -295,7 +296,7 @@
   function autosave() { try { localStorage.setItem(STORE_KEY, lastCommitted); } catch (e) { /* storage may be off */ } }
   function savePrefs() {
     try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade }));
+      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow }));
     } catch (e) { /* ignore */ }
   }
   // Call after any finished change to the layout.
@@ -554,8 +555,12 @@
   // where a duct can run: with an attic drawn, the attic is a place of its own
   const ductWhere = (cur) => {
     const R = roofOf(), attic = (R && R.attic) || cur === 'attic';
-    return [['in', state.scene.mode === 'plan' ? 'The rooms it is drawn over' : 'The air it is drawn through']].concat(attic ? [['attic', 'The attic']] : []).concat([['out', attic ? 'Outdoors (or a crawl space)' : 'Outside the heated space (attic, crawl space)']]);
+    if (state.scene.mode !== 'plan') return [['in', 'The air it is drawn through'], ['out', 'Outside the heated space (attic, crawl space)']];
+    return [['in', 'The ceiling over the rooms']].concat(attic ? [['attic', 'The attic']] : [])
+      .concat([['open', 'The room itself, in the open (a warehouse)'], ['out', attic ? 'Outdoors (or a crawl space)' : 'Outside the heated space (attic, crawl space)']]);
   };
+  // Where a new duct goes while the choice is left alone: the attic when the building has one, or else the ceiling.
+  const ductPlace = (w) => (w && w !== 'auto' ? w : state.scene.mode === 'plan' && roofOf() && roofOf().attic ? 'attic' : 'in');
   // The pieces of a duct in the network (it is cut where others branch off it), and the one carrying the most air.
   const ductEdges = (k) => { const n = ductNet(); return (n && n.byDuct.get(k.id)) || []; };
   function ductMain(k) { let best = null; for (const e of ductEdges(k)) if (e.tree && (!best || e.Q > best.Q)) best = e; return best; }
@@ -931,10 +936,11 @@
         };
         liveSel();
       }
+      if (sc.mode === 'plan' && !S.ductEndsOn(sc, obj).length) actionRow(body, [['Run a duct from it', () => startDuct(obj, 'T'), 'primary', 'Run a duct from it|Starts a duct here. Click your way to the front of an air handler (supply) or its back (return).']]);
       actionRow(body, [['⟲ Turn left', () => rotateSelected(-1), '', 'Turn left|Shift+R'], ['⟳ Turn right', () => rotateSelected(1), '', 'Turn right|R, or drag the round handle on the picture']]);
       numField(body, { label: 'Points toward', unit: '°', step: 15, digits: 0, value: obj.angle, min: -360, max: 360, onChange: (v) => { obj.angle = ((v % 360) + 360) % 360; commit(); } });
-      numField(body, { label: 'Length', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
-      numField(body, { label: 'Width', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
+      numField(body, { label: 'Depth (front to back)', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
+      numField(body, { label: 'Width (side to side)', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
       if (plan) {
         selectField(body, { label: 'Set in', wide: true, value: obj.z != null && obj.z < 0.3 ? 'floor' : 'ceiling', options: [['ceiling', 'The ceiling'], ['floor', 'The floor']], onChange: (v) => { if (v === 'floor') obj.z = 0; else delete obj.z; commit(); renderSel(); } });
       }
@@ -1019,10 +1025,16 @@
       };
       liveSel();
     }
+    // what it connects to, and the quick way to connect it
+    if (sc.mode === 'plan' && obj.kind === 'ahu') {
+      const ends = S.ductEndsOn(sc, obj).length;
+      body.append(el('p', 'hintline', ends ? 'Ducts are joined to it. Run more from its front (supply) or its back (return).' : 'No ducts yet, so it blows straight into the room it stands in. To serve other rooms, run ducts from it:'));
+      actionRow(body, [['Run a supply duct', () => startDuct(obj, 'S'), ends ? '' : 'primary', 'Run a supply duct|Starts a duct at the front of the unit. Click your way to a room, then double-click.'], ['Run a return duct', () => startDuct(obj, 'R'), '', 'Run a return duct|Starts a duct at the back of the unit, to bring room air back to it.']]);
+    }
     actionRow(body, [['⟲ Turn left', () => rotateSelected(-1), '', 'Turn left|Shift+R'], ['⟳ Turn right', () => rotateSelected(1), '', 'Turn right|R, or drag the round handle on the picture']]);
     numField(body, { label: def.directional ? 'Points toward' : 'Turned by', unit: '°', step: 15, digits: 0, value: obj.angle, min: -360, max: 360, onChange: (v) => { obj.angle = ((v % 360) + 360) % 360; commit(); } });
-    numField(body, { label: 'Length', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
-    numField(body, { label: 'Width', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
+    numField(body, { label: 'Depth (front to back)', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
+    numField(body, { label: 'Width (side to side)', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
     heightField();
     actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
   }
@@ -1045,7 +1057,8 @@
       selectField(body, { label: 'Size (round)', wide: true, value: d.size, options: [[0, 'Sized for its air']].concat(D.SIZES.map((x) => [x, fmt.duct(x)])), onChange: (v) => { d.size = parseFloat(v) || 0; } });
       selectField(body, { label: 'Made of', value: d.kind, options: Object.entries(D.DUCT_KINDS).map(([k, m]) => [k, m.label]), onChange: (v) => { d.kind = v; } });
       selectField(body, { label: 'Insulation', value: d.ins, options: Object.entries(D.INSULATION).map(([k, m]) => [k, m.label]), onChange: (v) => { d.ins = v; } });
-      selectField(body, { label: 'Runs through', wide: true, value: d.where, options: ductWhere(d.where), onChange: (v) => { d.where = v; } });
+      selectField(body, { label: 'Runs through', wide: true, value: ductPlace(d.where), options: ductWhere(ductPlace(d.where)), onChange: (v) => { d.where = v; } });
+      body.append(el('p', 'hintline', 'Ducts usually run in the ceiling or the attic, so that is where new ones go. "In the open" hangs them in the room, as in a warehouse.'));
       box.hidden = false;
     } else if (t === 'window') {
       $('toolOptsTitle').textContent = 'New windows';
@@ -1131,11 +1144,77 @@
     sensor: 'Click where you want to measure. Its readings appear in the sensor chart at the bottom.',
     measure: 'Drag between two points to see how far apart they are. It clicks to wall ends. Esc clears it.',
   };
+  // ---- the tool card: what the picked tool makes and how to use it, written over the picture ----
+  const ON_WALL = ['Click a wall', 'or drag along the wall to set its width'];
+  const MOUNT_STEPS = {
+    on: ['Point at a wall: it clicks on, facing the room', 'Click to place it'],
+    in: ['Point at a wall: it sets into the wall, facing the room', 'Click to place it'],
+    by: ['Click where it goes. Near a wall, it stands against it'],
+  };
+  const TOOL_HELP = {
+    wall: { title: 'Wall', what: 'Air closed in by walls is a room. What new walls are built from is on the right.', steps: ['Click point to point, or drag out one wall', 'Double-click, or press Esc, to stop'], keys: 'Shift: any angle · Alt: fine steps' },
+    room: { title: 'Room', what: 'Four walls in one go.', steps: ['Drag a box the size of the room'], keys: 'Alt: fine steps · Esc cancels' },
+    window: { title: 'Window', what: 'Glass in a wall. It lets the sun in, and heat out faster than the wall does.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
+    door: { title: 'Door', what: 'A door in a wall. Open, it lets air through.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
+    vent: { title: 'Vent', what: 'A louvred hole in a wall or roof that lets air through by itself. It is not a fan: for a fan, use Exhaust or Supply.', steps: ON_WALL, then: 'Double-click one later to shut or open it.' },
+    erase: { title: 'Erase', what: 'Removes walls, windows, doors, ducts and things.', steps: ['Click the thing to remove'], keys: 'Ctrl+Z brings it back · Esc cancels' },
+    measure: { title: 'Measure', what: 'A tape measure. It changes nothing.', steps: ['Drag from one point to another'], keys: 'It clicks to wall ends · Esc clears it' },
+    duct: {
+      title: 'Duct', what: 'Carries air between an air handler and the rooms. It runs in the ceiling or the attic.',
+      steps: ['Click the front of an air handler (supply) or its back (return)', 'Click your way to a room', 'Double-click to finish: the loose end gets a register'],
+      warn: () => (state.scene.devices.some((d) => d.kind === 'ahu') ? '' : 'There is no air handler yet. Place one first (Air handler, under Heat and cool): ducts carry its air.'),
+      keys: 'Click on a duct to branch off it · Esc stops',
+    },
+    supply: { what: 'A grille that blows in air from a system that is not drawn, at the temperature you set. It needs no duct.' },
+    exhaust: { what: 'A fan that pulls air out of the room, like a bath fan or a range hood. Set in an outside wall it blows outdoors, and outdoor air comes in elsewhere to replace it.' },
+    register: { what: 'The grille at the end of a duct. It does nothing until a duct from an air handler reaches it.', then: 'Drawing a duct puts one at its loose end, so this tool is rarely needed.' },
+    ahu: { then: 'Next: click it and use "Run a supply duct", or pick Duct.' },
+    heatpump: { then: 'It needs no ducts.' },
+    sensor: { then: 'Its readings appear in the sensor chart at the bottom.' },
+    radiant: { then: 'Set its size with Depth and Width once it is placed.' },
+  };
+  function refreshToolCard() {
+    const card = $('toolCard'), t = state.tool;
+    if (t === 'select') { card.hidden = true; return; }
+    const def = S.DEVICES[t], help = TOOL_HELP[t] || {}, slice3d = state.view3d && state.scene.mode !== 'plan';
+    let steps = help.steps || [], keys = help.keys || 'Esc cancels';
+    if (def) {
+      const m = S.MOUNT[t];
+      steps = state.cutView ? ['Click where it goes: on the line of the cut, at that height'] : slice3d ? ['Click the back of the slice where it goes'] : m ? MOUNT_STEPS[m] : ['Click where it goes'];
+      keys = (state.cutView || slice3d ? '' : 'R turns it · ' + (m ? 'Alt frees it from the wall · ' : '')) + 'Esc cancels';
+    }
+    card.textContent = '';
+    const head = el('div', 'tc-head'), btn = $('tools').querySelector('button[data-tool="' + t + '"]'), svg = btn && btn.querySelector('svg');
+    if (svg) head.append(svg.cloneNode(true));
+    head.append(el('b', null, def ? def.label : help.title || t));
+    card.append(head);
+    const what = help.what || (def && def.what);
+    if (what) card.append(el('p', 'tc-what', what));
+    const ol = el('ol', 'tc-steps');
+    for (const s of steps) ol.append(el('li', null, s));
+    card.append(ol);
+    const warn = help.warn && help.warn();
+    if (warn) card.append(el('p', 'tc-warn', warn));
+    if (help.then) card.append(el('p', 'tc-then', help.then));
+    card.append(el('p', 'tc-keys', keys + (state.view3d && !slice3d ? ' · right-drag slides the view, Ctrl-drag turns it' : '')));
+    card.hidden = false;
+  }
+  // Start a duct at a unit's supply side ('S'), its return side ('R') or a register ('T'), ready to be clicked out to a room.
+  function startDuct(d, side) {
+    if (!drawsHere()) setShow(mainView());
+    const r4 = (v) => Math.round(v * 1e4) / 1e4, pt = S.Ducts.portPoint(d, side), x = r4(pt.x), y = r4(pt.y);
+    select(null); setTool('duct');
+    app.editor.duct = { x1: x, y1: y, x2: x, y2: y, chain: true, pressed: false, lastDuct: null };
+    toast(side === 'T' ? 'Click your way to an air handler: its front for supply, its back for return.' : 'Click your way to a room, then double-click: the loose end gets a register.', 5500);
+  }
   function refreshTool() {
+    refreshToolCard();
     for (const b of $('tools').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tool === state.tool);
-    $('hint').textContent = state.view3d ? 'Drag to turn the building, right-drag to slide it, roll the wheel to zoom. Click a thing for its settings. With a device picked on the left, click the floor to place it.'
-      : state.cutView ? 'The building cut along the dashed line of the floor plan. Drag a window, door or device up or down to set its height. Drag empty space to move the view, roll the wheel to zoom. With a device picked, click to place it at that height.'
-        : HINTS[state.tool] || ('Click to place the ' + S.DEVICES[state.tool].label.toLowerCase() + '. Press R first to turn it.');
+    const slice3d = state.view3d && state.scene.mode !== 'plan';
+    $('hint').textContent = slice3d ? 'Drag to turn the slice, right-drag to slide it, roll the wheel to zoom. Click a thing for its settings. With a device picked on the left, click the back of the slice to place it.'
+      : state.cutView ? (S.DEVICES[state.tool] ? 'Click to place the ' + S.DEVICES[state.tool].label.toLowerCase() + ' on the line of the cut, at that height. Esc cancels.' : 'The building cut along the dashed line of the floor plan. Drag a thing along the cut or up and down; drag a window or door up or down. Drag empty space to move the view, roll the wheel to zoom.')
+        : state.view3d && state.tool === 'select' ? 'Drag a thing to slide it over the floor, its white ball to turn it, its blue arrow to raise or lower it. Drag anything else to turn the view; right-drag slides it, the wheel zooms.'
+          : (HINTS[state.tool] || ('Click to place the ' + S.DEVICES[state.tool].label.toLowerCase() + '. Press R first to turn it.')) + (state.view3d ? ' Right-drag slides the view, Ctrl-drag turns it.' : '');
     renderToolOpts();
   }
   // What is on screen: the floor plan, the side view or the 3D view. All three show the same
@@ -1149,7 +1228,16 @@
     state.view3d = v === '3d'; state.cutView = v === 'side' && state.scene.mode === 'plan';
     const flat = !state.view3d && !state.cutView;
     $('view').hidden = !flat; $('viewCut').hidden = !state.cutView; $('view3d').hidden = !state.view3d; $('view3dLabels').hidden = !state.view3d;
-    if (!flat) { app.editor.cancel(true); if (toolNeedsDrawing(state.tool)) setTool('select'); state.cursor = null; }
+    {
+      // whatever was half drawn in the other view is dropped; the tool stays picked where it can work
+      const ed = app.editor;
+      if (ed.duct) ed.finishDuct();
+      ed.wall = ed.room = ed.opDrag = ed.measure = null; ed.ghost = null; ed.hover = null;
+      if (!state.view3d) ed.scaleOverride = 0;
+      if (!drawsHere() && toolNeedsDrawing(state.tool)) setTool('select');
+      if (!flat) state.cursor = null;
+      state.viewHover = null;
+    }
     const r = stage.getBoundingClientRect();
     if (state.view3d) { view3d.dirty = true; view3d.resize(r.width, r.height); }
     if (state.cutView) cutView.resize(r.width, r.height);
@@ -1157,12 +1245,14 @@
     refreshTop(); refreshTool(); renderSlice();
   }
   const set3d = (on) => setShow(on ? '3d' : mainView());
-  // Walls, openings and ducts are drawn in the drawing view; devices can be placed in any view.
+  // Walls, openings and ducts are drawn on the floor: in the floor plan or in 3D (a building drawn
+  // from above), not in the upright cut of the Side view. Devices can be placed in any view.
   const toolNeedsDrawing = (t) => !(t === 'select' || t === 'erase' || S.DEVICES[t]);
+  const drawsHere = () => !state.cutView && !(state.view3d && state.scene.mode !== 'plan');
   function toolPicked(t) {
-    if ((state.view3d || state.cutView) && toolNeedsDrawing(t)) {
+    if (!drawsHere() && toolNeedsDrawing(t)) {
       setShow(mainView());
-      toast('Walls, windows, doors and ducts are drawn in the ' + (state.scene.mode === 'plan' ? 'floor plan' : 'side view') + ', so that is on screen now.', 4500);
+      toast(state.scene.mode === 'plan' ? 'Walls, windows, doors and ducts are drawn on the floor, so the floor plan is on screen now. (They can be drawn in 3D too.)' : 'Walls, windows and doors are drawn in the side view, so that is on screen now.', 5000);
     }
   }
   function cutChanged() { if (view3d) view3d.dirty = true; }
@@ -1293,10 +1383,11 @@
   }
 
   // Pop-up beside the pointer: what is under it, what it does, what a click does.
-  function tipRows(c) {
-    const sim = state.sim, ed = app.editor, h = ed.hover, erase = state.tool === 'erase';
+  // (hov: the thing under the pointer, when the Side view or the 3D view has found it)
+  function tipRows(c, hov) {
+    const sim = state.sim, ed = app.editor, h = hov || ed.hover, erase = state.tool === 'erase';
     const cell = sim.cellAt(c.x, c.y);
-    if (ed.hoverHandle) return [['tip-title', 'Turn it'], ['tip-line', 'Drag around to point it another way. It clicks to every 15°; hold Shift for any angle.']];
+    if (!hov && ed.hoverHandle) return [['tip-title', 'Turn it'], ['tip-line', 'Drag around to point it another way. It clicks to every 15°; hold Shift for any angle.']];
     if (h) {
       const o = h.obj;
       if (h.type === 'device') {
@@ -1369,9 +1460,23 @@
   let tipKey = '';
   function updateTip() {
     const tip = $('tip'), ed = app.editor, c = state.cursor;
-    let rows = null;
-    if (c && ed.last && !ed.drag && !ed.pan && (state.tool === 'select' || state.tool === 'erase') && $('guide').hidden) rows = tipRows(c);
-    if (!rows) { if (!tip.hidden) { tip.hidden = true; tipKey = ''; } return; }
+    let rows = null, at = ed.last && ed.last.p;
+    const picking = (state.tool === 'select' || state.tool === 'erase') && $('guide').hidden;
+    if (state.view3d || state.cutView) {
+      // the Side view and the 3D view say what the pointer is on; the tip is the same one the floor plan gives
+      const vh = picking ? state.viewHover : null, sc = state.scene;
+      if (vh && vh.handle) rows = vh.handle === 'lift' ? [['tip-title', 'Raise or lower it'], ['tip-line', 'Drag up or down. Its height above the floor is in the panel on the right.']] : [['tip-title', 'Turn it'], ['tip-line', 'Drag around to point it another way. It clicks to every 15°; hold Shift for any angle.']];
+      else if (vh) {
+        const list = vh.type === 'wall' ? sc.walls : vh.type === 'opening' ? sc.openings : vh.type === 'duct' ? sc.ducts || [] : vh.type === 'device' ? sc.devices : null;
+        const obj = list && list.find((o) => o.id === vh.id);
+        if (obj) rows = tipRows({ x: obj.x != null ? obj.x : obj.x1 != null ? (obj.x1 + obj.x2) / 2 : 0, y: obj.y != null ? obj.y : obj.y1 != null ? (obj.y1 + obj.y2) / 2 : 0 }, { type: vh.type, obj });
+        // (what a drag does is its own in 3D)
+        const hint3d = { device: 'Click to change it · drag to slide it over the floor', wall: 'Click to change it · once picked, drag to move it', duct: 'Click to change it · once picked, drag to move it' }[vh.type];
+        if (rows && state.view3d && state.tool === 'select' && hint3d) rows = rows.map((r) => (r[0] === 'tip-hint' ? ['tip-hint', hint3d] : r));
+      }
+      at = vh;
+    } else if (c && ed.last && !ed.drag && !ed.pan && picking) rows = tipRows(c);
+    if (!rows || !at) { if (!tip.hidden) { tip.hidden = true; tipKey = ''; } return; }
     rows = rows.filter((r) => r && r[1]);
     const key = rows.map((r) => r[1]).join('|');
     if (key !== tipKey) {
@@ -1379,7 +1484,7 @@
       for (const [cls, text] of rows) tip.append(el('div', cls, text));
     }
     tip.hidden = false;
-    const p = ed.last.p, w = tip.offsetWidth, hgt = tip.offsetHeight;
+    const p = at, w = tip.offsetWidth, hgt = tip.offsetHeight;
     let x = p.sx + 16, y = p.sy + 18;
     if (x + w > renderer.cssW - 8) x = p.sx - 14 - w;
     if (y + hgt > renderer.cssH - 8) y = p.sy - 12 - hgt;
@@ -1561,7 +1666,7 @@
     state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected,
     removeItem, removeSelected, toggleSelected, duplicateSelected, nudgeSelected, rotateSelected, canAddSensor,
     setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,
-    ductWidth, ductLook, ductLabel, registerLook, suppliesByDuct, set3d, fitAny, setShow, toolPicked, cutChanged,
+    ductWidth, ductLook, ductLabel, ductPlace, registerLook, suppliesByDuct, set3d, fitAny, setShow, toolPicked, cutChanged,
     roomStatsOf: (r) => roomStats(r), refreshSel: () => renderSel(),
     humidWork: (d) => { const hu = hunitOf(d); return hu ? hu.frac : 0; },      // how hard a humidifier or dehumidifier is working, 0 to 1
     selectedRoom: () => { const g = state.sel && state.sel.type === 'room' ? getSelected() : null; return g ? g.room : -1; },
@@ -1661,6 +1766,7 @@
     if (typeof p.shadows === 'boolean') state.shadows = p.shadows;
     if (typeof p.cloud === 'boolean') state.cloud = p.cloud;
     if (typeof p.wallsFade === 'boolean') state.wallsFade = p.wallsFade;
+    if (typeof p.ceiling === 'boolean') state.ceilingShow = p.ceiling;
     if (typeof p.gpu3 === 'boolean') state.gpu3 = p.gpu3;
     // (the 3D view always starts off: it is switched on with its button)
   } catch (e) { /* ignore */ }
@@ -1671,6 +1777,8 @@
   $('chkCloud').addEventListener('change', (e) => { state.cloud = e.target.checked; savePrefs(); });
   $('chkFade').checked = state.wallsFade;
   $('chkFade').addEventListener('change', (e) => { state.wallsFade = e.target.checked; savePrefs(); });
+  $('chkCeil').checked = state.ceilingShow;
+  $('chkCeil').addEventListener('change', (e) => { state.ceilingShow = e.target.checked; savePrefs(); if (view3d) view3d.dirty = true; });
   $('chkLabels').checked = state.labels;
   $('chkDims').checked = state.dims;
   let saved = null;

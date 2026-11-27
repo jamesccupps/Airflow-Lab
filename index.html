@@ -107,6 +107,7 @@
       <button id="zoomIn" data-tip="Zoom in|Or roll the mouse wheel. Right-drag moves the view." aria-label="Zoom in">+</button>
     </div>
     <div id="tip" hidden></div>
+    <div id="toolCard" hidden></div>
     <div id="toast" hidden></div>
   </main>
 
@@ -145,6 +146,7 @@
       <label class="check" id="shadowRow"><input type="checkbox" id="chkShadows" checked><span>Shadows (3D)</span></label>
       <label class="check" id="cloudRow"><input type="checkbox" id="chkCloud" checked><span>Air through the room (3D, with 3D air)</span></label>
       <label class="check" id="fadeRow"><input type="checkbox" id="chkFade" checked><span>See through the near walls (3D)</span></label>
+      <label class="check" id="ceilRow"><input type="checkbox" id="chkCeil" checked><span>Ceiling, see-through (3D)</span></label>
       <div id="rangeRow" class="row3">
         <label class="check"><input type="checkbox" id="chkAuto" checked><span>Auto colour range</span></label>
         <input type="number" id="rangeLo" class="num" step="1" disabled aria-label="Coldest colour"><input type="number" id="rangeHi" class="num" step="1" disabled aria-label="Hottest colour">
@@ -200,11 +202,11 @@
       <section>
         <h2>Build</h2>
         <ul>
-          <li>Pick a tool on the left, then draw on the picture. <b>Room</b> makes four walls from one drag.</li>
+          <li>Pick a tool on the left, then draw on the picture. <b>Room</b> makes four walls from one drag. A card at the top right says what the tool makes and how to use it. The tools work the same in the <b>floor plan</b> and in <b>3D</b>.</li>
           <li><b>Window</b> and <b>Door</b> go on a wall: click the wall. Double-click one later to open or close it.</li>
-          <li>Pick a heater, heat pump, fan or vent and click where it goes.</li>
-          <li><b>Ducts:</b> place an <b>Air handler</b>, pick <b>Duct</b>, click its front (supply) or back (return), then click your way to a room and double-click. Click a duct for its size, CFM and speed; click the air handler for static pressure.</li>
-          <li>Click anything to select it. Its settings appear on the right. Drag to move it, <b>drag the round handle to turn it</b> (or press R), Delete to remove it.</li>
+          <li>Pick a heater, heat pump, fan or vent and click where it goes. A see-through preview shows where it will land. Things that belong on a wall (a heat pump head, a baseboard, a supply or exhaust grille) click onto the wall you point at, facing the room; hold Alt to place them freely.</li>
+          <li><b>Ducts:</b> place an <b>Air handler</b>, pick <b>Duct</b>, click its front (supply) or back (return), then click your way to a room and double-click. Or click the air handler and press <b>Run a supply duct</b>. Ducts run in the ceiling or the attic; set "Runs through" to "in the open" for a warehouse. Click a duct for its size, CFM and speed; click the air handler for static pressure.</li>
+          <li>Click anything to select it. Its settings appear on the right. Drag to move it, <b>drag the round handle to turn it</b> (or press R), Delete to remove it. In 3D a thing slides over the floor as you drag it, and its blue arrow raises or lowers it; drag anything else to turn the view.</li>
         </ul>
         <h2>Run and measure</h2>
         <ul>

@@ -21,11 +21,16 @@
       this.cam = { yaw: -0.6, pitch: 0.85, dist: 20, tx: 0, ty: 0, tz: 0 };
       this.homeFor = '';
       this.t = 0;
-      this.drag = null;
+      this.drag = null;         // turning or sliding the view
+      this.edit = null;         // moving, turning or lifting a thing
+      this.fwd = false;         // a tool of the editor has the pointer
+      this.hover = null;        // the thing under the pointer
       canvas.addEventListener('pointerdown', (e) => this.onDown(e));
       canvas.addEventListener('pointermove', (e) => this.onMove(e));
       canvas.addEventListener('pointerup', (e) => this.onUp(e));
-      canvas.addEventListener('pointercancel', () => { this.drag = null; });
+      canvas.addEventListener('pointercancel', () => { this.drag = null; this.fwd = false; if (this.edit) { this.edit = null; this.app.editor.endDrag(); } });
+      canvas.addEventListener('pointerleave', () => this.onLeave());
+      canvas.addEventListener('dblclick', (e) => this.onDbl(e));
       canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.zoom(Math.exp(e.deltaY * 0.0012)); }, { passive: false });
       canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     }
@@ -50,6 +55,9 @@
       this.root = new T.Group(); this.scene.add(this.root);            // the layout: rebuilt when it changes
       this.live = new T.Group(); this.scene.add(this.live);            // things that change every frame
       this.selGroup = new T.Group(); this.scene.add(this.selGroup);
+      this.hoverGroup = new T.Group(); this.scene.add(this.hoverGroup);   // an outline round the thing under the pointer
+      this.ghostGroup = new T.Group(); this.scene.add(this.ghostGroup);   // the preview of what a tool is about to make
+      this.handles = new T.Group(); this.scene.add(this.handles);         // the turn and lift handles of the thing that is picked
       this.ray = new T.Raycaster();
       // stripes that run along a duct to show its air moving
       const c = document.createElement('canvas'); c.width = 4; c.height = 32;
@@ -341,11 +349,12 @@
       // ducts: above the ceiling in a floor plan, in the plane of the slice in a side view
       this.ductMeshes = [];
       const net = sim.ductNet, ducts = scene.ducts || [];
-      const lift = (D) => (sec ? dp / 2 : dp + 0.12 + D / 2);
+      // (above the ceiling: in it, in the attic, or outside the heated space; hung under it when it runs in the open)
+      const lift = (D, k) => (sec ? dp / 2 : S.ductHeight(k, dp, D));
       let top = sec ? 0 : dp;
       for (const k of ducts) {
         const look = app.ductLook(k), D = look.size, tag = { type: 'duct', id: k.id };
-        const p0 = this.P(k.x1, k.y1, lift(D)), p1 = this.P(k.x2, k.y2, lift(D));
+        const p0 = this.P(k.x1, k.y1, lift(D, k)), p1 = this.P(k.x2, k.y2, lift(D, k));
         const map = this.stripe.clone(); map.wrapT = T.RepeatWrapping; map.repeat.set(1, Math.max(1, S.ductLen(k) / 0.5)); map.needsUpdate = true;
         const mat = new T.MeshLambertMaterial({ color: DUCT_TONE.air, map, transparent: !look.side, opacity: look.side ? 1 : 0.55 });
         const mesh = this.cyl(p0, p1, D / 2, mat, tag);
@@ -362,7 +371,7 @@
             for (const dev of scene.devices) {
               if ((dev.kind !== 'register' && dev.kind !== 'ahu') || S.Ducts.inDevice(dev, x, y, 0.6 * scene.dx) == null) continue;
               const [, t1] = this.span(dev);
-              this.cyl(this.P(x, y, t1), this.P(x, y, lift(D)), D / 2, this.lam(DUCT_TONE.air), tag);
+              this.cyl(this.P(x, y, t1), this.P(x, y, lift(D, k)), D / 2, this.lam(DUCT_TONE.air), tag);
               break;
             }
           }
@@ -373,10 +382,29 @@
           if (n.edges.length < 2) continue;
           let D = 0; for (const e of n.edges) D = Math.max(D, e.D || e.duct.size || 0.2);
           const ball = new T.Mesh(new T.SphereGeometry(D / 2 * 1.08, 18, 12), this.lam(0xaab3bd));
-          ball.position.copy(this.P(n.x, n.y, lift(D))); this.root.add(ball);
+          ball.position.copy(this.P(n.x, n.y, lift(D, n.edges[0].duct))); this.root.add(ball);
         }
       }
       this.top = top;
+
+      // the ceiling over the rooms, as a clear sheet: it shows that there is one, and that the ducts run above it
+      // (under a roof that is drawn, the roof says as much, and a second clear sheet would only dim the rooms)
+      const roofDrawn = !sec && sim.planRoof && sim.planRoof.cells.length && app.state.roofShow !== 'off';
+      if (!sec && !roofDrawn && app.state.ceilingShow !== false && sim.rooms && sim.rooms.length) {
+        let n = 0; for (const r of sim.rooms) n += r.length;
+        const pos = new Float32Array(n * 12), idx = new Uint32Array(n * 6), dx = sim.dx, y = dp + 0.004;
+        let q = 0;
+        for (const r of sim.rooms) for (const c of r) {
+          const x0 = (c % sim.nx) * dx, z0 = ((c / sim.nx) | 0) * dx, o = q * 12;
+          pos.set([x0, y, z0, x0 + dx, y, z0, x0 + dx, y, z0 + dx, x0, y, z0 + dx], o);
+          idx.set([q * 4, q * 4 + 2, q * 4 + 1, q * 4, q * 4 + 3, q * 4 + 2], q * 6); q++;
+        }
+        const geo = new T.BufferGeometry();
+        geo.setAttribute('position', new T.BufferAttribute(pos, 3)); geo.setIndex(new T.BufferAttribute(idx, 1));
+        const ceil = new T.Mesh(geo, new T.MeshBasicMaterial({ color: 0xe6edf5, transparent: true, opacity: 0.1, depthWrite: false, side: T.DoubleSide }));
+        ceil.renderOrder = 6; ceil.raycast = () => {};          // (a click goes straight through it)
+        this.root.add(ceil);
+      }
 
       // where the Side view cuts the building: a frame standing on the dashed line of the plan
       if (!sec) {
@@ -432,7 +460,7 @@
         cam.left = -r; cam.right = r; cam.top = r; cam.bottom = -r; cam.near = 0.5; cam.far = 4 * r + 10; cam.updateProjectionMatrix();
         this.lightAt = { c, r };
       }
-      this.dirty = false; this.selKey = '?';
+      this.dirty = false; this.selKey = '?'; this.hoverKey = '?';
       const key = scene.mode + '|' + W.toFixed(2) + '|' + H.toFixed(2) + '|' + (!sec && scene.roof && app.state.roofShow !== 'off' ? scene.roof.kind : '');
       if (key !== this.homeFor) { this.homeFor = key; this.home(); }
     }
@@ -541,70 +569,413 @@
       this.camera.position.set(c.tx + c.dist * cp * Math.sin(c.yaw), c.ty + c.dist * Math.sin(c.pitch), c.tz + c.dist * cp * Math.cos(c.yaw));
       this.camera.lookAt(c.tx, c.ty, c.tz);
     }
+    // ---- the pointer ------------------------------------------------------------------
+    // In a building drawn from above, the 3D view is a place to work, like the floor plan:
+    //   - with Select: press on a thing and drag to slide it over the floor (a wall or a duct once
+    //     it is picked); drag its round handle to turn it and its arrow to raise or lower it
+    //     (or hold Alt and drag the thing); drag anything else to turn the view
+    //   - with a tool: the editor's tools (editor.js) work on the point where the pointer meets the
+    //     floor or a wall, and what they are about to do is drawn here as a see-through preview
+    //   - always: right-drag slides the view, Ctrl-drag or the middle button turns it, the wheel zooms
+    // A slice drawn from the side keeps the simple way: drag to turn, click to pick or place.
+    setRay(e) {
+      const r = this.canvas.getBoundingClientRect();
+      this.ray.setFromCamera(new this.T.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), this.camera);
+      return { sx: e.clientX - r.left, sy: e.clientY - r.top };
+    }
+    // How many pixels a metre is at a place in the building (the editor's magnets are in pixels).
+    pxPerM(x, h, y) {
+      const dist = this.camera.position.distanceTo(new this.T.Vector3(x, h, y));
+      return this.cssH / (2 * Math.tan(this.camera.fov * Math.PI / 360) * Math.max(0.5, dist));
+    }
+    // The point of the plan where the pointer's ray meets the level plane at this height.
+    planeAt(e, h) {
+      const s = this.setRay(e), o = this.ray.ray.origin, d = this.ray.ray.direction;
+      if (Math.abs(d.y) < 1e-6) return null;
+      const t = (h - o.y) / d.y;
+      if (!(t > 0) || t > 600) return null;
+      const x = o.x + t * d.x, y = o.z + t * d.z;
+      if (x < -3 || y < -3 || x > this.W + 3 || y > this.H + 3) return null;
+      return { x, y, sx: s.sx, sy: s.sy, sc: this.pxPerM(x, h, y) };
+    }
+    // The point of a wall's line the pointer is over (its ray against the wall's upright plane).
+    onWall(e, w) {
+      const s = this.setRay(e), o = this.ray.ray.origin, d = this.ray.ray.direction, L = S.wallLen(w);
+      if (L < 1e-6) return null;
+      const nx = (w.y2 - w.y1) / L, nz = -(w.x2 - w.x1) / L, den = d.x * nx + d.z * nz;
+      if (Math.abs(den) < 1e-6) return null;
+      const t = ((w.x1 - o.x) * nx + (w.y1 - o.z) * nz) / den;
+      if (!(t > 0)) return null;
+      const x = o.x + t * d.x, y = o.z + t * d.z;
+      return { x, y, sx: s.sx, sy: s.sy, sc: this.pxPerM(x, o.y + t * d.y, y) };
+    }
+    // Everything under the pointer, nearest first, each given as the thing it belongs to
+    // (a model is a group of parts: a hit on a part counts for the whole thing).
+    hitsAt(e) {
+      this.setRay(e);
+      return this.ray.intersectObjects(this.root.children, true).map((h) => {
+        let o = h.object;
+        while (o && !(o.userData && o.userData.type) && o.parent && o.parent !== this.root) o = o.parent;
+        return { point: h.point, u: (o || h.object).userData || {} };
+      }).filter((h) => h.u.type);
+    }
+    // The thing a click here is for. Walls that have turned to glass and a see-through roof let it
+    // through to what is behind them, and are picked themselves only when nothing else is there.
+    pick(e) {
+      const through = this.app.state.roofShow !== 'solid';
+      let roof = false, glass = null;
+      for (const h of this.hitsAt(e)) {
+        const u = h.u;
+        if (u.ghost) { if (!glass) glass = h; continue; }
+        if (u.type === 'roof' && through) { roof = true; continue; }
+        // through a see-through roof you reach the rooms and the things in them; a wall behind it gives way to the roof
+        if (u.type === 'wall' && roof) return { type: 'roof', id: 0, point: h.point };
+        if (u.type === 'field') {
+          const x = h.point.x, y = this.section ? this.H - h.point.y : h.point.z;
+          return this.app.roomAt(x, y) >= 0 ? { type: 'room', x, y, point: h.point } : roof ? { type: 'roof', id: 0, point: h.point } : { type: 'field', point: h.point };
+        }
+        return { type: u.type, id: u.id, point: h.point };
+      }
+      return roof ? { type: 'roof', id: 0 } : glass ? { type: glass.u.type, id: glass.u.id, point: glass.point } : null;
+    }
+    // A handle of the thing that is picked ('turn' or 'lift'), if the pointer is on one.
+    handleAt(e) {
+      if (!this.handles || !this.handles.children.length) return null;
+      this.setRay(e);
+      const h = this.ray.intersectObjects(this.handles.children, true)[0];
+      if (!h) return null;
+      let o = h.object;
+      while (o && !(o.userData && o.userData.handle) && o.parent) o = o.parent;
+      return o && o.userData ? o.userData.handle || null : null;
+    }
+    // The point a tool works on: where the pointer meets the floor; for a window, a door, a vent and
+    // the things that go on a wall, the wall it is pointing at.
+    editPoint(e) {
+      const app = this.app, tool = app.state.tool, ed = app.editor;
+      const opening = tool === 'window' || tool === 'door' || tool === 'vent';
+      if (opening && ed.opDrag) return this.onWall(e, ed.opDrag.wall);
+      if (opening || S.DEVICES[tool]) {
+        const s = this.setRay(e);
+        // the first solid thing the pointer is on: a wall (not one turned to glass) or the floor
+        for (const h of this.hitsAt(e)) {
+          const t = h.u.type;
+          if (h.u.ghost || (t !== 'wall' && t !== 'opening' && t !== 'field')) continue;
+          let x = h.point.x, y = h.point.z;
+          if (t !== 'field' && !opening && !S.MOUNT[tool]) {
+            // a thing that stands on the floor goes to the foot of the wall, on this side of it
+            const c = this.camera.position, dl = Math.hypot(c.x - x, c.z - y) || 1;
+            x += (c.x - x) / dl * 0.4; y += (c.z - y) / dl * 0.4;
+          }
+          return { x, y, sx: s.sx, sy: s.sy, sc: this.pxPerM(x, h.point.y, y) };
+        }
+      }
+      return this.planeAt(e, 0);
+    }
+
+    orbitFrom(e, pan) { this.drag = { x: e.clientX, y: e.clientY, moved: false, pan }; return this.drag; }
     onDown(e) {
       this.canvas.setPointerCapture(e.pointerId);
-      this.drag = { x: e.clientX, y: e.clientY, moved: false, pan: e.button !== 0 || e.shiftKey };
+      this.edit = null; this.fwd = false;
+      this.app.state.viewHover = null;
+      if (!this.ready) return;
+      const app = this.app, ed = app.editor, tool = app.state.tool;
+      if (e.button === 2 || (e.button === 0 && e.shiftKey && (this.section || tool === 'select'))) { this.orbitFrom(e, true); return; }
+      if (this.section || e.button !== 0 || e.ctrlKey || e.metaKey) { this.orbitFrom(e, false); return; }
+      if (tool === 'select') {
+        const hd = this.handleAt(e), sel = app.getSelected();
+        if (hd && sel && app.state.sel.type === 'device') {
+          const [t0, t1] = this.span(sel);
+          if (hd === 'lift') { this.beginLift('device', sel, e); return; }
+          const h = (t0 + t1) / 2, p = this.planeAt(e, h);
+          if (p) { ed.scaleOverride = p.sc; ed.beginTurn(sel); this.edit = { kind: 'turn', h }; this.canvas.style.cursor = 'grabbing'; return; }
+        }
+        const hit = this.pick(e), cur = app.state.sel;
+        const thing = hit && (hit.type === 'device' || hit.type === 'opening' || hit.type === 'wall' || hit.type === 'duct');
+        const same = thing && cur && cur.type === hit.type && cur.id === hit.id;
+        // a thing in the room moves as soon as it is dragged; a wall or a duct only once it is picked,
+        // so that turning the view by dragging across the walls never shifts one by accident
+        if (thing && (hit.type === 'device' || hit.type === 'opening' || same)) {
+          app.select({ type: hit.type, id: hit.id });
+          const obj = app.getSelected();
+          if (obj && e.altKey && (hit.type === 'device' || hit.type === 'opening')) { this.beginLift(hit.type, obj, e); return; }
+          const wall = obj && hit.type === 'opening' ? S.wallById(app.state.scene, obj.wall) : null;
+          const h = hit.point ? Math.max(0, hit.point.y) : 0, p = !obj ? null : wall ? this.onWall(e, wall) : this.planeAt(e, h);
+          if (p) { ed.scaleOverride = p.sc; ed.beginMove(hit.type, obj, p); this.edit = { kind: 'move', h, wall }; this.canvas.style.cursor = 'grabbing'; return; }
+        }
+        this.orbitFrom(e, false).hit = hit || null;            // a plain click picks it; a drag turns the view
+        return;
+      }
+      if (tool === 'erase') { this.orbitFrom(e, false).erase = true; return; }
+      if (S.DEVICES[tool]) { this.orbitFrom(e, false).place = true; return; }        // a click places it; a drag turns the view
+      const p = this.editPoint(e);
+      if (p) ed.scaleOverride = p.sc;
+      if (!p || ((tool === 'window' || tool === 'door' || tool === 'vent') && !ed.nearestWall(p))) { this.orbitFrom(e, false); return; }
+      this.fwd = true; this.lastP = p; ed.onDown(e, p);
+    }
+    // Raising or lowering a thing: the pointer's way up the screen, in the thing's own steps.
+    beginLift(type, obj, e) {
+      const dp = this.depth, sp = type === 'device' ? this.span(obj) : S.openingSpan(obj, dp);
+      const w = type === 'opening' ? S.wallById(this.app.state.scene, obj.wall) : null;
+      const x = w ? (w.x1 + w.x2) / 2 : obj.x, y = w ? (w.y1 + w.y2) / 2 : obj.y;
+      this.edit = { kind: 'lift', type, obj, z0: sp[0], z1: sp[1], y0: e.clientY, k: 1 / this.pxPerM(x, (sp[0] + sp[1]) / 2, y), moved: false };
+      this.canvas.style.cursor = 'ns-resize';
     }
     onMove(e) {
-      const d = this.drag; if (!d) return;
-      const mx = e.clientX - d.x, my = e.clientY - d.y;
-      if (!d.moved && Math.abs(mx) + Math.abs(my) < 4) return;
-      d.moved = true; d.x = e.clientX; d.y = e.clientY;
-      const c = this.cam;
-      if (d.pan) {
-        // slide the point being looked at, in the plane of the screen
-        const k = c.dist * 0.0011, sx = Math.cos(c.yaw), sz = -Math.sin(c.yaw);
-        c.tx -= mx * k * sx; c.tz -= mx * k * sz;
-        c.ty += my * k * Math.cos(c.pitch);
-        c.tx -= my * k * Math.sin(c.pitch) * Math.sin(c.yaw); c.tz -= my * k * Math.sin(c.pitch) * Math.cos(c.yaw);
+      const d = this.drag;
+      if (d) {
+        const mx = e.clientX - d.x, my = e.clientY - d.y;
+        if (!d.moved && Math.abs(mx) + Math.abs(my) < 4) return;
+        d.moved = true; d.x = e.clientX; d.y = e.clientY;
+        const c = this.cam;
+        if (d.pan) {
+          // slide the point being looked at, in the plane of the screen
+          const k = c.dist * 0.0011, sx = Math.cos(c.yaw), sz = -Math.sin(c.yaw);
+          c.tx -= mx * k * sx; c.tz -= mx * k * sz;
+          c.ty += my * k * Math.cos(c.pitch);
+          c.tx -= my * k * Math.sin(c.pitch) * Math.sin(c.yaw); c.tz -= my * k * Math.sin(c.pitch) * Math.cos(c.yaw);
+        } else {
+          c.yaw -= mx * 0.006;
+          c.pitch = Math.max(0.03, Math.min(1.53, c.pitch + my * 0.006));
+        }
+        this.canvas.style.cursor = d.pan ? 'move' : 'grabbing';
+        return;
+      }
+      if (!this.ready || this.section) return;
+      const app = this.app, ed = app.editor, tool = app.state.tool, scene = app.state.scene;
+      const r4 = (v) => Math.round(v * 1e4) / 1e4;
+      if (this.edit) {
+        const m = this.edit;
+        if (m.kind === 'lift') {
+          const step = app.state.units === 'us' ? 0.0508 : 0.05, dz = Math.round((m.y0 - e.clientY) * m.k / step) * step, tall = m.z1 - m.z0;
+          if (!m.moved && Math.abs(dz) < 1e-9) return;
+          if (m.type === 'device') {
+            const o = m.obj, nz = r4(Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, o, o.x, o.y) - tall, m.z0 + dz)));
+            if (o.z === nz) return;
+            o.z = nz;
+          } else {
+            const o = m.obj, z0 = r4(Math.max(0, Math.min(this.depth - tall, m.z0 + dz)));
+            if (o.z0 === z0) return;
+            o.z0 = z0; o.z1 = r4(z0 + tall);
+          }
+          m.moved = true; app.markDirty();
+          return;
+        }
+        const p = m.wall ? this.onWall(e, m.wall) : this.planeAt(e, m.h);
+        if (p) { ed.scaleOverride = p.sc; ed.doDrag(p, e); }
+        return;
+      }
+      if (this.fwd) {
+        const p = this.editPoint(e);
+        if (p) { this.lastP = p; ed.scaleOverride = p.sc; ed.onMove(e, p); }
+        return;
+      }
+      // nothing held: show what a press here would do
+      if (tool === 'select' || tool === 'erase') {
+        const hd = tool === 'select' ? this.handleAt(e) : null, hit = hd ? null : this.pick(e);
+        const thing = !!hit && hit.id != null && hit.type !== 'room' && hit.type !== 'field' && (tool === 'select' || hit.type !== 'roof');
+        this.hover = thing ? { type: hit.type, id: hit.id } : null;
+        app.state.cursor = null;              // (the floor plan's reading of the air under the pointer does not belong here)
+        // what it is, in words, beside the pointer (the app draws the tip)
+        const cr = this.canvas.getBoundingClientRect(), sx = e.clientX - cr.left, sy = e.clientY - cr.top;
+        app.state.viewHover = hd ? { handle: hd, sx, sy } : thing && hit.type !== 'roof' ? { type: hit.type, id: hit.id, sx, sy } : null;
+        const cur = app.state.sel, same = thing && cur && cur.type === hit.type && cur.id === hit.id;
+        this.canvas.style.cursor = hd ? (hd === 'lift' ? 'ns-resize' : 'grab') : !thing ? 'default' : tool === 'erase' ? 'pointer' : (hit.type === 'device' || hit.type === 'opening' || (same && hit.type !== 'roof')) ? 'move' : 'pointer';
+        ed.ghost = null;
       } else {
-        c.yaw -= mx * 0.006;
-        c.pitch = Math.max(0.03, Math.min(1.53, c.pitch + my * 0.006));
+        this.hover = null; app.state.viewHover = null;
+        const p = this.editPoint(e);
+        if (p) { this.lastP = p; ed.scaleOverride = p.sc; ed.onMove(e, p); } else ed.ghost = null;
+        this.canvas.style.cursor = p ? 'crosshair' : 'default';
       }
     }
     onUp(e) {
-      const d = this.drag; this.drag = null;
       if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
-      if (!d || d.moved || e.button !== 0 || !this.ready) return;
-      // a plain click: what is under it?
-      const r = this.canvas.getBoundingClientRect(), T = this.T;
-      this.ray.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), this.camera);
-      // (a model is a group of parts: a hit on a part counts for the thing it belongs to)
-      const hits = this.ray.intersectObjects(this.root.children, true).map((h) => { let o = h.object; while (o && !(o.userData && o.userData.type) && o.parent && o.parent !== this.root) o = o.parent; return { point: h.point, object: o || h.object }; });
+      const app = this.app, ed = app.editor;
+      if (this.edit) {
+        const m = this.edit; this.edit = null; this.canvas.style.cursor = 'default';
+        if (m.kind === 'lift') { if (m.moved) { app.commit(); app.refreshSel(); } } else if (ed.endDrag()) app.refreshSel();
+        return;
+      }
+      if (this.fwd) {
+        this.fwd = false;
+        const p = this.editPoint(e) || this.lastP;
+        ed.scaleOverride = p.sc; ed.onUp(e, p);
+        return;
+      }
+      const d = this.drag; this.drag = null;
+      if (!d || d.moved || e.button !== 0 || !this.ready) { this.canvas.style.cursor = 'default'; return; }
+      if (this.section) { this.clickSlice(e); return; }
+      // a plain click
+      if (d.place) {
+        const p = this.editPoint(e);
+        if (!p) { app.toast('Point at the floor or a wall to place it.'); return; }
+        ed.scaleOverride = p.sc; ed.onDown(e, p);
+        return;
+      }
+      if (d.erase) {
+        const h = this.pick(e);
+        if (h && h.id != null && h.type !== 'roof' && h.type !== 'room' && h.type !== 'field') app.removeItem(h.type, h.id);
+        this.hover = null;
+        return;
+      }
+      const hit = d.hit !== undefined ? d.hit : this.pick(e);
+      app.select(!hit || hit.type === 'field' ? null : hit.type === 'room' ? { type: 'room', x: hit.x, y: hit.y } : { type: hit.type, id: hit.id });
+    }
+    onDbl(e) {
+      if (this.section || !this.ready) return;
+      const app = this.app, ed = app.editor, tool = app.state.tool;
+      if (tool === 'wall' || tool === 'duct') { ed.onDbl(e, null); return; }
+      if (tool !== 'select') return;
+      const hit = this.pick(e);
+      if (!hit || (hit.type !== 'opening' && hit.type !== 'device')) return;
+      app.select({ type: hit.type, id: hit.id });
+      const obj = app.getSelected();
+      if (obj) ed.onDbl(e, { type: hit.type, obj });
+    }
+    onLeave() {
+      if (this.fwd || this.edit) return;
+      this.hover = null; this.app.state.cursor = null; this.app.state.viewHover = null;
+      const ed = this.app.editor;
+      if (this.app.state.view3d && !ed.wall && !ed.duct && !ed.room && !ed.opDrag && !ed.measure) ed.ghost = null;
+    }
+    // A slice drawn from the side: a click picks the thing under it, or places the device picked on the left.
+    clickSlice(e) {
+      const hits = this.hitsAt(e).map((h) => ({ point: h.point, object: { userData: h.u } }));
       const app = this.app, tool = app.state.tool, scene = app.state.scene;
       if (S.DEVICES[tool]) {
-        // a device is picked on the left: put it where the click meets the floor (or the back of a slice)
-        const f = hits.find((h) => h.object.userData && h.object.userData.type === 'field');
-        if (!f) { app.toast('Click on the floor to place it.'); return; }
+        const f = hits.find((h) => h.object.userData.type === 'field');
+        if (!f) { app.toast('Click on the back of the slice to place it.'); return; }
         if (tool === 'sensor' && !app.canAddSensor()) { app.setTool('select'); return; }
         const dx = scene.dx, sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4;
-        const d = S.addDevice(scene, tool, sn(f.point.x), sn(this.section ? this.H - f.point.y : f.point.z), app.state.toolOpts.angle);
+        const d = S.addDevice(scene, tool, sn(f.point.x), sn(this.H - f.point.y), app.state.toolOpts.angle);
         app.commit(); if (tool === 'sensor') app.onSensorPlaced();
         app.setTool('select'); app.select({ type: 'device', id: d.id });
         return;
       }
       if (tool === 'erase') {
-        const h = hits.find((q) => q.object.userData && q.object.userData.type && q.object.userData.type !== 'field' && !q.object.userData.ghost);
+        const h = hits.find((q) => q.object.userData.type !== 'field');
         if (h) app.removeItem(h.object.userData.type, h.object.userData.id);
         return;
       }
-      const through = app.state.roofShow !== 'solid';
-      let roofHit = false, glassWall = null;
-      for (const h of hits) {
-        const u = h.object.userData;
-        if (!u || !u.type) continue;
-        // a wall that has turned to glass lets the click through to what is behind it
-        if (u.ghost) { if (!glassWall) glassWall = u; continue; }
-        if (u.type === 'roof' && through) { roofHit = true; continue; }
-        // through a see-through roof you reach the rooms and the things in them; a wall behind it gives way to the roof
-        if (u.type === 'wall' && roofHit) { app.select({ type: 'roof', id: 0 }); return; }
-        if (u.type === 'field') {
-          const x = h.point.x, y = this.section ? this.H - h.point.y : h.point.z;
-          app.select(app.roomAt(x, y) >= 0 ? { type: 'room', x, y } : roofHit ? { type: 'roof', id: 0 } : null);
-        } else app.select({ type: u.type, id: u.id });
-        return;
+      const hit = this.pick(e);
+      app.select(!hit || hit.type === 'field' ? null : hit.type === 'room' ? { type: 'room', x: hit.x, y: hit.y } : { type: hit.type, id: hit.id });
+    }
+
+    // ---- what the tools are about to do, drawn in 3D -------------------------------------------
+    // An outline around every part of one thing.
+    outlineOf(type, id, mat, group, grow) {
+      const T = this.T;
+      this.root.traverse((o) => {
+        if (!o.userData || o.userData.type !== type || o.userData.id !== id) return;
+        if (o.isGroup && o.userData.box) {
+          // a model: one frame around the whole thing
+          const b = o.userData.box, e = new T.LineSegments(new T.EdgesGeometry(new T.BoxGeometry(b[0] + 0.04, b[1] + 0.04, b[2] + 0.04)), mat);
+          e.position.copy(o.position); e.quaternion.copy(o.quaternion);
+          group.add(e);
+          return;
+        }
+        if (!o.isMesh) return;
+        const e = new T.LineSegments(new T.EdgesGeometry(o.geometry, 30), mat);
+        e.position.copy(o.position); e.quaternion.copy(o.quaternion); e.scale.copy(o.scale).multiplyScalar(grow || 1.02);
+        group.add(e);
+      });
+    }
+    updateEdit() {
+      const T = this.T, app = this.app, ed = app.editor, dp = this.depth, scene = app.state.scene;
+      const on = !this.section && app.state.view3d;
+      // the thing under the pointer
+      const sel = app.state.sel, hv = on && this.hover && !(sel && sel.type === this.hover.type && sel.id === this.hover.id) ? this.hover : null;
+      const hk = hv ? hv.type + hv.id : '';
+      if (hk !== this.hoverKey) {
+        this.hoverKey = hk;
+        this.dispose(this.hoverGroup);
+        if (hv) this.outlineOf(hv.type, hv.id, new T.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75 }), this.hoverGroup, 1.015);
       }
-      app.select(roofHit ? { type: 'roof', id: 0 } : glassWall ? { type: glassWall.type, id: glassWall.id } : null);
+      // the preview of what a click will make
+      const g = on ? ed.ghost : null;
+      const key = g ? JSON.stringify(g, (k, v) => (k === 'wall' && v && v.id != null ? v.id : v)) : '';
+      if (key === this.ghostKey) return;
+      this.ghostKey = key;
+      const GH = this.ghostGroup;
+      // (a device's model is kept while the preview only moves; the rest is cheap to make again)
+      const dk = g && g.type === 'device' ? [g.d.kind, g.d.w, g.d.h].join('|') : '';
+      if (dk !== this.ghostDevKey) { if (this.ghostDev) { this.dispose(this.ghostDev); GH.remove(this.ghostDev); } this.ghostDev = null; this.ghostDevKey = dk; }
+      if (this.ghostMisc) { this.dispose(this.ghostMisc); GH.remove(this.ghostMisc); }
+      const misc = this.ghostMisc = new T.Group(); GH.add(misc);
+      if (!g) return;
+      const see = (color, o) => new T.MeshBasicMaterial({ color, transparent: true, opacity: o == null ? 0.45 : o, depthWrite: false });
+      const GOOD = 0x7dffb0, BAD = 0xff6b6b;
+      if (g.type === 'device') {
+        const d = g.d, [t0, t1] = S.deviceSpan(d.kind, dp);
+        if (!this.ghostDev) {
+          const grp = new T.Group();
+          if (d.kind === 'sensor') grp.add(new T.Mesh(new T.SphereGeometry(0.09, 16, 12), see(0xffffff, 0.85)));
+          else if (d.kind === 'person') grp.add(new T.Mesh(new T.CapsuleGeometry(0.2, Math.max(0.2, t1 - t0 - 0.15), 6, 14), see(0x6aa6ee, 0.6)));
+          else {
+            M.build(T, grp, d, this.frameOf(d, t0, t1));
+            grp.traverse((o) => {
+              if (!o.material) return;
+              const fade = (m) => { const c = m.clone(); c.transparent = true; c.opacity = Math.min(c.opacity == null ? 1 : c.opacity, 0.62); c.depthWrite = false; return c; };
+              o.material = Array.isArray(o.material) ? o.material.map(fade) : fade(o.material);
+              o.castShadow = false; o.receiveShadow = false;
+            });
+          }
+          GH.add(grp); this.ghostDev = grp;
+        }
+        const f = this.frameOf(d, t0, t1);
+        this.ghostDev.position.copy(f.pos); this.ghostDev.quaternion.copy(d.kind === 'sensor' || d.kind === 'person' ? new T.Quaternion() : f.q);
+        // a frame round it, so it shows against any background
+        // (drawn over everything, so it is not lost under a see-through roof or behind a wall)
+        const edge = new T.LineSegments(new T.EdgesGeometry(new T.BoxGeometry(f.L + 0.03, f.H + 0.03, f.W + 0.03)), new T.LineBasicMaterial({ color: d.mounted ? GOOD : ACCENT, depthTest: false, transparent: true }));
+        edge.position.copy(f.pos); edge.quaternion.copy(f.q); edge.renderOrder = 18; misc.add(edge);
+        // where it lands: its footprint on the floor, and a line down to it when it hangs above the floor
+        this.box(d.x, d.y, d.angle, d.w, d.h, 0.006, 0.016, see(d.mounted ? GOOD : ACCENT, 0.5), null, misc);
+        if (t0 > 0.3) this.cyl(this.P(d.x, d.y, 0), this.P(d.x, d.y, t0), 0.008, see(ACCENT, 0.8), null, misc);
+      } else if (g.type === 'wall' || g.type === 'room') {
+        const th = 2 * S.rasterHalf(g.t, scene.dx), x1 = g.x1, y1 = g.y1, x2 = g.x2, y2 = g.y2;
+        const segs = g.type === 'wall' ? [[x1, y1, x2, y2]] : [[x1, y1, x2, y1], [x2, y1, x2, y2], [x2, y2, x1, y2], [x1, y2, x1, y1]];
+        for (const [a, b, c, d2] of segs) {
+          const L = Math.hypot(c - a, d2 - b);
+          if (L < 1e-6) { this.cyl(this.P(a, b, 0), this.P(a, b, dp), 0.045, see(ACCENT, 0.75), null, misc); continue; }
+          this.box((a + c) / 2, (b + d2) / 2, Math.atan2(d2 - b, c - a) * 180 / Math.PI, L + th, th, 0, dp, see(ACCENT, 0.42), null, misc);
+        }
+      } else if (g.type === 'duct') {
+        const D = g.size, up = S.ductHeight({ where: app.ductPlace(app.state.toolOpts.duct.where) }, dp, D), col = g.magnet ? GOOD : ACCENT;
+        this.cyl(this.P(g.x1, g.y1, up), this.P(g.x2, g.y2, up), D / 2, see(col, 0.55), null, misc);
+        // where the end is over the floor, and what it has clicked onto
+        this.cyl(this.P(g.x2, g.y2, 0), this.P(g.x2, g.y2, up), 0.01, see(col, 0.7), null, misc);
+        const ball = new T.Mesh(new T.SphereGeometry(Math.max(0.09, D / 2 + 0.03), 16, 12), see(col, 0.8));
+        ball.position.copy(this.P(g.x2, g.y2, up)); misc.add(ball);
+      } else if (g.type === 'opening') {
+        const w = g.wall, L = S.wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, [z0, z1] = S.openingSpan(g.kind, dp);
+        const col = !g.valid ? BAD : g.kind === 'door' ? 0xe0a35e : g.kind === 'vent' ? 0xb6c0cc : 0x8fd3ff;
+        this.box(w.x1 + ux * g.pos, w.y1 + uy * g.pos, Math.atan2(uy, ux) * 180 / Math.PI, g.w, 2 * S.rasterHalf(w.t, scene.dx) + 0.08, z0, z1, see(col, 0.62), null, misc);
+      } else if (g.type === 'measure') {
+        this.cyl(this.P(g.x1, g.y1, 0.03), this.P(g.x2, g.y2, 0.03), 0.014, see(0xffffff, 0.9), null, misc);
+        for (const [x, y] of [[g.x1, g.y1], [g.x2, g.y2]]) { const b = new T.Mesh(new T.SphereGeometry(0.05, 12, 10), see(0xffffff, 0.9)); b.position.copy(this.P(x, y, 0.03)); misc.add(b); }
+      }
+    }
+    // The handles of the device that is picked: a ball out in front to turn it, an arrow above to raise or lower it.
+    buildHandles() {
+      const T = this.T, app = this.app, sel = app.state.sel;
+      this.dispose(this.handles);
+      if (this.section || !sel || sel.type !== 'device') return;
+      const d = app.getSelected(); if (!d) return;
+      const [t0, t1] = this.span(d), mid = (t0 + t1) / 2;
+      const mat = (color) => new T.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 });
+      const add = (mesh, at, name) => { mesh.position.copy(at); mesh.userData = { handle: name, at: at.clone() }; mesh.renderOrder = 20; this.handles.add(mesh); return mesh; };
+      if (d.kind !== 'sensor' && d.kind !== 'radiant') {
+        const a = d.angle * Math.PI / 180, r = d.w / 2 + 0.42, c = this.P(d.x, d.y, mid), hp = this.P(d.x + Math.cos(a) * r, d.y + Math.sin(a) * r, mid);
+        const arm = new T.Line(new T.BufferGeometry().setFromPoints([c, hp]), new T.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true })); arm.renderOrder = 19; this.handles.add(arm);
+        add(new T.Mesh(new T.SphereGeometry(0.085, 18, 14), mat(0xffffff)), hp, 'turn');
+      }
+      if (d.kind !== 'radiant' && d.kind !== 'register') {
+        const top = this.P(d.x, d.y, t1 + 0.34), grp = new T.Group();
+        const up = new T.Mesh(new T.ConeGeometry(0.075, 0.15, 16), mat(ACCENT)), dn = new T.Mesh(new T.ConeGeometry(0.075, 0.15, 16), mat(ACCENT));
+        up.position.y = 0.09; dn.position.y = -0.09; dn.rotation.x = Math.PI;
+        up.renderOrder = dn.renderOrder = 20; grp.add(up, dn);
+        add(grp, top, 'lift');
+      }
     }
 
     // ---- every frame ------------------------------------------------------------------
@@ -713,23 +1084,10 @@
       const key = sel && sel.type !== 'room' ? sel.type + sel.id : '';
       if (key === this.selKey) return;
       this.selKey = key;
-      this.dispose(this.selGroup);
+      this.dispose(this.selGroup); this.dispose(this.handles);
       if (!key) return;
-      const mat = new T.LineBasicMaterial({ color: ACCENT });
-      this.root.traverse((o) => {
-        if (!o.userData || o.userData.type !== sel.type || o.userData.id !== sel.id) return;
-        if (o.isGroup && o.userData.box) {
-          // a model: one frame around the whole thing
-          const b = o.userData.box, e = new T.LineSegments(new T.EdgesGeometry(new T.BoxGeometry(b[0] + 0.04, b[1] + 0.04, b[2] + 0.04)), mat);
-          e.position.copy(o.position); e.quaternion.copy(o.quaternion);
-          this.selGroup.add(e);
-          return;
-        }
-        if (!o.isMesh) return;
-        const e = new T.LineSegments(new T.EdgesGeometry(o.geometry, 30), mat);
-        e.position.copy(o.position); e.quaternion.copy(o.quaternion); e.scale.copy(o.scale).multiplyScalar(1.02);
-        this.selGroup.add(e);
-      });
+      this.outlineOf(sel.type, sel.id, new T.LineBasicMaterial({ color: ACCENT }), this.selGroup, 1.02);
+      this.buildHandles();
     }
 
     // Looking from the side, the walls between the eye and the rooms are in the way: they turn to
@@ -790,6 +1148,9 @@
       this.updateRoof();
       this.updateSelection();
       this.place();
+      this.updateEdit();
+      // the handles keep about the same size on screen however far away the thing is
+      for (const h of this.handles.children) if (h.userData.handle) h.scale.setScalar(Math.max(0.7, Math.min(4, this.camera.position.distanceTo(h.userData.at) * 0.085)));
       if (this.cloud) {
         // (pressure is not a thing you would see hanging in the air: it stays on the floor)
         if (state.cloud !== false && state.sim3 && state.layer !== 'pressure') { this.cloud.update(app, state.sim3); this.cloud.aim(this.camera.position, new T.Vector3(this.cam.tx, this.cam.ty, this.cam.tz)); }
@@ -811,9 +1172,17 @@
       // say why the air is flat when it is
       if (this.section) R2.label(ctx, 'This layout is a slice drawn from the side: its air is one flat sheet, the same all the way back. For air in real 3D, use a layout drawn from above.', 12, 46, 'left');
       else if (!state.sim3) R2.label(ctx, 'Flat air: one layer, shown on the floor. For air through the whole room, set "Air moves" to "In 3D" under Conditions.', 12, 46, 'left');
-      if (!state.labels) return;
       const v = new T.Vector3(), taken = [[0, 0, 260, 40]];
       const at = (p) => { v.copy(p).project(this.camera); return v.z < 1 ? [(v.x + 1) / 2 * this.cssW, (1 - v.y) / 2 * this.cssH] : null; };
+      // what a tool is measuring or drawing, in numbers
+      const gh = this.section ? null : app.editor.ghost;
+      if (gh && (gh.type === 'measure' || gh.type === 'wall' || gh.type === 'duct' || gh.type === 'room')) {
+        const len = Math.hypot(gh.x2 - gh.x1, gh.y2 - gh.y1);
+        const text = gh.type === 'room' ? app.fmt.len(Math.abs(gh.x2 - gh.x1)) + ' × ' + app.fmt.len(Math.abs(gh.y2 - gh.y1)) : app.fmt.len(len);
+        const sp = len > 1e-6 ? at(this.P((gh.x1 + gh.x2) / 2, (gh.y1 + gh.y2) / 2, gh.type === 'measure' ? 0.03 : gh.type === 'duct' ? this.depth + 0.4 : this.depth + 0.15)) : null;
+        if (sp) { R2.label(ctx, text, sp[0], sp[1] - 14, 'center', true); taken.push([sp[0] - 60, sp[1] - 26, 120, 24]); }
+      }
+      if (!state.labels) return;
       const put = (text, p, bold) => {
         const s = at(p); if (!s) return;
         ctx.font = bold ? '600 12px "Segoe UI", system-ui, sans-serif' : '11px "Segoe UI", system-ui, sans-serif';
@@ -824,14 +1193,16 @@
       };
       for (const r of R2.roomInfo(scene)) put('Room · ' + app.fmt.temp(r.t) + ' · ' + app.fmt.area(r.area), this.section ? this.P(r.x, r.y, this.depth * 0.5) : this.P(r.x, r.y, 0.05), true);
       if (this.roofM) { const R = this.roofM.R; for (let z = 0; z < R.zones.length; z++) put('Attic · ' + app.fmt.temp(R.zoneT[z]), this.P(R.zones[z].x, R.zones[z].y, this.depth + R.zones[z].height * 0.55), true); }
+      const picked = !this.section && state.sel && state.sel.type === 'device' ? state.sel.id : -1;
       for (const d of scene.devices) {
+        if (d.id === picked) continue;                 // (its handles are there, and its name is in the panel on the right)
         const [t0, t1] = this.span(d);
         put(app.describe(d), this.section ? this.P(d.x, d.y - d.h / 2 - 0.25, (t0 + t1) / 2) : this.P(d.x, d.y, t1 + (d.kind === 'person' ? 0.45 : 0.25)));
       }
       if (state.dims) for (const k of scene.ducts || []) {
         const text = app.ductLabel(k); if (!text || S.ductLen(k) < 1) continue;
         const D = app.ductLook(k).size;
-        put(text, this.P((k.x1 + k.x2) / 2, (k.y1 + k.y2) / 2, this.section ? this.depth / 2 : this.depth + 0.3 + D));
+        put(text, this.P((k.x1 + k.x2) / 2, (k.y1 + k.y2) / 2, this.section ? this.depth / 2 : S.ductHeight(k, this.depth, D) + 0.2 + D / 2));
       }
     }
   }

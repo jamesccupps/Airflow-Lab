@@ -92,7 +92,7 @@
     ahu: { label: 'Air handler', key: 'A', color: '#4aa3df', w: 6, h: 12, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 10551, setpoint: 21.111, mode: 'auto', thru: 0.56634, jet: 4.064, fan: 100, filter: 'm8', sense: -1 }, what: 'Blower and coil. Pulls air in at the back, heats or cools it, and blows it out the front to hold the set temperature. Run ducts from its front to supply registers and from its back to return grilles, or leave it bare to work on the room it stands in.' },
     register: { label: 'Register', key: 'Y', color: '#7fd0c2', w: 2, h: 4, fields: [], directional: true, defaults: {}, what: 'The end of a duct. On the supply side of an air handler it blows air into the room the way its arrow points; on the return side it draws room air back to the unit.' },
     baseboard: { label: 'Baseboard heater', color: '#f2a35e', w: 2, h: 14, fields: ['power', 'tstat'], defaults: { power: 1000, tstat: true, setpoint: 21.111 }, what: 'A long, low electric or hot-water heater along the foot of a wall.' },
-    radiant: { label: 'Heated floor', color: '#e58a4a', w: 20, h: 20, fields: ['capacity', 'setpoint'], thermostat: true, store: true, defaults: { capacity: 2000, setpoint: 21.111, mode: 'heat' }, what: 'Tubing or cable in the floor. It warms the floor, and the floor warms the room, slowly and evenly. Set its size with Length and Width.' },
+    radiant: { label: 'Heated floor', color: '#e58a4a', w: 20, h: 20, fields: ['capacity', 'setpoint'], thermostat: true, store: true, defaults: { capacity: 2000, setpoint: 21.111, mode: 'heat' }, what: 'Tubing or cable in the floor. It warms the floor, and the floor warms the room, slowly and evenly. Set its size with Depth and Width.' },
     stove: { label: 'Wood stove', color: '#3a3f47', w: 6, h: 6, fields: ['power', 'exflow'], defaults: { power: 4000, flow: -0.01416 }, what: 'Gives off a lot of heat and sends room air up its chimney, which pulls outdoor air into the house to replace it.' },
     ceilfan: { label: 'Ceiling fan', color: '#d9c9a8', w: 12, h: 12, fields: ['speed'], directional: true, defaults: { speed: 1.0 }, what: 'Pushes air down from the ceiling and so stirs warm air back to the floor. It needs air that can move up and down: 3D air in a floor plan, or a side view (turn it to point down).' },
     dehum: { label: 'Dehumidifier', color: '#7fa6c9', w: 4, h: 6, fields: ['hset', 'water'], directional: true, humid: 'dry', defaults: { hset: 50, water: 2.74e-4, speed: 0.6 }, what: 'Takes water out of the air while the room is damper than its setting. The heat of that water, and its own electricity, warm the room.' },
@@ -101,6 +101,50 @@
     sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
   };
   const MAX_SENSORS = 8;
+  // How a thing likes to be placed: the magnet the editor uses, in every view.
+  //   'on'  flat against a wall, facing the room: a heat pump head, a baseboard heater
+  //   'in'  set into a wall, facing the room: a supply or exhaust grille
+  //   'by'  usually stood against a wall, so it clicks to one that is close: a radiator, a range
+  const MOUNT = { heatpump: 'on', baseboard: 'on', supply: 'in', exhaust: 'in', heater: 'by', cooler: 'by', smoke: 'by', appliance: 'by' };
+  // Where a thing of this kind would sit against the wall nearest (x, y): its centre and the way it
+  // faces, which is away from the wall on the side the point is on. null when no wall is close
+  // enough or the spot is a doorway. isRoom(x, y) says which side is indoors, for a point on the
+  // wall itself; size is the thing's own { w, h } when it is not the usual one.
+  function mountAt(scene, kind, x, y, isRoom, size) {
+    const how = MOUNT[kind];
+    if (!how) return null;
+    const sz = size || deviceSize(scene, kind), dx = scene.dx, reach = how === 'by' ? 0.45 : 0.9;
+    let best = null, bd = Infinity;
+    for (const w of scene.walls) {
+      const pr = projectOnWall(w, x, y), half = rasterHalf(w.t, dx);
+      if (pr.L < sz.h + 2 * dx) continue;                               // too short a wall to carry it
+      if (pr.sRaw < -reach || pr.sRaw > pr.L + reach) continue;
+      const off = Math.max(0, Math.abs(pr.perp) - half);
+      if (off > reach || off >= bd) continue;
+      bd = off; best = { w, pr, half };
+    }
+    if (!best) return null;
+    const { w, pr, half } = best, L = pr.L, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+    // along the wall: a whole number of cells from its start, clear of the corners
+    const lo = sz.h / 2 + half, hi = L - lo;
+    const s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / dx) * dx)) : L / 2;
+    for (const o of scene.openings) {
+      if (o.wall !== w.id || (o.kind !== 'door' && how !== 'in')) continue;
+      if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;       // a doorway (or, for a grille, any opening)
+    }
+    // which side: the one the point is on; for a point on the wall itself, the indoor side
+    let sg = pr.perp >= 0 ? 1 : -1;
+    if (Math.abs(pr.perp) < half + 1e-6 && isRoom) {
+      const cx = w.x1 + ux * s, cy = w.y1 + uy * s, off = half + 1.5 * dx;
+      const a = isRoom(cx + uy * off, cy - ux * off), b = isRoom(cx - uy * off, cy + ux * off);
+      if (a !== b) sg = a ? 1 : -1;
+    }
+    const nx = sg * uy, ny = -sg * ux, out = how === 'in' ? 0 : half + sz.w / 2;
+    let angle = Math.atan2(ny, nx) * 180 / Math.PI;
+    angle = Math.round((((angle % 360) + 360) % 360) * 100) / 100;
+    if (angle >= 360) angle = 0;
+    return { x: r4(w.x1 + ux * s + nx * out), y: r4(w.y1 + uy * s + ny * out), angle, wall: w, how };
+  }
 
   function newScene(mode) {
     return {
@@ -143,6 +187,11 @@
   }
   // A straight run of duct. size 0 = sized by the program for the air it has to carry.
   const DUCT_DEFAULTS = { size: 0, kind: 'metal', ins: 'r6', where: 'in', damper: 100 };
+  // Where a duct runs ('where'): 'in' the ceiling over the rooms, in the 'attic', 'out' of the heated
+  // space, or through the room in the 'open' (a warehouse). In the ceiling and in the open the heat it
+  // loses goes to the rooms under it; the difference is where it is drawn.
+  // How high its centre runs: above the ceiling, or hung below it when it is in the open.
+  const ductHeight = (k, depth, D) => (k && k.where === 'open' ? Math.max(D / 2 + 0.3, depth - 0.3 - D / 2) : depth + 0.12 + D / 2);
   function addDuct(scene, x1, y1, x2, y2, over) {
     const d = Object.assign({ id: scene.seq++, x1, y1, x2, y2 }, DUCT_DEFAULTS, over || {});
     if (!scene.ducts) scene.ducts = [];
@@ -1178,7 +1227,7 @@
         id: seq++, x1: num(d.x1, 0, 0, W), y1: num(d.y1, 0, 0, H), x2: num(d.x2, 0, 0, W), y2: num(d.y2, 0, 0, H),
         size: Number(d.size) > 0 ? nearest(Ducts.SIZES, Number(d.size), 2) : 0,   // 0 = sized by the program
         kind: Ducts.DUCT_KINDS[d.kind] ? d.kind : 'metal', ins: Ducts.INSULATION[d.ins] ? d.ins : 'r6',
-        where: d.where === 'out' || d.where === 'attic' ? d.where : 'in', damper: Math.round(num(d.damper, 100, 0, 100)),
+        where: d.where === 'out' || d.where === 'attic' || d.where === 'open' ? d.where : 'in', damper: Math.round(num(d.damper, 100, 0, 100)),
       };
       if (Math.hypot(nd.x2 - nd.x1, nd.y2 - nd.y1) > 1e-6) out.ducts.push(nd);
     }
@@ -1440,7 +1489,7 @@
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
-    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, psy,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, psy,
     gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });

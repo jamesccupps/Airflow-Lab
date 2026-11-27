@@ -34,17 +34,20 @@ draw is sent anywhere.
   humidifier and dehumidifier, people, a range, a server rack, appliances.
   Heating and cooling run on thermostats you set.
 - **Run ducts.** An air handler with supply and return runs, tees, registers
-  and return grilles, dampers and a filter. Round sizes are picked for you or
-  set by hand; the program works out the CFM, speed and pressure drop of every
-  run.
+  and return grilles, dampers and a filter, run in the ceiling, the attic or
+  in the open. Round sizes are picked for you or set by hand; the program works
+  out the CFM, speed and pressure drop of every run.
 - **Put a roof on it.** Gable, hip, shed or flat, with a pitch, eaves, attic
   vents and ceiling insulation.
 - **Set the weather.** Outdoor temperature, wind, humidity and sun; a day and
   night cycle; snowfall and rain; or recorded readings in a layout file,
   followed point by point.
-- **See it three ways.** A floor plan, a side view (an upright cut you can drag
-  across the building) and 3D are three views of the same building. In 3D the
-  air is drawn through the rooms, so a plume is a plume.
+- **See it three ways, and build in them.** A floor plan, a side view (an
+  upright cut you can drag across the building) and 3D are three views of the
+  same building. Walls, windows, ducts and equipment can be drawn and moved in
+  the floor plan and in 3D, with a preview of what a click will make; things
+  that belong on a wall click onto it. In 3D the air is drawn through the
+  rooms, so a plume is a plume.
 - **Measure.** Sensors with a live chart and a CSV file; each room's square
   feet, CFM, air changes and heat loss; estimated watts and kWh; colours for
   temperature, air speed, humidity, smoke, CO₂ and pressure.

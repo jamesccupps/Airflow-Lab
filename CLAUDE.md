@@ -57,6 +57,12 @@ known limit. This file is what to keep in mind when changing or publishing it.
   `js/models3d.js` + `js/cloud3d.js` (3D: the building, the equipment, the air through the rooms). Nothing in
   these changes the simulation.
 - `js/editor.js` (tools), `js/app.js` (panels, the main loop, saving), `js/chart.js` (sensor chart).
+- The tools are one piece of code for every view. `editor.js` works on points of the floor plan; the floor
+  plan's canvas gives them straight from the mouse, and `view3d.js` hands in the point where the pointer meets
+  the floor or a wall, with the pixels a metre is there (`scaleOverride`). What a tool is about to do is in
+  `editor.ghost`, which each view draws its own way. A new tool or magnet goes in `editor.js` and then works in
+  both; give its preview a look in `view3d.js` (`updateEdit`) and `render.js` (`drawGhost`). Where things like
+  to sit is `MOUNT` / `mountAt` in `scene.js`. What each tool's card says is `TOOL_HELP` in `app.js`.
 - Traps met so far: a sloped roof is stair-steps on the grid, so anything lying on it must cover the upright step
   faces too; heat absorbed at a surface is split between the solid and the air at its face, never put at the
   centre of an insulating cell; a wall test must classify cell centres by side of the wall line, or slanted walls
@@ -70,6 +76,9 @@ known limit. This file is what to keep in mind when changing or publishing it.
   and let the page's own loop run (the thermostats run there, not in `sim.step`). `window.Lab` is the app;
   `Lab.frame(t)` is one turn of the main loop for a page whose own loop is not running.
 - After interface changes, load every example in every view and colour layer once and read the console.
+- Try a change to a tool with a real mouse in all three views: move, press, drag, release, double-click. A
+  browser without a window can be driven over its DevTools port with `Input.dispatchMouseEvent` (the same
+  way `tools/shots.mjs` opens the page).
 
 ## Publishing
 
