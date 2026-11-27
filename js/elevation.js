@@ -96,6 +96,13 @@
       rr(c, L + w * 0.1, T + h * 0.05, w * 0.8, h * 0.1, 1, '#2a2f36', null);
       if (p.view !== 'side') { disc(c, 0, h * 0.08, Math.min(w, h) * 0.3, '#9aa2ab', INK); disc(c, 0, h * 0.08, Math.min(w, h) * 0.23, '#39424d'); }
     },
+    // a fan through a wall: its sleeve, with a grille where it faces us
+    wallfan(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T, w, h, 2, '#e6eaee');
+      if (p.view === 'side') { c.strokeStyle = 'rgba(40,50,62,0.8)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(-w * 0.25, 0); c.lineTo(w * 0.25, 0); c.moveTo(w * 0.1, -h * 0.15); c.lineTo(w * 0.25, 0); c.lineTo(w * 0.1, h * 0.15); c.stroke(); }
+      else grille(p, L + w * 0.07, T + h * 0.07, w * 0.86, h * 0.86, 6, '#c8ccd2');
+    },
     bathfan(p) {
       const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, box = Math.max(5, 0.17 * p.sc);
       rr(c, L + w * 0.1, T - box, w * 0.8, box, 1, '#b8c0c8');                                           // the housing, above the ceiling
@@ -372,7 +379,7 @@
   // Returns false when the thing is too small on screen to draw (the caller then draws a block).
   function draw(ctx, d, x0, y0, x1, y1, o) {
     // (a named thing with no drawing of its own is drawn as its plain kind)
-    const S = window.AirScene, look = S.lookOf(d), fn = ELEV[look] || ELEV[S.baseOf(look)], w = x1 - x0, h = y1 - y0;
+    const S = window.AirScene, look = S.lookOf(d), fn = ELEV[look] || ELEV[(S.DEVICES[look] || {}).like] || ELEV[S.baseOf(look)], w = x1 - x0, h = y1 - y0;
     if (!fn || w < 6 || (h < 6 && d.kind !== 'register' && d.kind !== 'radiant')) return false;
     const cy = (y0 + y1) / 2;
     ctx.save();

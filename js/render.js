@@ -1302,7 +1302,7 @@
       ctx.save();
       ctx.translate(sx, sy); ctx.rotate(d.angle * Math.PI / 180);
       ctx.globalAlpha = alpha * (d.on ? 1 : 0.45);
-      const art = ART[look] || ART[S.baseOf(look)];
+      const art = ART[look] || ART[def.like] || ART[S.baseOf(look)];
       if (art && Math.min(w, h) >= 4) art(ctx, w, h, d, this.animT || 0, mode, this.sideView);
       else {
         // too small to draw in detail: a plain block in the device's colour

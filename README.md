@@ -33,10 +33,11 @@ draw is sent anywhere.
   and inches or in metres. Select, move, turn, duplicate, undo.
 - **Put things in it**, by the names you know them by. Radiators, electric and
   hot-water baseboards, a heated floor, a wood stove, a fireplace; a mini-split
-  heat pump, window and portable air conditioners; a ceiling fan, a bath fan in
-  the ceiling, a range hood, wall exhaust and supply; a shower, a humidifier, a
-  dehumidifier; a range, refrigerator, dryer, water heater, lights, TV,
-  computer, people, a server rack. Each lands where a real one goes (a hood on
+  heat pump, window and portable air conditioners; a ceiling fan, a window fan,
+  a fan through a wall between rooms, a bath fan in the ceiling, a range hood,
+  a whole-house fan, wall exhaust and supply; a shower, a humidifier, a
+  dehumidifier; a range, refrigerator, dishwasher, washer, dryer, water heater,
+  lights, TV, computer, people, a server rack. Each lands where a real one goes (a hood on
   the wall over the range, a bath fan in the ceiling) and heating and cooling
   run on thermostats you set.
 - **Run ducts.** An air handler with supply and return runs, tees, registers

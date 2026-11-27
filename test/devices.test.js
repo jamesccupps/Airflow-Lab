@@ -135,5 +135,42 @@ console.log('D7. everyday things by name');
     m && wm ? `hood centre ${m.y.toFixed(2)} m, facing ${m.angle}; window unit on the wall line at x = ${wm.x.toFixed(2)} m` : 'no wall found');
 }
 
+console.log('D8. fans set through a wall');
+{
+  // two rooms side by side; a fan through the wall between them, and a vent in the same wall for the air to come back by
+  const two = (kind, x, y, air3d) => {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: 20, tinit: 20, wind: 0, mass: 'none' }); s.air3d = !!air3d;
+    S.addRoom(s, 2, 2, 10, 6, 'insulated', 0.2);
+    const mid = S.addWall(s, 6, 2, 6, 6, 'drywall', 0.2), back = S.addOpening(s, mid, 3.2, 0.8, 'vent', true); back.z0 = 0.2; back.z1 = 1.0;
+    S.addDevice(s, kind, x, y, 0);
+    return S.normalize(s);
+  };
+  const scene = two('wallfan', 6, 3), fan = scene.devices[0], hole = S.throughOpenings(scene);
+  check('a fan in a wall has its own hole there, at its own height, and keeps its setting through a save', fan.kind === 'fan' && fan.as === 'wallfan' && fan.thru === 0.0708 && hole.length === 1 && hole[0].open && Math.abs(hole[0].pos - 1) < 1e-6 && hole[0].w === fan.h && hole[0].z0 > 1.5,
+    hole.length ? `a hole ${hole[0].w.toFixed(2)} m wide, from ${hole[0].z0.toFixed(2)} to ${hole[0].z1.toFixed(2)} m up` : 'no hole');
+  const sim = S.createSim(scene);
+  for (let k = 0; k < 1200; k++) { S.control(sim, DT); sim.step(DT); }
+  const through = S.openingFlow(scene, sim, hole[0]), ret = S.openingFlow(scene, sim, scene.openings[0]);
+  const q = Math.max(through.fwd, through.back), r = Math.max(ret.fwd, ret.back);
+  check('flat air: it moves its rated air from one room to the other, and the same comes back by the vent', Math.abs(q / fan.thru - 1) < 0.03 && Math.abs(r / q - 1) < 0.02,
+    `${(q * 2118.88).toFixed(0)} CFM through the fan for ${(fan.thru * 2118.88).toFixed(0)} rated, ${(r * 2118.88).toFixed(0)} CFM back through the vent`);
+  // the same in 3D air, where the hole is the fan's own size; and a window fan in an outside wall
+  const across = (sc) => {
+    const sim2 = S.createSim(sc), air = S3.create3(sc, sim2), d = sc.devices[0];
+    for (let k = 0; k < 400; k++) { S.control(air, S3.DT3); air.step(S3.DT3); }
+    const NU = air.nx + 1, i = Math.round(d.x / air.h);
+    let fwd = 0, bk = 0;
+    for (let k = 0; k < air.nzR; k++) for (let j = 0; j < air.ny; j++) { const u = air.u[i + NU * (j + air.ny * k)]; if (u > 0) fwd += u * air.h * air.h; else bk -= u * air.h * air.h; }
+    return { fwd, bk, rated: d.thru };
+  };
+  const a = across(two('wallfan', 6, 3, true));
+  check('3D air: the same, through a hole the size of the fan', Math.abs(a.fwd / a.rated - 1) < 0.02 && Math.abs(a.bk / a.fwd - 1) < 0.02, `${(a.fwd * 2118.88).toFixed(0)} CFM one way, ${(a.bk * 2118.88).toFixed(0)} CFM back`);
+  const w = across(two('windowfan', 2, 4, true));
+  check('3D air: a window fan in an outside wall brings in its rated outdoor air', Math.abs(w.fwd / w.rated - 1) < 0.02, `${(w.fwd * 2118.88).toFixed(0)} CFM in for ${(w.rated * 2118.88).toFixed(0)} rated`);
+  const free = two('wallfan', 4, 4);
+  check('standing free, it has no hole', S.throughOpenings(free).length === 0);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

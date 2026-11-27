@@ -116,6 +116,9 @@
     windowac: { base: 'cooler', label: 'Window air conditioner', short: 'Window AC', w: 4, h: 6, defaults: { power: -2345, tstat: true }, what: 'A window air conditioner, 8,000 BTU/h, set in a wall or window. Its heat goes outdoors.' },
     // fans and vents
     bathfan: { base: 'exhaust', label: 'Bath fan', color: '#b9a6ef', w: 4, h: 4, defaults: { flow: -0.03776 }, what: 'A ceiling exhaust fan, as in a bathroom: 80 CFM out through a duct to outdoors. Outdoor air comes in elsewhere to replace it.' },
+    windowfan: { base: 'fan', like: 'wallfan', label: 'Window fan', w: 4, h: 6, fields: ['thru'], through: true, defaults: { thru: 0.2832, speed: 0 }, what: 'A fan in a window or an outside wall: 600 CFM. Pointing into the room it brings outdoor air in; turned round it blows room air out. The same amount of air leaves or comes in somewhere else.' },
+    wallfan: { base: 'fan', label: 'Through-wall fan', w: 4, h: 4, fields: ['thru'], through: true, defaults: { thru: 0.0708, speed: 0 }, what: 'A fan set through a wall between two rooms: 150 CFM from the room behind it into the room it points at. The air needs a way back: an open door, or a Vent in the same wall.' },
+    housefan: { base: 'exhaust', like: 'bathfan', label: 'Whole-house fan', color: '#b9a6ef', w: 8, h: 8, defaults: { flow: -0.9439 }, what: 'A big fan in the ceiling that pulls house air up and out: 2,000 CFM. Open windows let outdoor air in to replace it. For cool evenings.' },
     hood: { base: 'exhaust', label: 'Range hood', color: '#aeb7c0', w: 6, h: 8, defaults: { flow: -0.1416 }, what: 'A kitchen exhaust hood: 300 CFM to outdoors. Put it over a Range to catch its heat, steam and smoke.' },
     // water in the air
     shower: { base: 'smoke', label: 'Shower', color: '#9fd0ea', w: 8, h: 8, defaults: { smoke: 0, power: 600, moist: 4e-4 }, what: 'A hot shower running: a lot of steam and some heat. A bath fan carries the steam out, given a way for house air to come in (an open door).' },
@@ -126,11 +129,13 @@
     tv: { base: 'appliance', label: 'Television', color: '#3a414b', w: 2, h: 12, defaults: { power: 120 }, what: 'A television: its electricity ends up as heat in the room.' },
     computer: { base: 'appliance', label: 'Computer', color: '#b08a5a', w: 6, h: 12, defaults: { power: 200 }, what: 'A desk with a computer and screen: about 200 W of heat.' },
     light: { base: 'appliance', label: 'Ceiling light', color: '#fff1c9', w: 4, h: 4, defaults: { power: 60 }, what: 'A ceiling light: its electricity ends up as heat in the room.' },
+    washer: { base: 'appliance', like: 'dryer', label: 'Washing machine', w: 6, h: 6, defaults: { power: 250 }, what: 'A washing machine running: its electricity ends up as heat in the room.' },
+    dishwasher: { base: 'smoke', like: 'appliance', label: 'Dishwasher', color: '#dfe4e9', w: 6, h: 6, defaults: { smoke: 0, power: 400, moist: 1e-4 }, what: 'A dishwasher running: heat and some steam.' },
     waterheater: { base: 'appliance', label: 'Water heater', w: 6, h: 6, defaults: { power: 120 }, what: 'A tank water heater: the heat its tank and pipes lose to the room.' },
   };
   for (const id of Object.keys(NAMED)) {
     const v = NAMED[id], b = DEVICES[v.base];
-    DEVICES[id] = Object.assign({}, b, v, { key: v.key, short: v.short, defaults: Object.assign({}, b.defaults, v.defaults) });
+    DEVICES[id] = Object.assign({}, b, v, { key: v.key, short: v.short, like: v.like, through: !!v.through, defaults: Object.assign({}, b.defaults, v.defaults) });
   }
   DEVICES.smoke.what = 'Gives off smoke and some heat: a candle, a fire, a test of where the air goes.';
   DEVICES.appliance.label = 'Other heat source';
@@ -140,12 +145,31 @@
   const defOf = (d) => DEVICES[lookOf(d)];
   const baseOf = (kind) => (DEVICES[kind] && DEVICES[kind].base) || kind;
   // Things that go on the ceiling.
-  const ON_CEILING = { ceilfan: 1, bathfan: 1, light: 1, register: 1 };
+  const ON_CEILING = { ceilfan: 1, bathfan: 1, housefan: 1, light: 1, register: 1 };
+  // A fan set through a wall has its own hole. For the air it is an open vent of the fan's size, where
+  // the fan is, through the wall it sits in. (Switched off, it is still a hole: air can drift through.)
+  // (depth: the ceiling height the solver works with, when it is not the layout's own)
+  function throughOpenings(scene, depth) {
+    const out = [];
+    for (const d of scene.devices) {
+      const def = defOf(d);
+      if (!def || !def.through) continue;
+      let best = null, bd = Infinity;
+      for (const w of scene.walls) {
+        const pr = projectOnWall(w, d.x, d.y);
+        if (pr.d < rasterHalf(w.t, scene.dx) + 1e-6 && pr.d < bd && pr.sRaw > 0 && pr.sRaw < pr.L) { bd = pr.d; best = { w, s: pr.sRaw }; }
+      }
+      if (!best) continue;                    // standing free: just a fan
+      const sp = deviceSpan(d, depth == null ? scene.depth : depth);
+      out.push({ id: -d.id, wall: best.w.id, pos: best.s, w: d.h, kind: 'vent', open: true, z0: sp[0], z1: sp[1], glazing: 'double', through: true });
+    }
+    return out;
+  }
   // How a thing likes to be placed: the magnet the editor uses, in every view.
   //   'on'  flat against a wall, facing the room: a heat pump head, a baseboard heater
   //   'in'  set into a wall, facing the room: a supply or exhaust grille
   //   'by'  usually stood against a wall, so it clicks to one that is close: a radiator, a range
-  const MOUNT = { heatpump: 'on', baseboard: 'on', hwbaseboard: 'on', fireplace: 'on', hood: 'on', supply: 'in', exhaust: 'in', windowac: 'in',
+  const MOUNT = { heatpump: 'on', baseboard: 'on', hwbaseboard: 'on', fireplace: 'on', hood: 'on', supply: 'in', exhaust: 'in', windowac: 'in', windowfan: 'in', wallfan: 'in', washer: 'by', dishwasher: 'by',
     heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
   // Where a thing of this kind would sit against the wall nearest (x, y): its centre and the way it
   // faces, which is away from the wall on the side the point is on. null when no wall is close
@@ -171,7 +195,7 @@
     const s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / dx) * dx)) : L / 2;
     for (const o of scene.openings) {
       // a doorway is no place for anything; a grille cannot go where a window is, but a window unit can
-      if (o.wall !== w.id || (o.kind !== 'door' && (how !== 'in' || kind === 'windowac'))) continue;
+      if (o.wall !== w.id || (o.kind !== 'door' && (how !== 'in' || kind === 'windowac' || kind === 'windowfan'))) continue;
       if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;
     }
     // which side: the one the point is on; for a point on the wall itself, the indoor side
@@ -323,7 +347,11 @@
       case 'hwbaseboard': return [0.03, 0.25];
       case 'fireplace': return [0, 1.2];
       case 'windowac': return [0.9, 1.3];
-      case 'bathfan': return [depth - 0.06, depth + 0.02];
+      case 'bathfan': case 'housefan': return [depth - 0.06, depth + 0.02];
+      case 'wallfan': return [depth - 0.6, depth - 0.2];
+      case 'windowfan': return [0.95, 1.45];
+      case 'washer': return [0, 1.0];
+      case 'dishwasher': return [0, 0.86];
       case 'hood': return [1.6, Math.min(1.9, depth - 0.2)];
       case 'shower': return [0, Math.min(2.1, depth - 0.15)];
       case 'range': return [0, 0.92];
@@ -565,7 +593,7 @@
       }
     }
 
-    for (const o of scene.openings) {
+    for (const o of scene.openings.concat(throughOpenings(scene))) {
       const w = wallById(scene, o.wall);
       if (!w) continue;
       const L = wallLen(w);
@@ -678,7 +706,8 @@
       // spans the whole slice, so it blows at the speed that gives the same push (momentum
       // flux, flow x outlet speed). That push is what stirs the room.
       // (a ceiling fan blows down: seen from above there is nowhere for that to go, so it does nothing here)
-      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (d.h * sim.depth)) : (d.speed || 0);
+      // (a fan through a wall moves its rated air through its hole, which here is the full height of the room)
+      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (d.h * sim.depth)) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const cap = def.thermostat ? d.capacity : Math.abs(d.power);
@@ -1269,7 +1298,8 @@
       const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, sz.w, 0.1, 10), h: num(d.h, sz.h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
       if (as) nd.as = as;
       for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water']) {
-        if (def.defaults[k] != null) nd[k] = num(d[k], def.defaults[k], -1e5, 1e5);
+        const dv = (as ? DEVICES[as] : def).defaults[k];       // (a named thing may have a setting its plain kind does not)
+        if (dv != null) nd[k] = num(d[k], dv, -1e5, 1e5);
       }
       if (Number.isFinite(d.z)) nd.z = num(d.z, 0, 0, 50);       // its bottom above the floor, when set by hand
       if ('tstat' in def.defaults) nd.tstat = !!d.tstat;
@@ -1585,7 +1615,7 @@
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
-    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, psy,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });

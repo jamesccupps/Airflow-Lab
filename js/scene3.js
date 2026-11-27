@@ -142,7 +142,10 @@
 
     // ---- wall faces in 3D, with windows, doors and vents at their heights ------------------
     const prevT = s3.wallKeyT || new Map(), prevW = s3.wallKeyW || new Map(), keyT = new Map(), list = [], sunWin = [];
-    const byWall = scene.walls.map((w) => scene.openings.filter((o) => o.wall === w.id));
+    // (the hole of a fan set through a wall comes first: it is open even where a shut window is)
+    const holes = S.throughOpenings(scene, depth).concat(scene.openings);
+    const byWall = scene.walls.map((w) => holes.filter((o) => o.wall === w.id));
+    const holeArea = new Map();           // how much open wall each through-wall fan really has on this grid (by its device's id)
     const addFaces = (isU, idx2, wi, s, a2, b2c) => {
       const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
@@ -158,7 +161,7 @@
         }
         // glass, and anything standing open, lets the sun in (see sun3)
         if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: A, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
-        if (op && op.open) continue;               // air passes
+        if (op && op.open) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
         if (op) {
           r = 1 / (op.kind === 'door' ? S.DOOR.c : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
@@ -384,7 +387,8 @@
       const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
       // a unit given by its air flow and outlet speed blows at the speed that carries the same push through the face it has here
       const [t0, t1] = S.deviceSpan(d, depth), face = d.h * Math.max(h, Math.min(t1, depth) - t0);
-      const speed = d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
+      // (a fan through a wall moves its rated air through the hole it has on this grid)
+      const speed = S.defOf(d).through ? (d.thru || 0) / (holeArea.get(d.id) || face) : d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const cap = def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');

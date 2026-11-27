@@ -913,7 +913,7 @@
     }
 
     // devices
-    const def = S.DEVICES[obj.kind];
+    const def = S.defOf(obj);          // (under its own name: a named thing may show other settings than its plain kind)
     if (obj.kind === 'register') {
       const t0 = registerTerm(obj), supply = t0 && t0.tree.side === 'S';
       title.textContent = registerName(obj);
@@ -985,7 +985,8 @@
       body.append(el('p', 'hintline', '"Duct heat to rooms" is heat that leaves the ducts on the way and still ends up indoors; "Duct heat lost" leaves ducts marked as outside the heated space. "No way back" is supply air sent to a room whose door is shut and has no vent: it is pushed out through the walls.'));
       for (const wmsg of (ductNet() || { warnings: [] }).warnings) body.append(el('p', 'hintline warn', wmsg));
     } else if (obj.kind === 'ahu') body.append(el('p', 'hintline', 'To serve several rooms, pick Duct (J) and click the front of this unit to start a supply run, or its back for a return.'));
-    if (def.fields.includes('thru') && !sys0) body.append(el('p', 'hintline', 'Its outlet is drawn as a slot the full ' + (plan ? 'height' : 'depth') + ' of the room that pushes the air as hard as the real outlet would.'));
+    if (def.through) body.append(el('p', 'hintline', S.throughOpenings(sc).some((o) => o.id === -obj.id) ? 'It has its own hole through the wall it sits in, and moves this much air through it.' + (obj.as === 'wallfan' ? ' The air comes back by an open door or a vent.' : '') : 'It is not in a wall, so it just stirs the air where it stands. Drag it onto a wall.'));
+    else if (def.fields.includes('thru') && !sys0) body.append(el('p', 'hintline', 'Its outlet is drawn as a slot the full ' + (plan ? 'height' : 'depth') + ' of the room that pushes the air as hard as the real outlet would.'));
     else if (plan && def.fields.includes('cfm')) body.append(el('p', 'hintline', 'Seen from above, it reaches from floor to ceiling, so its airflow is for that whole height.'));
     if (obj.kind === 'ceilfan' && plan && !state.sim3) body.append(el('p', 'hintline warn', 'With flat air there is no up and down for it to push, so it does nothing yet. Set "Air moves" to "In 3D" under Conditions.'));
     if (def.humid) {
@@ -1167,6 +1168,11 @@
     ceilfan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c-1-5 5-6 4-2M14 12c5-1 6 5 2 4M12 14c1 5-5 6-4 2M10 12c-5 1-6-5-2-4"/>',
     fan: '<path d="M3 7h12M3 12h17M3 17h12M16 8l4 4-4 4"/>',
     bathfan: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12h8M8 15h8"/>',
+    housefan: '<path d="M3 11l9-7 9 7M6 10v10h12V10"/><circle cx="12" cy="14" r="1.2"/><path d="M12 12.8c-.5-2.5 2.5-3 2-1M13.2 14c2.5-.5 3 2.5 1 2M12 15.2c.5 2.5-2.5 3-2 1M10.8 14c-2.5.5-3-2.5-1-2"/>',
+    windowfan: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M12 10.5c-.7-3.5 3.5-4 3-1.5M13.5 12c3.5-.7 4 3.5 1.5 3M12 13.5c.7 3.5-3.5 4-3 1.5M10.5 12c-3.5.7-4-3.5-1.5-3"/>',
+    wallfan: '<path d="M12 3v18" stroke-width="3.5"/><path d="M3 12h6M15 12h6M18 9l3 3-3 3"/>',
+    washer: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><circle cx="12" cy="13" r="4.5"/><path d="M7 6h.01M10 6h4"/><path d="M9 13c1-1 2 1 3 0s2 1 3 0"/>',
+    dishwasher: '<rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M4 8h16M9 5.5h6M8 12h8M8 15h8"/>',
     hood: '<path d="M9 3h6v6l5 6v3H4v-3l5-6zM4 15h16"/>',
     exhaust: '<path d="M19 4v16" stroke-width="3.5"/><path d="M4 12h11M11 8l4 4-4 4"/>',
     supply: '<path d="M5 4v16" stroke-width="3.5"/><path d="M9 12h11M16 8l4 4-4 4"/>',
@@ -1190,9 +1196,9 @@
     ['Heating', ['radiator', 'spaceheater', 'baseboard', 'hwbaseboard', 'radiant', 'stove', 'fireplace']],
     ['Cooling', ['heatpump', 'windowac', 'cooler']],
     ['Ducted system', ['ahu', 'duct', 'register']],
-    ['Fans and vents', ['ceilfan', 'fan', 'bathfan', 'hood', 'exhaust', 'supply']],
+    ['Fans and vents', ['ceilfan', 'fan', 'windowfan', 'wallfan', 'bathfan', 'hood', 'housefan', 'exhaust', 'supply']],
     ['Moisture', ['shower', 'humid', 'dehum']],
-    ['In the room', ['person', 'range', 'fridge', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
+    ['In the room', ['person', 'range', 'fridge', 'dishwasher', 'washer', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
     ['Measure', ['sensor']],
   ];
   const DUCT_TIP = 'Duct (J)|Click the front of an air handler (supply) or its back (return), then click point to point to a room. Double-click to finish: the run ends in a register.';
@@ -1248,6 +1254,9 @@
     ahu: { then: 'Next: click it and use "Run a supply duct", or pick Duct.' },
     heatpump: { then: 'It needs no ducts.' },
     hood: { then: 'Place the Range first, then the hood on the wall over it.' },
+    wallfan: { then: 'It blows into the room you point from. Give the air a way back: an open door, or a Vent in the same wall.' },
+    windowfan: { then: 'Pointed at from indoors it blows outdoor air in. Turn it round (R, once placed) to blow room air out.' },
+    housefan: { then: 'Open a window or two first: it needs a lot of outdoor air to pull in.' },
     bathfan: { then: 'Add a Shower to see the steam it clears.' },
     ceilfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions (or use the button in its settings once it is placed).') },
     sensor: { then: 'Its readings appear in the sensor chart at the bottom.' },

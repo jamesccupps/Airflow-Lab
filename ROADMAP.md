@@ -52,6 +52,7 @@ Every piece gets the same treatment as what is built so far: real equations, rea
 - Working in every view (2026-11-27): the 3D view is a place to build, like the floor plan. With a tool picked, a see-through preview shows what a click will make; walls, rooms, windows, doors, vents, ducts and the tape measure work on the floor and walls of the 3D picture, by the same code as the floor plan (`js/editor.js`, handed the point where the pointer meets the floor or a wall). With Select, a thing slides over the floor as it is dragged, a window or door along its wall; the white ball turns it and the blue arrow (or Alt-drag) raises and lowers it; a wall or a duct moves once it is picked; dragging anything else turns the view. The Side view shows a preview while placing and outlines what the pointer is on. Things that belong on a wall click onto the wall they are pointed at, facing the room, in all three views and while they are dragged (`MOUNT` and `mountAt` in `js/scene.js`): a heat pump head and a baseboard flat against it, a supply or exhaust grille set into it, a radiator or a range when one is near. A card at the top right of the picture says what the picked tool makes and how to use it, and an air handler or a lone register has a button that starts its duct
 - Ducts where ducts go (2026-11-27): a new duct runs in the ceiling over the rooms, or in the attic when the building has one; "in the open" hangs it in the room, as in a warehouse (the heat it loses goes to the rooms either way; the picture differs). Without a roof drawn, the 3D view shows the ceiling as a clear sheet, with the ducts above it
 - Everyday things by name (2026-11-27): the list on the left is what a home or a shop has, by the names people use, in groups that fold: radiator, space heater, electric and hot-water baseboard, heated floor, wood stove, fireplace; heat pump, window and portable air conditioner; air handler, duct, register; ceiling fan, fan, bath fan, range hood, wall exhaust, supply; shower, humidifier, dehumidifier; person, range, refrigerator, dryer, television, computer, ceiling light, water heater, server rack. Each named thing is one of the plain kinds with its own size, settings, height and looks (`NAMED` in `js/scene.js`; the device keeps the plain kind and carries its name in `as`): a bath fan is an exhaust in the ceiling, a range hood an exhaust on the wall over the range, a shower a source of steam, a dryer a heat source that sends room air outdoors. Each has its shape in 3D, its drawing in the Side view and its picture in the floor plan, goes where a real one goes (on its wall, in the ceiling), and comes with real numbers (80 CFM, 300 CFM, 8,000 BTU/h, 550 BTU/h per foot). Example "A small home with the everyday things"
+- Fans set through a wall (2026-11-27): a window fan (600 CFM, in a window or an outside wall) and a through-wall fan between two rooms (150 CFM). Each has its own hole through the wall it sits in, at its own height, and moves its rated air through it in flat air and in 3D air alike (`throughOpenings` in `js/scene.js`); switched off, the hole stays a hole. Also by name: a whole-house fan, a washing machine, a dishwasher
 - Twenty-five groups of physics checks for the flat model (`node test/physics.test.js`), nine for 3D air and heights (`node test/physics3d.test.js`), six for the things you can place (`node test/devices.test.js`) and ten for ceilings, roofs and attics (`node test/roof.test.js`): energy, heat through a wall, airtight slanted walls, the textbook two-way flow through an open doorway, an attic's temperature against a hand balance, the roof's heat and water books. The graphics-card solver is checked in the page, against the processor solver (`test/gpu.browser.js`, run from the browser console: it cannot run in Node)
 
 ## To build
@@ -97,6 +98,22 @@ Done on 11-26 (see "Built and checked"): Floor plan, Side view and 3D are three 
 - Furniture, counters and beds that block air and hold heat
 - A ceiling fan's stirring in the flat model
 - A layout drawn as a side-view slice still draws its things with the floor plan's top-down icons (the Side view of a building and 3D draw them as the real objects since 2026-11-27)
+
+### 4b. Air quality (asked 2026-11-27: "everything you would need to simulate indoor and outdoor air conditions")
+- Particles (PM2.5 and PM10) as their own thing in the air, apart from the smoke shown today: sources (cooking, candles, a fire, smoking, dust), settling and sticking to surfaces, and outdoor particles coming in with outdoor air
+- Air purifiers by their clean-air delivery rate (CADR), and the air handler's filter by its MERV rating taking particles out of the air that passes it; a range hood's capture of what the range gives off
+- Gases: CO2 is there; add VOCs (paint, cleaning, new furniture), carbon monoxide from a flue that spills, radon from the ground
+- Outdoor air quality as part of the weather (a smoky day, pollen, ozone), and what gets indoors through leaks, windows and fans
+- An air-quality reading per room and on sensors, on the usual scale (AQI), next to temperature and humidity
+- Mould risk from the humidity and surface temperatures already worked out
+
+### 4c. Weather physics (asked 2026-11-27)
+- The sun's place from the date, the time and the latitude; clouds; the sun's heat split into direct and scattered
+- Wind that shifts and gusts, and its push on each face of the building by which way it blows (pressure coefficients), so leaks and vents follow the wind
+- The stack effect up the height of a building; outdoor temperature and humidity through a day and a season
+- Rain wetting walls and roofs and drying off again; frost and dew outdoors; fog
+- Weather read from recorded files (TMY, EPW) and from live observations for a place
+- Air pressure and altitude
 
 ### 5. Water
 - Weather water on the building (part of item 2)

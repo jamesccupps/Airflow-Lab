@@ -453,6 +453,28 @@
         k.cyl(galv, 0.05, 0.45, 'x', L * 0.4 + 0.2, H / 2 + 0.1, 0);
       }
     },
+    // a fan set through a wall or in a window: a square sleeve with a grille on each face and the blades between them
+    wallfan(k) {
+      const { L, H, W, d } = k.c;
+      const body = k.mat(0xe6eaee, 0.5), dark = k.mat(0x1d2126, 0.7), slat = k.mat(0xc8ccd2, 0.5, 0.2), blade = k.mat(0x9aa4ae, 0.4, 0.3);
+      for (const s of [-1, 1]) { k.box(body, L, 0.03, W, 0, s * (H / 2 - 0.015), 0); k.box(body, L, H, 0.03, 0, 0, s * (W / 2 - 0.015)); }
+      k.grille(dark, slat, 1, 0, H * 0.86, W * 0.86, 6, 0.4);
+      k.grille(dark, slat, -1, 0, H * 0.86, W * 0.86, 6, 0.4);
+      const rotor = new k.T.Group(); k.g.add(rotor);
+      const R = Math.min(H, W) * 0.4;
+      for (let i = 0; i < 4; i++) { const arm = new k.T.Group(); arm.rotation.x = i * TAU / 4; rotor.add(arm); const b = k.box(blade, 0.01, R * 0.8, R * 0.42, 0, R * 0.5, 0, arm); b.rotation.y = 0.5; }
+      k.spin.push({ obj: rotor, axis: 'x', rate: Math.min(18, 6 + 40 * Math.abs(d.thru || 0)) });
+    },
+    // a dishwasher: a steel front with a handle and a strip of controls, under the counter
+    dishwasher(k) {
+      const { L, H, W } = k.c;
+      const steel = k.glowing(k.mat(0xcfd5db, 0.35, 0.5), 0.1), dark = k.mat(0x2a2f36, 0.5), bar = k.mat(0x8f98a2, 0.3, 0.7), top = k.mat(0x6f6a62, 0.7);
+      k.box(steel, L * 0.96, H * 0.96, W, -L * 0.02, -H * 0.02, 0);
+      k.box(top, L, H * 0.04, W * 1.02, 0, H / 2 - H * 0.02, 0);
+      k.box(dark, 0.012, H * 0.09, W * 0.94, L / 2 - 0.004, H * 0.36, 0);
+      k.cyl(bar, 0.012, W * 0.7, 'z', L / 2 + 0.02, H * 0.24, 0);
+      k.box(dark, L * 0.9, H * 0.07, W * 0.92, 0, -H / 2 + H * 0.035, 0);
+    },
     // a range hood: a steel canopy with a filter and lamps underneath, and a chimney up the wall behind it
     hood(k) {
       const { L, H, W } = k.c;
@@ -576,7 +598,7 @@
   function build(T, g, d, c) {
     const k = new Kit(T, g, Object.assign({ d, off: d.on === false }, c));
     // (by the name it goes by; a named thing with no shape of its own takes the shape of its plain kind)
-    const S = window.AirScene, look = S.lookOf(d), fn = BUILD[look] || BUILD[S.baseOf(look)];
+    const S = window.AirScene, look = S.lookOf(d), def = S.DEVICES[look] || {}, fn = BUILD[look] || BUILD[def.like] || BUILD[S.baseOf(look)];
     if (fn) fn(k);
     else k.box(k.mat(0x9aa3ad), c.L, c.H, c.W, 0, 0, 0);
     g.traverse((o) => {
