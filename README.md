@@ -1,10 +1,12 @@
 # Airflow Lab
 
 [![Tests](https://github.com/jamesccupps/Airflow-Lab/actions/workflows/tests.yml/badge.svg)](https://github.com/jamesccupps/Airflow-Lab/actions/workflows/tests.yml)
+[![Latest release](https://img.shields.io/github/v/release/jamesccupps/Airflow-Lab?label=release)](https://github.com/jamesccupps/Airflow-Lab/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **[▶ Open it in your browser](https://jamesccupps.github.io/Airflow-Lab/app/)**: nothing to install ·
-[Website](https://jamesccupps.github.io/Airflow-Lab/)
+[Website](https://jamesccupps.github.io/Airflow-Lab/) ·
+[Download](https://github.com/jamesccupps/Airflow-Lab/releases/latest/download/Airflow-Lab.zip) to run it on your own computer
 
 A sandbox for the physics of a building. Draw rooms, put in the things that heat,
 cool and move air, pick the weather, and watch what happens: where the warm air
@@ -121,7 +123,8 @@ built, what is next and every known limit.
 **Online:** [jamesccupps.github.io/Airflow-Lab/app/](https://jamesccupps.github.io/Airflow-Lab/app/).
 Layouts are kept in your browser and in the files you save with **Save**.
 
-**On your own computer:** download or clone this repository, then
+**On your own computer:** [download Airflow-Lab.zip](https://github.com/jamesccupps/Airflow-Lab/releases/latest/download/Airflow-Lab.zip)
+and unzip it, or clone this repository, then
 
 - Windows: double-click **Start Airflow Lab.cmd**, or
 - anywhere: `node serve.mjs` and open <http://localhost:5180/>.

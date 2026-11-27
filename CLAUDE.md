@@ -78,9 +78,11 @@ known limit. This file is what to keep in mind when changing or publishing it.
   that touches them. There is nothing to build.
 - The version is in two places: `package.json` and the Guide's last line in `index.html` (`#appVersion`). Bump
   both, update the README and the roadmap, retake the pictures when the screens changed, commit, push, and wait
-  for the Tests workflow on all four jobs.
+  for the Tests workflow: twelve jobs, one per check file and machine, the slowest about half an hour. (A push
+  that changes only writing, the page or the pictures does not start it.)
 - A release is an annotated tag `vX.Y.Z` and a GitHub release titled `Airflow Lab X.Y.Z` with
-  `Airflow-Lab.zip` attached (`git archive --format=zip --prefix=Airflow-Lab/ -o Airflow-Lab.zip vX.Y.Z`).
+  `Airflow-Lab.zip` attached under exactly that name (`git archive --format=zip --prefix=Airflow-Lab/ -o
+  Airflow-Lab.zip vX.Y.Z`): the README and the page link to `releases/latest/download/Airflow-Lab.zip`.
 - Keep the project page's SEO tags when editing it (title up to 60 characters, description up to 160, canonical,
   `og:*`, theme-color, image sizes) and its "More tools" section.
 - three.js is updated by hand: replace the files in `lib/three` (with its LICENSE) from the same release, then

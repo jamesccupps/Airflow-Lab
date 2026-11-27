@@ -1,23 +1,34 @@
-# The physics checks: every file in test/ that runs in Node, on Linux and Windows, with the oldest Node the
-# project supports and the current one. Nothing is installed: the simulation has no dependencies.
+# The physics checks: every file in test/ that runs in Node. Nothing is installed: the simulation has no
+# dependencies. Each file is its own job, because they take minutes each and GitHub's machines are slow: on Linux
+# with the oldest Node the project supports and the current one, and on Windows with the current one.
 # (test/gpu.browser.js checks the graphics-card solver and needs a browser; it is run by hand, see CLAUDE.md.)
+# A push that changes only the writing, the project page or the pictures does not run them.
 name: Tests
 
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "site/**", "docs/**", "tools/social-card.html", ".github/ISSUE_TEMPLATE/**", "LICENSE"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   tests:
+    name: ${{ matrix.file }} (${{ matrix.os }}, Node ${{ matrix.node }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
         node: ["20", "24"]
+        file: [devices, roof, physics, physics3d]
+        include:
+          - { os: windows-latest, node: "24", file: devices }
+          - { os: windows-latest, node: "24", file: roof }
+          - { os: windows-latest, node: "24", file: physics }
+          - { os: windows-latest, node: "24", file: physics3d }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -27,11 +38,4 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node }}
-      - name: Things you can place
-        run: node test/devices.test.js
-      - name: Ceilings, roofs and attics
-        run: node test/roof.test.js
-      - name: Flat air and heat
-        run: node test/physics.test.js
-      - name: 3D air
-        run: node test/physics3d.test.js
+      - run: node test/${{ matrix.file }}.test.js
