@@ -1,0 +1,68 @@
+name: Bug report
+description: Something in Airflow Lab doesn't work, or a number looks wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! The most useful thing you can attach is the layout: press **Save** in Airflow Lab and drop the `.json` file here (zip it if GitHub refuses it). A layout holds only what you drew, nothing about you or your computer.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: For a number that looks wrong, say what you expected it to be and why (a hand sum, a rule of thumb, a measurement).
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen, if you know
+      placeholder: |
+        1. Load the example "House with a ducted air handler"
+        2. Set "Air moves" to "In 3D"
+        3. …
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it show?
+      multiple: true
+      options:
+        - Floor plan
+        - Side view
+        - 3D view
+        - The numbers (readings, chart, settings)
+        - Drawing and editing
+        - Somewhere else
+  - type: dropdown
+    id: air
+    attributes:
+      label: How the air moves (under Conditions)
+      options:
+        - Flat
+        - In 3D, on the graphics card
+        - In 3D, on the processor
+        - Not sure
+  - type: input
+    id: version
+    attributes:
+      label: Airflow Lab version
+      description: At the bottom of the Guide
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and system
+      placeholder: Chrome 142 on Windows 11
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A screenshot, the graphics card, and any red message in the browser's console (F12).

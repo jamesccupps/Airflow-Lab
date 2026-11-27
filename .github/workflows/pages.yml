@@ -1,0 +1,74 @@
+# The site on GitHub Pages (https://jamesccupps.github.io/Airflow-Lab/): the project page from site/, the
+# screenshots from docs/, and Airflow Lab itself under app/ (https://jamesccupps.github.io/Airflow-Lab/app/).
+# The app has no build step: its files are copied as they are. Runs when any of them change on main, or by hand.
+# Needs Settings → Pages → Source set to "GitHub Actions".
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/*.png", "index.html", "css/**", "js/**", "lib/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Make the site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The page, its pictures and the app
+        run: |
+          mkdir -p pages/images pages/app
+          cp -r site/. pages/
+          cp docs/*.png pages/images/
+          cp index.html pages/app/
+          cp -r css js lib pages/app/
+          touch pages/.nojekyll
+          find pages | sort
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: pages
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      # IndexNow: tell Bing (and Yandex, Seznam, Naver, Yep) the pages changed, so they are
+      # re-crawled now rather than whenever. The key is public by design: it's served at
+      # https://jamesccupps.github.io/6f4669f95049414a71045ac20c1d6046.txt (jamesccupps.github.io repository), which
+      # proves the site is ours. A failed ping is a warning, never a failed deploy.
+      - name: Tell IndexNow the pages changed
+        env:
+          PAGE: ${{ steps.deployment.outputs.page_url }}
+          KEY: 6f4669f95049414a71045ac20c1d6046
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST https://api.indexnow.org/indexnow \
+            -H 'Content-Type: application/json; charset=utf-8' \
+            -d "{\"host\":\"jamesccupps.github.io\",\"key\":\"$KEY\",\"keyLocation\":\"https://jamesccupps.github.io/$KEY.txt\",\"urlList\":[\"$PAGE\",\"${PAGE}app/\"]}") || true
+          case "$code" in
+            200|202) echo "IndexNow accepted (HTTP $code)" ;;
+            *) echo "::warning title=IndexNow::not submitted (HTTP $code)" ;;
+          esac

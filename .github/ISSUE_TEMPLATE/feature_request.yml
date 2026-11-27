@@ -1,0 +1,34 @@
+name: Idea or feature request
+description: Something Airflow Lab could simulate, show or do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Airflow Lab aims to be one complete building simulation: air, heat, weather, water, electricity and the equipment that ties them together. Every piece is built on real equations and checked against a known answer before it counts as done. The [roadmap](https://github.com/jamesccupps/Airflow-Lab/blob/main/ROADMAP.md) lists what is planned.
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like it to do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you work out or show?
+      description: The building or the problem you have in mind, and what you do today instead.
+  - type: textarea
+    id: check
+    attributes:
+      label: A known answer to check it against, if you have one
+      description: A textbook case, a standard, a measurement of a real building.
+  - type: dropdown
+    id: who
+    attributes:
+      label: What you use it for
+      multiple: true
+      options:
+        - My own home
+        - Work in HVAC or buildings
+        - Teaching or learning
+        - Curiosity

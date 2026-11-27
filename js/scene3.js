@@ -1,0 +1,701 @@
+// Airflow Lab: a floor plan turned into the 3D air grid (sim3.js).
+//
+// The 3D grid uses cells twice the size of the flat one (20 cm, or 8 in), from the floor to the
+// ceiling height. Walls become the cell faces their centre lines cut through, from floor to
+// ceiling; windows, doors and vents take their own stretch of wall and their own heights; devices
+// sit at their real heights. Ducts, thermostats and the weather are the same as in the flat model.
+//
+// The flat solver object stays alongside as the "slice": after each step the 3D air at one
+// height is copied into it, so the flat picture, the sensors and the panels keep working.
+(function (root, factory) {
+  const node = typeof module === 'object' && module.exports;
+  const AirSim = node ? require('./sim.js') : root.AirSim, AirSim3 = node ? require('./sim3.js') : root.AirSim3, S = node ? require('./scene.js') : root.AirScene;
+  const api = factory(AirSim, AirSim3, S);
+  if (node) module.exports = api; else root.AirScene3 = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (AirSim, AirSim3, S) {
+  'use strict';
+  const { AIR, FILM_STILL, FILM_PER_SPEED, BC_CLOSED, psy } = AirSim, { Sim3, BLOCKED, FREE, FIXED } = AirSim3, Ducts = S.Ducts;
+  const DT3 = 0.1;               // s, one step of the 3D air
+  const EPS = 1e-6;
+
+  // Size of the 3D grid for a layout.
+  // (cells of two drawing units, 8 in or 20 cm; or of one unit with scene.air3dFine, which wants the graphics-card solver)
+  // sim2: the flat solver of the layout, when there is one (it holds the roof). With a roof that has an
+  // attic, the attic's air is part of the 3D air: the grid then goes on above the ceiling, up to the
+  // ridge and two levels of outdoor air over it (unless the layout asks for an attic at one temperature).
+  function grid3(scene, sim2) {
+    const f = Math.max(1, Math.round((scene.air3dFine ? 1 : 2) * S.unitOf(scene) / scene.dx)), h = scene.dx * f;
+    const nzR = Math.max(3, Math.round(scene.depth / h)), R = sim2 && sim2.planRoof;
+    const airy = !!(R && R.attic && R.zones.length && !(scene.roof && scene.roof.air === 'still'));
+    let nzA = 0;
+    if (airy) { let top = 0; for (const Z of R.zones) top = Math.max(top, Z.height); nzA = Math.min(30, Math.ceil(top / h) + 2); }
+    return { f, h, nx: Math.round(scene.nx / f), ny: Math.round(scene.ny / f), nzR, nzA, nz: nzR + nzA, airy };
+  }
+
+  function rasterize3(scene, sim2, s3) {
+    // (nz: the levels from floor to ceiling. nzAll: with the levels above the ceiling, when an attic is part of this air)
+    const { nx, ny, h, sz } = s3, nzAll = s3.nz, nz = s3.nzR, f = s3.f, depth = nz * h, cellVol = h * h * h;
+    const b2 = sim2.bc;
+    s3.bc = { xm: b2.l, xp: b2.r, ym: b2.t, yp: b2.b, uxm: b2.ul, uxp: b2.ur, vym: b2.vt, vyp: b2.vb };
+    s3.tout = sim2.tout; s3.humOut = sim2.humOut;
+    s3.clearFaces(); s3.clearSources();
+
+    // ---- walls: the faces their centre lines cut, seen from above --------------------------
+    const NU = nx + 1, wu = new Int16Array(NU * ny).fill(-1), su = new Float32Array(NU * ny);
+    const wv = new Int16Array(nx * (ny + 1)).fill(-1), sv = new Float32Array(nx * (ny + 1));
+    // Every cell centre is on one side of a wall's line or the other (a centre exactly on the line
+    // counts as one side, always the same one). A link between two neighbouring cells is cut when
+    // they are on different sides and the line is crossed within the wall's length. Done this
+    // way, a wall at any angle is airtight.
+    scene.walls.forEach((w, wi) => {
+      const ex = w.x2 - w.x1, ey = w.y2 - w.y1, L = Math.hypot(ex, ey);
+      if (L < 1e-9) return;
+      const ext = S.rasterHalf(w.t, scene.dx);          // a little past each end, so corners close
+      const side = (i, j) => ((i + 0.5) * h - w.x1) * ey - ((j + 0.5) * h - w.y1) * ex >= 0;
+      // where along the wall (m from its start) the link between two cell centres crosses its line
+      const along = (ax, ay, bx, by) => {
+        const da = (ax - w.x1) * ey - (ay - w.y1) * ex, db = (bx - w.x1) * ey - (by - w.y1) * ex, t = da / (da - db);
+        return ((ax + t * (bx - ax) - w.x1) * ex + (ay + t * (by - ay) - w.y1) * ey) / L;
+      };
+      const i0 = Math.max(0, Math.floor((Math.min(w.x1, w.x2) - ext) / h) - 1), i1 = Math.min(nx - 1, Math.floor((Math.max(w.x1, w.x2) + ext) / h) + 1);
+      const j0 = Math.max(0, Math.floor((Math.min(w.y1, w.y2) - ext) / h) - 1), j1 = Math.min(ny - 1, Math.floor((Math.max(w.y1, w.y2) + ext) / h) + 1);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const here = side(i, j);
+        if (i < i1 && side(i + 1, j) !== here) {
+          const s = along((i + 0.5) * h, (j + 0.5) * h, (i + 1.5) * h, (j + 0.5) * h), q = i + 1 + NU * j;
+          if (s >= -ext && s <= L + ext && wu[q] < 0) { wu[q] = wi; su[q] = s; }
+        }
+        if (j < j1 && side(i, j + 1) !== here) {
+          const s = along((i + 0.5) * h, (j + 0.5) * h, (i + 0.5) * h, (j + 1.5) * h), q = i + nx * (j + 1);
+          if (s >= -ext && s <= L + ext && wv[q] < 0) { wv[q] = wi; sv[q] = s; }
+        }
+      }
+    });
+
+    // ---- rooms: columns of air closed in by walls (with every opening shut) ----------------
+    const col = new Int32Array(nx * ny).fill(-1), stack = new Int32Array(nx * ny), regions = [];
+    for (let c0 = 0; c0 < nx * ny; c0++) {
+      if (col[c0] !== -1) continue;
+      const id = regions.length, cells = [];
+      let sp = 0, outside = false;
+      stack[sp++] = c0; col[c0] = id;
+      while (sp) {
+        const c = stack[--sp]; cells.push(c);
+        const i = c % nx, j = (c / nx) | 0;
+        if ((i === 0 && b2.l !== BC_CLOSED) || (i === nx - 1 && b2.r !== BC_CLOSED) || (j === 0 && b2.t !== BC_CLOSED) || (j === ny - 1 && b2.b !== BC_CLOSED)) outside = true;
+        if (i > 0 && wu[i + NU * j] < 0 && col[c - 1] === -1) { col[c - 1] = id; stack[sp++] = c - 1; }
+        if (i < nx - 1 && wu[i + 1 + NU * j] < 0 && col[c + 1] === -1) { col[c + 1] = id; stack[sp++] = c + 1; }
+        if (j > 0 && wv[c] < 0 && col[c - nx] === -1) { col[c - nx] = id; stack[sp++] = c - nx; }
+        if (j < ny - 1 && wv[c + nx] < 0 && col[c + nx] === -1) { col[c + nx] = id; stack[sp++] = c + nx; }
+      }
+      regions.push({ cells, outside });
+    }
+    // number them as the flat picture numbers its rooms, so both speak of the same room
+    const rooms2 = sim2.rooms || [], roomCols = rooms2.map(() => []), colRoom = new Int32Array(nx * ny).fill(-2);
+    for (const reg of regions) {
+      if (reg.outside) continue;
+      const votes = new Map();
+      for (const c of reg.cells) {
+        const i = c % nx, j = (c / nx) | 0;
+        for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) {
+          const r = sim2.roomOf[(i * f + a) + sim2.nx * (j * f + b)];
+          if (r >= 0) votes.set(r, (votes.get(r) || 0) + 1);
+        }
+      }
+      let best = -1, bv = 0;
+      for (const [r, v] of votes) if (v > bv) { bv = v; best = r; }
+      if (best < 0) { best = roomCols.length; roomCols.push([]); }
+      for (const c of reg.cells) { colRoom[c] = best; roomCols[best].push(c); }
+    }
+    const roomOf = s3.roomOf;
+    for (let k = 0; k < nzAll; k++) for (let c = 0; c < nx * ny; c++) roomOf[c + sz * k] = k < nz ? colRoom[c] : -2;
+    s3.rooms = roomCols.map((cols) => { const out = new Int32Array(cols.length * nz); let q = 0; for (let k = 0; k < nz; k++) for (const c of cols) out[q++] = c + sz * k; return out; });
+    s3.colRoom = colRoom;
+
+    // ---- an attic that is part of this air ---------------------------------------------------
+    // Above the ceiling, a column of the building holds attic air up to the roof (as many whole cells
+    // as fit under it at the column's middle), and outdoor air above that. Each attic is a room of its
+    // own here, numbered after the real rooms.
+    const R = sim2.planRoof, airy = nzAll > nz && !!(R && R.attic && R.zones.length);
+    const nAt = new Int16Array(nx * ny), colZone = new Int16Array(nx * ny).fill(-1), colFoot = new Uint8Array(nx * ny);
+    const colSec = new Float32Array(nx * ny).fill(1), colZ = new Float32Array(nx * ny), colGx = new Float32Array(nx * ny), colGy = new Float32Array(nx * ny);
+    s3.atticCells = []; s3.atticBase = s3.rooms.length; s3.atticVents = [];
+    s3.gain.fill(0);
+    if (R) R.airy = airy;
+    if (airy) {
+      const lists = R.zones.map(() => []);
+      for (let q = 0; q < nx * ny; q++) {
+        const i0 = (q % nx) * f, j0 = ((q / nx) | 0) * f;
+        let cnt = 0, sz2 = 0, ss = 0, gx = 0, gy = 0, zn = -1;
+        for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) {
+          const c = i0 + a + sim2.nx * (j0 + b);
+          if (R.cover[c] !== 1) continue;
+          cnt++; sz2 += Math.max(0, R.zs[c]); ss += R.sec[c]; gx += R.gx[c]; gy += R.gy[c]; if (R.zone[c] >= 0) zn = R.zone[c];
+        }
+        if (!cnt || (2 * cnt <= f * f && colRoom[q] < 0)) continue;       // not (mostly) under the building's roof
+        colFoot[q] = 1; colZone[q] = zn; colSec[q] = ss / cnt; colZ[q] = sz2 / cnt; colGx[q] = gx / cnt; colGy[q] = gy / cnt;
+        nAt[q] = zn < 0 ? 0 : Math.max(0, Math.min(nzAll - nz - 1, Math.floor(colZ[q] / h + 0.5)));
+        for (let k = 0; k < nAt[q]; k++) { const c = q + sz * (nz + k); roomOf[c] = s3.atticBase + zn; lists[zn].push(c); }
+      }
+      for (const l of lists) { const arr = Int32Array.from(l); s3.atticCells.push(arr); s3.rooms.push(arr); }
+    }
+
+    // ---- wall faces in 3D, with windows, doors and vents at their heights ------------------
+    const prevT = s3.wallKeyT || new Map(), prevW = s3.wallKeyW || new Map(), keyT = new Map(), list = [], sunWin = [];
+    const byWall = scene.walls.map((w) => scene.openings.filter((o) => o.wall === w.id));
+    const addFaces = (isU, idx2, wi, s, a2, b2c) => {
+      const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
+      const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
+      const A = h * h / (ux + uy);                 // a slanted wall is drawn as steps: scale its faces back to its true area
+      const rWall = S.wallRsi(w.mat, w.t), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
+      for (let k = 0; k < nz; k++) {
+        const z = (k + 0.5) * h;
+        let op = null;
+        for (const o of byWall[wi]) {
+          if (s < o.pos - o.w / 2 - EPS || s >= o.pos + o.w / 2 - EPS) continue;     // from its start up to, not including, its end
+          const [z0, z1] = S.openingSpan(o, depth);
+          if (z > z0 && z < z1) { op = o; break; }
+        }
+        // glass, and anything standing open, lets the sun in (see sun3)
+        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: A, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
+        if (op && op.open) continue;               // air passes
+        let r = rWall, cap = cWall;
+        if (op) {
+          r = 1 / (op.kind === 'door' ? S.DOOR.c : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
+          cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
+        }
+        const g = A / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
+        if (isU) s3.fu[(idx2 % NU) + NU * (((idx2 / NU) | 0) + ny * k)] = BLOCKED;
+        else s3.fv[(idx2 % nx) + nx * (((idx2 / nx) | 0) + (ny + 1) * k)] = BLOCKED;
+        const t = prevT.has(key) ? prevT.get(key) : null, wt = prevW.get(key);
+        list.push({ a, b, ga: g, gb: g, c: Math.max(200, cap * A), t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: r, absorb: op ? (op.kind === 'window' ? 0 : 0.6) : (m.sun == null ? 0.6 : m.sun) });
+      }
+    };
+    for (let j = 0; j < ny; j++) for (let i = 1; i < nx; i++) { const q = i + NU * j; if (wu[q] >= 0) addFaces(true, q, wu[q], su[q], (i - 1) + nx * j, i + nx * j); }
+    for (let j = 1; j < ny; j++) for (let i = 0; i < nx; i++) { const q = i + nx * j; if (wv[q] >= 0) addFaces(false, q, wv[q], sv[q], i + nx * (j - 1), i + nx * j); }
+    if (airy) {
+      const ceilRsi = (S.CEILINGS[scene.env.ceiling] || S.CEILINGS.r38).rsi, hasCeil = ceilRsi < Infinity;
+      const isAt = (i, j, k) => i >= 0 && j >= 0 && i < nx && j < ny && k - nz < nAt[i + nx * j];
+      const foot = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && colFoot[i + nx * j] === 1;
+      const uFace = (i, j, k) => i + NU * (j + ny * k), vFace = (i, j, k) => i + nx * (j + (ny + 1) * k);
+      // vents first: low ones in the sides of the lowest attic cells where the roof comes down to the
+      // eaves, high ones in the roof over the highest cells. Their free area is rounded to whole cell
+      // faces (at least two low and one high where the attic is vented at all).
+      const vent = new Set();
+      R.zones.forEach((Z, z) => {
+        const low = [], high = [];
+        let most = 0;
+        for (let q = 0; q < nx * ny; q++) if (colZone[q] === z && nAt[q] > most) most = nAt[q];
+        for (let q = 0; q < nx * ny; q++) {
+          if (colZone[q] !== z || !nAt[q]) continue;
+          const i = q % nx, j = (q / nx) | 0, c = q + sz * nz;
+          const side = (ex, ey, key, fi, sign) => {
+            // (beyond it: outdoor air, or the low edge of the roof where no attic cell fits and outdoor air stands in for the gap at the eave)
+            if (isAt(i + ex, j + ey, nz) || !(-(colGx[q] * ex + colGy[q] * ey) > 1e-6)) return;
+            const out = i + ex >= 0 && j + ey >= 0 && i + ex < nx && j + ey < ny ? c + ex + nx * ey : -1;
+            if (out >= 0) low.push({ key: key + fi, arr: key, f: fi, sign, cell: c, out });
+          };
+          side(-1, 0, 'u', uFace(i, j, nz), 1); side(1, 0, 'u', uFace(i + 1, j, nz), -1);
+          side(0, -1, 'v', vFace(i, j, nz), 1); side(0, 1, 'v', vFace(i, j + 1, nz), -1);
+          if (nAt[q] === most) { const top = q + sz * (nz + nAt[q] - 1); high.push({ key: 'w' + (top + sz), arr: 'w', f: top + sz, sign: -1, cell: top, out: top + sz }); }
+        }
+        const face = h * h, sealed = R.vent === 'sealed';
+        const nLow = sealed || !low.length ? 0 : Math.min(low.length, Math.max(2, Math.round(Z.ventArea / 2 / face)));
+        const nHigh = sealed || !high.length || !nLow ? 0 : Math.min(high.length, Math.max(1, Math.round(Z.ventArea / 2 / face)));
+        const pick = (cand, n) => { const out = []; for (let q = 0; q < n; q++) out.push(cand[Math.floor((q + 0.5) * cand.length / n)]); return out; };
+        const open = pick(low, nHigh ? nLow : 0).concat(pick(high, nHigh));
+        for (const v of open) vent.add(v.key);
+        s3.atticVents.push(open);
+        Z.ventOpen = open.length * face;
+      });
+      for (let q = 0; q < nx * ny; q++) {
+        if (!colFoot[q]) continue;
+        const i = q % nx, j = (q / nx) | 0, low = q + sz * (nz - 1);
+        // the ceiling (or, where the roof comes right down, the roof itself): nothing passes
+        s3.fw[q + sz * nz] = BLOCKED;
+        if (nAt[q] > 0 && colRoom[q] >= 0 && hasCeil) {
+          const A = h * h, g = A / (ceilRsi / 2 + 1 / FILM_STILL), key = 'c' + q, wt = prevW.get(key);
+          list.push({ a: low, b: low + sz, ga: g, gb: g, c: 1.2e4 * A, t: prevT.has(key) ? prevT.get(key) : null, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU: false, rs: ceilRsi, absorb: 0, kind: 1 });
+        }
+        for (let k = 0; k < nAt[q]; k++) {
+          const kk = nz + k, c = q + sz * kk;
+          // an upright face of this cell that is not open to more attic: the roof coming down past it
+          // (nothing through it here; the roof's heat goes through the tops of the columns), or, where
+          // the building ends, an end wall of the attic
+          const wall = (ex, ey, key, fi, isU) => {
+            if (isAt(i + ex, j + ey, kk) || vent.has(key + fi)) return;
+            if (isU) s3.fu[fi] = BLOCKED; else s3.fv[fi] = BLOCKED;
+            if (foot(i + ex, j + ey)) return;
+            const inBox = i + ex >= 0 && j + ey >= 0 && i + ex < nx && j + ey < ny, nb = inBox ? c + ex + nx * ey : -1;
+            const A = h * h * Math.max(0.15, Math.min(1, colZ[q] / h - k)), rs = 0.35, g = A / (rs / 2 + 1 / FILM_STILL), kq = 'e' + key + fi, wt = prevW.get(kq);
+            const a = nb >= 0 && nb < c ? nb : c, b = nb >= 0 && nb < c ? c : nb;
+            list.push({ a, b, ga: g, gb: g, c: 1.0e4 * A, t: prevT.has(kq) ? prevT.get(kq) : null, key: kq, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs, absorb: 0.6, kind: 2 });
+          };
+          wall(-1, 0, 'u', uFace(i, j, kk), true); wall(1, 0, 'u', uFace(i + 1, j, kk), true);
+          wall(0, -1, 'v', vFace(i, j, kk), false); wall(0, 1, 'v', vFace(i, j + 1, kk), false);
+          if (k === nAt[q] - 1 && !vent.has('w' + (c + sz))) s3.fw[c + sz] = BLOCKED;      // the roof deck over the column
+        }
+      }
+    }
+    s3.setWalls(list);
+    for (let m = 0; m < list.length; m++) keyT.set(list[m].key, m);
+    s3.wallKeys = list.map((x) => x.key);
+    s3.sunWalls = list.map((x) => ({ isU: x.isU, rs: x.rs, absorb: x.absorb })); s3.sunWin = sunWin;
+
+    // ---- ceiling, floor, heat stores --------------------------------------------------------
+    // the ceiling passes heat to what the roof model says is above it (attic, roof deck or outdoor air)
+    const cls = S.MASS[scene.env.mass] || S.MASS.medium;
+    s3.tAbove = s3.tout; s3.tBelow = s3.tout;
+    s3.planRoof = R;
+    const uRoom = rooms2.map((cells) => { let u = 0, k = 0; if (R) for (const c of cells) if (R.ceilU[c] > 0) { u += R.ceilU[c]; k++; } return k ? u / k : 0; });
+    let any = false;
+    for (let c = 0; c < nx * ny; c++) {
+      const inRoom = colRoom[c] >= 0;
+      s3.topG[c] = inRoom && colRoom[c] < uRoom.length ? h * h * uRoom[colRoom[c]] : 0;
+      s3.topCell[c] = c + sz * (nz - 1);
+      if (airy && colFoot[c]) {
+        // under a roof whose attic is part of this air: the highest attic cell of the column trades heat
+        // with the roof deck over it; where no attic cell fits, the ceiling does, through its insulation
+        const DK = S.Roof.DECK, ceilRsi = (S.CEILINGS[scene.env.ceiling] || S.CEILINGS.r38).rsi;
+        if (nAt[c] > 0) { s3.topCell[c] = c + sz * (nz + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
+        else s3.topG[c] = inRoom && ceilRsi < Infinity ? h * h / (ceilRsi + 1 / FILM_STILL + DK.rsi / 2) : 0;
+      }
+      s3.botG[c] = 0;                                   // the floor is taken as insulated from the ground
+      const hm = inRoom && cls.c > 0 ? FILM_STILL / h : 0;
+      if (hm > 0 && !(s3.massH[c] > 0)) s3.Tm[c] = s3.T[c];
+      s3.massH[c] = hm; s3.massC[c] = hm > 0 ? cls.c / h : 0;
+      if (hm > 0) any = true;
+    }
+    for (let c = nx * ny; c < s3.n; c++) { s3.massH[c] = 0; s3.massC[c] = 0; }
+    s3.hasMass = any;
+    if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
+    // what the roof model is told about each attic that is part of this air: its temperature, the air
+    // through its vents, and where its heat comes from and goes (for the readouts and the ducts in it)
+    s3.atticSync = !airy ? null : (roof) => {
+      const T = s3.T, face = h * h;
+      let ceilAll = 0;
+      for (let z = 0; z < roof.zones.length; z++) {
+        const Z = roof.zones[z], cells = s3.atticCells[z] || [];
+        let sum = 0;
+        for (let q = 0; q < cells.length; q++) sum += T[cells[q]];
+        const mean = cells.length ? sum / cells.length : s3.tout;
+        roof.zoneT[z] = mean;
+        let flow = 0, vw = 0;
+        for (const v of s3.atticVents[z] || []) {
+          const vel = (v.arr === 'u' ? s3.u : v.arr === 'v' ? s3.v : s3.w)[v.f] * v.sign;       // m/s into the attic
+          flow += Math.abs(vel) * face;
+          if (vel > 0) vw += AIR.rhoCp * vel * face * (T[v.out] - mean);
+        }
+        Z.flow = flow / 2; Z.ventW = vw; Z.ductW = z < roof.ductW.length ? roof.ductW[z] : 0;
+        let cw = 0, dw = 0;
+        for (let m = 0; m < s3.wallN; m++) if (s3.wallKind[m] === 1 && roomOf[s3.wallB[m]] === s3.atticBase + z) cw += s3.wallGb[m] * (s3.wallT[m] - T[s3.wallB[m]]);
+        for (let q = 0; q < nx * ny; q++) if (colZone[q] === z && nAt[q] > 0) dw -= s3.topG[q] * (T[s3.topCell[q]] - s3.topT[q]);
+        Z.ceilW = cw; Z.deckW = dw; ceilAll += cw;
+      }
+      roof.ceilW = ceilAll;
+    };
+
+    // ---- devices ------------------------------------------------------------------------------
+    // The cells a device fills: the columns under its outline, over its own heights. One that sits
+    // across a wall keeps to the room side of it.
+    const columnsOf = (d) => {
+      const a = d.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), rad = Math.hypot(d.w, d.h) / 2;
+      const i0 = Math.max(0, Math.floor((d.x - rad) / h)), i1 = Math.min(nx - 1, Math.ceil((d.x + rad) / h));
+      const j0 = Math.max(0, Math.floor((d.y - rad) / h)), j1 = Math.min(ny - 1, Math.ceil((d.y + rad) / h));
+      let cols = [];
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const rx = (i + 0.5) * h - d.x, ry = (j + 0.5) * h - d.y;
+        if (Math.abs(rx * ca + ry * sa) < d.w / 2 + EPS && Math.abs(-rx * sa + ry * ca) < d.h / 2 + EPS) cols.push(i + nx * j);
+      }
+      if (!cols.length) { const i = Math.floor(d.x / h), j = Math.floor(d.y / h); if (i >= 0 && j >= 0 && i < nx && j < ny) cols.push(i + nx * j); }
+      const groups = new Map();
+      for (const c of cols) { const r = colRoom[c]; if (!groups.has(r)) groups.set(r, []); groups.get(r).push(c); }
+      if (groups.size > 1) {
+        let best = null;
+        for (const [r, g] of groups) if (!best || (r >= 0 && best.r < 0) || ((r >= 0) === (best.r >= 0) && g.length > best.g.length)) best = { r, g };
+        cols = best.g;
+      }
+      return cols;
+    };
+    const layersOf = (t0, t1) => {
+      const ks = [];
+      for (let k = 0; k < nz; k++) { const z = (k + 0.5) * h; if (z > t0 - EPS && z < t1 + EPS) ks.push(k); }
+      if (!ks.length) ks.push(Math.max(0, Math.min(nz - 1, Math.floor((t0 + t1) / 2 / h))));
+      return ks;
+    };
+    const cellsOf = (d) => {
+      const cols = columnsOf(d), [t0, t1] = S.deviceSpan(d, depth), ks = layersOf(t0, t1), out = [];
+      for (const k of ks) for (const c of cols) out.push(c + sz * k);
+      return out;
+    };
+    // air pushed sideways through these cells at a set speed (fans and the outlets of units)
+    // vz: also downward through the bottom of the cells (a heat pump aims its warm air at the floor)
+    const blow = (cells, vx, vy, vz) => {
+      for (const c of cells) {
+        const fu = s3.cu[c], fv = s3.cv[c];
+        for (const q of [fu, fu + 1]) if (s3.fu[q] === FREE) { s3.fu[q] = FIXED; s3.uSet[q] = vx; }
+        for (const q of [fv, fv + nx]) if (s3.fv[q] === FREE) { s3.fv[q] = FIXED; s3.vSet[q] = vy; }
+        if (vz && s3.fw[c] === FREE) { s3.fw[c] = FIXED; s3.wSet[c] = vz; }
+      }
+    };
+    const net = Ducts.build(scene);
+    const prevOut = new Map((s3.units || []).map((u) => [u.id, u]));
+    const units = [], hunits = [];
+    let totalPower = 0;
+    s3.hasSmokeSrc = false; s3.hasCo2Src = false;
+    // what a thermostat reads: the air of its room at about head height
+    const senseOf = (x, y) => {
+      const c = s3.cellAt(x, y, 0.1), r = c >= 0 ? roomOf[c] : -1;
+      if (r < 0 || !s3.rooms[r] || !s3.rooms[r].length) return { room: -1, cells: null };
+      const k0 = Math.max(0, Math.min(nz - 1, Math.floor(1.2 / h))), k1 = Math.max(k0, Math.min(nz - 1, Math.floor(1.7 / h))), out = [];
+      for (const c2 of s3.rooms[r]) { const k = (c2 / sz) | 0; if (k >= k0 && k <= k1) out.push(c2); }
+      return { room: r, cells: Int32Array.from(out) };
+    };
+    for (const d of scene.devices) {
+      const def = S.DEVICES[d.kind];
+      if (!d.on || !def || def.passive) continue;
+      if (d.kind === 'register' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;
+      const cells = cellsOf(d);
+      if (!cells.length) continue;
+      if (d.kind === 'ceilfan') {
+        // pushes air straight down through the bottom of the cells under it
+        for (const c of cells) { const k = (c / sz) | 0; if (k === Math.min(...cells.map((q) => (q / sz) | 0)) && s3.fw[c] === FREE) { s3.fw[c] = FIXED; s3.wSet[c] = -(d.speed || 0); } }
+        continue;
+      }
+      if (def.humid) {
+        // takes water out of the air, or adds it, on a humidity setting (see control in the layout code)
+        const old = (s3.hunits || []).find((x) => x.id === d.id), r0 = roomOf[cells[0]];
+        hunits.push({ id: d.id, cells: Int32Array.from(cells), vol: cells.length * cellVol, dry: def.humid === 'dry', rate: d.water, target: d.hset, x: d.x, y: d.y, room: r0 >= 0 ? r0 : -1,
+          watts: def.humid === 'dry' ? d.water * 3600 / 1.8 * 1000 : 30, frac: 0, dm: 0, q: 0, rh: NaN, total: old ? old.total : 0 });
+        continue;
+      }
+      if (def.store) {
+        // a heated floor: its heat goes into the floor's store under its outline
+        const floor = columnsOf(d).filter((c) => s3.massH[c] > 0), old = prevOut.get(d.id), cap = d.capacity;
+        const fc = floor.length ? floor : columnsOf(d), sense = senseOf(d.x, d.y), out = Math.max(0, Math.min(cap, old ? old.out : 0)), vol2 = fc.length * cellVol;
+        units.push({ id: d.id, cells: Int32Array.from(fc), vol: vol2, out, cap, mode: 'heat', setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN,
+          heatCap: AIR.rhoCp * (sense.room >= 0 ? s3.rooms[sense.room].length : fc.length) * cellVol, store: floor.length > 0 });
+        const into = floor.length ? s3.massQ : s3.heat;
+        for (const c of fc) into[c] += out / vol2;
+        totalPower += out;
+        continue;
+      }
+      const vol = cells.length * cellVol, a = d.angle * Math.PI / 180;
+      const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
+      // a unit given by its air flow and outlet speed blows at the speed that carries the same push through the face it has here
+      const [t0, t1] = S.deviceSpan(d, depth), face = d.h * Math.max(h, Math.min(t1, depth) - t0);
+      const speed = d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
+      let power = d.power || 0;
+      if (def.thermostat || d.tstat) {
+        const cap = def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
+        const old = prevOut.get(d.id);
+        power = Math.max(-cap, Math.min(cap, old ? old.out : 0));
+        const sense = senseOf(d.x, d.y);
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN,
+          heatCap: AIR.rhoCp * (sense.room >= 0 ? s3.rooms[sense.room].length : cells.length) * cellVol });
+      }
+      totalPower += power;
+      for (const c of cells) {
+        if (power) s3.heat[c] += power / vol;
+        if (flow) {
+          s3.src[c] += flow / vol;
+          if (flow > 0) { s3.srcT[c] = d.temp == null ? scene.env.tinit : d.temp; s3.srcW[c] = psy.wFromRh(s3.srcT[c], (d.rh == null ? 50 : d.rh) / 100); }
+        }
+        if (moist) s3.humSrc[c] += moist / (AIR.rho * vol);
+        if (smoke) s3.smokeSrc[c] += smoke / vol;
+        if (co2) s3.co2Src[c] += co2 * 1000 / vol;
+      }
+      if (speed) {
+        // a heat pump or air handler that may heat throws its air down at about 35 degrees, as its vane does
+        const tilt = def.thermostat && d.mode !== 'cool' ? 35 * Math.PI / 180 : 0;
+        blow(cells, speed * Math.cos(tilt) * Math.cos(a), speed * Math.cos(tilt) * Math.sin(a), tilt ? -speed * Math.sin(tilt) : 0);
+      }
+      if (smoke) s3.hasSmokeSrc = true;
+      if (co2) s3.hasCo2Src = true;
+    }
+
+    // ---- ducted air handlers --------------------------------------------------------------------
+    {
+      const runtime = [], topK = sz * (nz - 1);
+      const pathCells = (e) => {
+        const steps = Math.max(1, Math.ceil(2 * e.len / h)), seen = new Set();
+        for (let k = 0; k <= steps; k++) {
+          const c = s3.cellAt(e.a.x + (e.b.x - e.a.x) * k / steps, e.a.y + (e.b.y - e.a.y) * k / steps, depth - 0.5 * h);
+          if (c >= 0) seen.add(c);
+        }
+        return Int32Array.from(seen);
+      };
+      for (const sys of net.systems) {
+        const d = sys.unit, own = cellsOf(d);
+        for (const tree of [sys.sup, sys.ret]) for (const t of tree.terms) {
+          if (t.own) t.cells = own;
+          else if (t.dev) {
+            // a register or grille is in the ceiling unless it has been put at a height of its own
+            const kz = t.dev.z == null ? topK : sz * Math.max(0, Math.min(nz - 1, Math.floor((t.dev.z + 0.03) / h)));
+            t.cells = columnsOf(t.dev).map((c) => c + kz);
+          }
+          else { const c = s3.cellAt(t.node.x, t.node.y, depth - 0.5 * h); t.cells = c >= 0 ? [c] : []; }
+          if (!t.cells.length) t.open = false;
+        }
+        Ducts.solve(sys);
+        const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
+        const run = (e) => {
+          const where = e.duct.where, attic = where === 'attic' && R ? R.zoneAt((e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2) : -1;
+          const cells = where === 'out' || where === 'attic' ? null : pathCells(e);
+          const r = { up: at(e.up), down: at(e.down), q: e.Q, keep: cells && !cells.length ? 1 : e.keep, cells: cells && cells.length ? cells : null, attic, heatW: 0, tin: NaN, tout: NaN };
+          e.rt = r; return r;
+        };
+        const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
+        const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
+        const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        for (const t of sys.sup.terms) {
+          if (!(t.Q > 0)) continue;
+          const vol = t.cells.length * cellVol;
+          for (const c of t.cells) { s3.src[c] += t.Q / vol; s3.srcT[c] = scene.env.tinit; s3.srcW[c] = s3.humOut; }
+          if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / (d.h * Math.max(h, S.deviceSpan('ahu', depth)[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
+          else {
+            // A ceiling register blows straight down. Its real opening is much smaller than the cells it
+            // fills here, so its air leaves fast: the cells are given the speed that carries the same
+            // push (flow x face speed), which also draws room air along with it, as a real jet does.
+            const area = t.cells.length * h * h, jet = Math.min(t.Q / t.face, 4);
+            const down = -Math.max(t.Q / area, Math.sqrt(t.Q * jet / area));
+            // (one in the floor blows up instead)
+            const floorReg = t.cells.length && t.cells[0] < sz;
+            for (const c of t.cells) { const q = floorReg ? c + sz : c; if (s3.fw[q] === FREE) { s3.fw[q] = FIXED; s3.wSet[q] = floorReg ? -down : down; } }
+          }
+        }
+        for (const t of sys.ret.terms) {
+          if (!(t.Q > 0)) continue;
+          const vol = t.cells.length * cellVol;
+          for (const c of t.cells) s3.src[c] -= t.Q / vol;
+        }
+        const capH = Math.min(d.capacity, sys.capH), capC = Math.min(d.capacity, sys.capC), old = prevOut.get(d.id);
+        const out = Math.max(-capC, Math.min(capH, old ? old.out : 0));
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: d.capacity, capH, capC, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
+        const sc = sensor ? s3.cellAt(sensor.x, sensor.y, 0.5 * (S.deviceSpan(sensor, depth)[0] + S.deviceSpan(sensor, depth)[1])) : -1;
+        if (sc >= 0) u.senseCells = Int32Array.of(sc);
+        else { const all = []; for (const t of retTerms) for (const c of t.cells) all.push(c); if (all.length) u.senseCells = Int32Array.from(all); }
+        const served = new Set();
+        for (const t of supTerms) { const r = roomOf[t.cells[0]]; if (r >= 0) served.add(r); }
+        let cellsServed = 0;
+        for (const r of served) cellsServed += s3.rooms[r].length;
+        u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
+        u.served = Array.from(served);
+        units.push(u);
+        totalPower += out + sys.fanW;
+        runtime.push({
+          id: d.id, unit: u, Q: sys.Q, fanW: sys.fanW, supEdges, retEdges, supTerms, retTerms,
+          supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
+          nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
+          tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
+        });
+        sys.rt = runtime[runtime.length - 1];
+      }
+      s3.ducts = runtime; s3.ductNet = net;
+    }
+    // for the thermostats' fast-forward rule: how fast the air each one looks after hands heat to the floors' stores, and what it has learned so far
+    for (const u of units) {
+      let g = 0, cap = 0;
+      const lst = [];
+      for (const r of u.served || (u.room >= 0 ? [u.room] : [])) {
+        const cells = s3.rooms[r] || [];
+        for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (s3.massH[c] > 0) { g += s3.massH[c]; cap += s3.massC[c]; lst.push(c); } }
+      }
+      u.massG = g * cellVol; u.massCap = cap * cellVol; u.massCells = Int32Array.from(lst);
+      const old = prevOut.get(u.id);
+      if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; }
+    }
+    s3.units = units; s3.hunits = hunits; s3.totalPower = totalPower;
+    if (s3.hasSmokeSrc) s3.smokeActive = true;
+    if (s3.hasCo2Src) s3.co2Active = true;
+    s3.wallKeyT = null; s3.wallKeyW = null;
+    s3.rebuild();
+    s3.weather = sim2.weather || s3.weather; s3.sunKey = '';
+    sun3(s3);
+  }
+
+  // Sunlight on the building in 3D. w.sun watts fall on every m2 that faces the sun squarely.
+  //  - An outside wall takes its share (by how squarely it faces the sun, and how dark it is): part
+  //    of that soaks into the wall, the rest goes back to the outdoor air.
+  //  - Glass passes its share, and an open window or door all of it. That light carries on down
+  //    into the room along the sun's direction to where it lands: the floor (it warms the floor's
+  //    heat store, which then warms the air), or the air beside a wall it meets first.
+  // The roof and attic get their sun in the roof model.
+  function sun3(s3) {
+    const w = s3.weather || {}, { nx, ny, nz, h, sz, roomOf } = s3, cellVol = h * h * h;
+    s3.solar.fill(0); s3.wallSun.fill(0); s3.massS.fill(0);
+    let total = 0;
+    const I = w.sun > 0 ? w.sun : 0, el = (w.sunHeight == null ? 35 : w.sunHeight) * Math.PI / 180;
+    if (I > 0 && el > 0 && s3.sunWalls) {
+      const az = (w.sunAz == null ? 180 : w.sunAz) * Math.PI / 180, Sx = Math.sin(az) * Math.cos(el), Sy = -Math.cos(az) * Math.cos(el), Sz = Math.sin(el);
+      const hOut = FILM_STILL + FILM_PER_SPEED * (w.wind || 0);
+      // which way a face looks out: +1 when the room is on its low side, -1 the other way, 0 when it is not an outside face
+      const facing = (a, b) => { const ia = roomOf[a] >= 0, ib = b >= 0 && roomOf[b] >= 0; return ia && !ib ? 1 : ib && !ia ? -1 : 0; };
+      for (let m = 0; m < s3.wallN; m++) {
+        const f = s3.sunWalls[m], dir = facing(s3.wallA[m], s3.wallB[m]);
+        if (!dir || !(f.absorb > 0)) continue;
+        const cos = dir * (f.isU ? Sx : Sy);
+        if (cos <= 1e-9) continue;
+        const P = f.absorb * I * cos * s3.wallArea[m], g = 2 / f.rs;
+        s3.wallSun[m] = P * g / (g + hOut); total += P;
+      }
+      const NU = nx + 1;
+      const blocked = (c0, c1) => {
+        const i0 = c0 % nx, j0 = ((c0 / nx) | 0) % ny, k0 = (c0 / sz) | 0, i1 = c1 % nx, j1 = ((c1 / nx) | 0) % ny;
+        if (i1 !== i0 && s3.fu[Math.max(i0, i1) + NU * (j0 + ny * k0)] === BLOCKED) return true;
+        if (j1 !== j0 && s3.fv[i1 + nx * (Math.max(j0, j1) + (ny + 1) * k0)] === BLOCKED) return true;
+        return false;
+      };
+      for (const f of s3.sunWin) {
+        const dir = facing(f.a, f.b);
+        if (!dir) continue;
+        const cos = dir * (f.isU ? Sx : Sy);
+        if (cos <= 1e-9) continue;
+        const P = f.trans * I * cos * f.area, inside = dir > 0 ? f.a : f.b, room = roomOf[inside];
+        let x = (inside % nx + 0.5) * h, y = (((inside / nx) | 0) % ny + 0.5) * h, z = (((inside / sz) | 0) + 0.5) * h, last = inside, to = -1, floor = false;
+        const st = 0.5 * h;
+        for (let n = 0; n < 400; n++) {
+          x -= Sx * st; y -= Sy * st; z -= Sz * st;
+          if (z <= 0) { floor = true; to = last % sz; break; }
+          const c = s3.cellAt(x, y, z);
+          if (c < 0 || roomOf[c] !== room || (c !== last && blocked(last, c))) { to = last; break; }
+          last = c;
+        }
+        if (to < 0) to = last;
+        if (floor && s3.massH[to] > 0) s3.massS[to] += P / cellVol; else s3.solar[to] += P / cellVol;
+        total += P;
+      }
+    }
+    s3.sunPower = total;
+    void nz;
+  }
+  // The weather of the moment, taken from the flat solver object (which the layout code keeps up to date).
+  function weather3(sim2, s3) {
+    const w = sim2.weather || {};
+    s3.tout = sim2.tout; s3.tAbove = sim2.tout; s3.humOut = sim2.humOut; s3.weather = w;
+    const key = Math.round((w.sun || 0) / 5) + '|' + Math.round(w.sunAz || 0) + '|' + Math.round(w.sunHeight || 0) + '|' + Math.round((w.wind || 0) * 2);
+    if (key !== s3.sunKey) { s3.sunKey = key; sun3(s3); }
+  }
+
+  // Fast-forward for 3D air, one cycle (as S.fastForward does for the flat model): set the
+  // thermostats for the stretch ahead, run the air briefly while its mean flow is gathered, then
+  // one long step. Returns the length to use for the next long step.
+  const FF_SPIN3 = 10;
+  function ffBegin3(scene, sim2, s3, Dt) { sim2.time = s3.time; S.applyWeather(scene, sim2); weather3(sim2, s3); S.control(s3, Dt + FF_SPIN3 * DT3, true); s3.beginMean(); }
+  function ffEnd3(s3, Dt) {
+    s3.longStep(Dt);
+    const ch = s3.stats.longChange, k = ch > 1e-9 ? Math.max(0.5, Math.min(1.5, 0.2 / ch)) : 1.5;
+    return Math.max(S.FF_MIN, Math.min(S.FF_MAX, Dt * k));
+  }
+  function fastForward3(scene, sim2, s3, Dt) {
+    ffBegin3(scene, sim2, s3, Dt);
+    for (let k = 0; k < FF_SPIN3; k++) { s3.step(DT3); s3.addMean(); }
+    return ffEnd3(s3, Dt);
+  }
+
+  // Start state: rooms at the indoor temperature, outdoors at the weather's, air at rest.
+  function reset3(scene, sim2, s3) {
+    s3.units = []; s3.hunits = []; s3.wallKeyT = null; s3.wallKeyW = null; s3.time = 0; s3.steps = 0;
+    s3.massH.fill(0);
+    rasterize3(scene, sim2, s3);
+    const env = scene.env, wIn = psy.wFromRh(env.tinit, (env.rhIn == null ? 40 : env.rhIn) / 100);
+    for (let c = 0; c < s3.n; c++) { const inside = s3.roomOf[c] >= 0; s3.T[c] = inside ? env.tinit : s3.tout; s3.hum[c] = inside ? wIn : s3.humOut; }
+    // an attic that is part of this air starts at the temperature the roof model settled it at, with outdoor air's moisture
+    for (let z = 0; z < s3.atticCells.length; z++) { const t = sim2.planRoof && z < sim2.planRoof.zoneT.length ? sim2.planRoof.zoneT[z] : s3.tout; for (const c of s3.atticCells[z]) { s3.T[c] = t; s3.hum[c] = s3.humOut; } }
+    s3.Tm.set(s3.T); s3.topJ.fill(0);
+    // walls start at the steady temperature between the air on their two sides
+    for (let m = 0; m < s3.wallN; m++) { const a = s3.wallA[m], b = s3.wallB[m]; s3.wallT[m] = b >= 0 ? 0.5 * (s3.T[a] + s3.T[b]) : s3.T[a]; }
+    s3.u.fill(0); s3.v.fill(0); s3.w.fill(0); s3.p.fill(0); s3.smoke.fill(0); s3.co2.fill(0); s3.spd.fill(0);
+    s3.smokeActive = !!s3.hasSmokeSrc; s3.co2Active = !!s3.hasCo2Src;
+    s3.enforce();
+    s3.gpuDirty = true;
+  }
+  // Keep what the walls hold when the layout is edited while it runs.
+  function refresh3(scene, sim2, s3) {
+    const keep = new Map(), wet = new Map();
+    if (s3.wallKeys) for (let m = 0; m < s3.wallN; m++) { keep.set(s3.wallKeys[m], s3.wallT[m]); if (s3.wallWa[m] > 0 || s3.wallWb[m] > 0) wet.set(s3.wallKeys[m], [s3.wallWa[m], s3.wallWb[m]]); }
+    s3.wallKeyT = keep; s3.wallKeyW = wet;
+    rasterize3(scene, sim2, s3);
+  }
+  // opts.gpu: run the every-cell work on the graphics card when the page can (gpu3.js)
+  function create3(scene, sim2, opts) {
+    const g = grid3(scene, sim2), s3 = new Sim3(g.nx, g.ny, g.nz, g.h);
+    s3.f = g.f; s3.nzR = g.nzR;
+    const G = typeof globalThis !== 'undefined' ? globalThis.AirGpu3 : null;
+    if (opts && opts.gpu && G) s3.gpu = G.Gpu3.attach(s3);
+    reset3(scene, sim2, s3);
+    return s3;
+  }
+
+  // Copy the 3D air at one height into the flat solver object, which the flat picture, the
+  // sensors and the panels read. z: height of the slice above the floor, m.
+  function mirror(s3, sim2, z) {
+    const { nx, ny, sz, h, f } = s3, nz = s3.nzR, n2x = sim2.nx, n2y = sim2.ny, NU3 = nx + 1, NU2 = n2x + 1;
+    const k = Math.max(0, Math.min(nz - 1, Math.floor(z / h))), base = sz * k;
+    const { T, spd, p, smoke, co2, hum } = s3;
+    for (let j2 = 0; j2 < n2y; j2++) {
+      const row3 = base + nx * Math.min(ny - 1, (j2 / f) | 0), row2 = n2x * j2;
+      for (let i2 = 0; i2 < n2x; i2++) {
+        const c3 = row3 + Math.min(nx - 1, (i2 / f) | 0), c2 = row2 + i2;
+        sim2.T[c2] = T[c3]; sim2.spd[c2] = spd[c3]; sim2.p[c2] = p[c3]; sim2.hum[c2] = hum[c3];
+        sim2.smoke[c2] = smoke[c3]; sim2.co2[c2] = co2[c3];
+      }
+    }
+    // the sideways air speed, for the flat picture's flow lines
+    const uk = (nx + 1) * ny * k, vk = nx * (ny + 1) * k;
+    for (let j2 = 0; j2 < n2y; j2++) {
+      const j3 = Math.min(ny - 1, (j2 / f) | 0);
+      for (let i2 = 0; i2 <= n2x; i2++) {
+        const g = i2 / f, i3 = Math.min(nx - 1, g | 0), a = g - i3;
+        sim2.u[i2 + NU2 * j2] = (1 - a) * s3.u[uk + i3 + NU3 * j3] + a * s3.u[uk + i3 + 1 + NU3 * j3];
+      }
+    }
+    for (let j2 = 0; j2 <= n2y; j2++) {
+      const g = j2 / f, j3 = Math.min(ny - 1, g | 0), a = g - j3;
+      for (let i2 = 0; i2 < n2x; i2++) {
+        const i3 = Math.min(nx - 1, (i2 / f) | 0);
+        sim2.v[i2 + n2x * j2] = (1 - a) * s3.v[vk + i3 + nx * j3] + a * s3.v[vk + i3 + nx * (j3 + 1)];
+      }
+    }
+    sim2.time = s3.time; sim2.steps = s3.steps;
+    sim2.stats.maxSpeed = s3.stats.maxSpeed; sim2.stats.iters = s3.stats.iters; sim2.stats.nsub = s3.stats.nsub;
+    sim2.totalPower = s3.totalPower;
+    sim2.smokeActive = s3.smokeActive; sim2.co2Active = s3.co2Active;
+    sim2.units = s3.units; sim2.ducts = s3.ducts; sim2.ductNet = s3.ductNet; sim2.hunits = s3.hunits;
+    sim2.stats.condense = s3.stats.condense;
+    // water and frost on walls and glass, so the flat picture can show it: the most at any height
+    const wet = sim2.wet, solid = sim2.solid;
+    wet.fill(0);
+    for (let m = 0; m < s3.wallN; m++) {
+      const v = Math.max(s3.wallWa[m], s3.wallWb[m]);
+      if (!(v > 0)) continue;
+      for (const c3 of [s3.wallA[m], s3.wallB[m]]) {
+        if (c3 < 0) continue;
+        const i0 = (c3 % nx) * f, j0 = (((c3 / nx) | 0) % ny) * f;
+        for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) { const c2 = i0 + a + n2x * (j0 + b); if (solid[c2] && wet[c2] < v) wet[c2] = v; }
+      }
+    }
+  }
+
+  // A room in 3D air: the flat numbers for its size and air flows, with temperatures and heat from the 3D air.
+  function roomStats3(scene, sim2, s3, r) {
+    const st = S.roomStats(scene, sim2, r), cells = s3.rooms[r];
+    if (!st || !cells || !cells.length) return st;
+    const { T, heat, hum, h, sz, roomOf } = s3, nz = s3.nzR, vol = h * h * h;
+    let t = 0, q = 0, w = 0;
+    for (let m = 0; m < cells.length; m++) { const c = cells[m]; t += T[c]; q += heat[c]; w += hum[c]; }
+    const lay = s3.layerTemps(cells).slice(0, nz);
+    // through its walls, and up through its ceiling (to an attic that is part of this air, or to what the roof model says is above)
+    let surf = 0, up = 0;
+    for (let m = 0; m < s3.wallN; m++) {
+      const a = s3.wallA[m], b = s3.wallB[m], ceil = s3.wallKind[m] === 1;
+      if (roomOf[a] === r) { const x = s3.wallGa[m] * (T[a] - s3.wallT[m]); if (ceil) up -= x; else surf -= x; }
+      if (b >= 0 && roomOf[b] === r) surf -= s3.wallGb[m] * (T[b] - s3.wallT[m]);
+    }
+    for (let m = 0; m < cells.length; m++) { const c = cells[m], col = c % sz; if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]); }
+    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, tempFloor: lay[0], tempCeil: lay[nz - 1], layers: lay });
+  }
+
+  return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3 };
+});

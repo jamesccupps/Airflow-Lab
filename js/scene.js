@@ -1,0 +1,1446 @@
+// Airflow Lab layout model: walls, openings and devices as plain shapes in metres,
+// and the step that turns them into the simulation grid.
+// No DOM here: runs in the browser and in Node for the tests.
+(function (root, factory) {
+  const node = typeof module === 'object' && module.exports;
+  const AirSim = node ? require('./sim.js') : root.AirSim, AirDucts = node ? require('./ducts.js') : root.AirDucts, AirRoof = node ? require('./roof.js') : root.AirRoof;
+  const api = factory(AirSim, AirDucts, AirRoof);
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  else root.AirScene = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (AirSim, Ducts, Roof) {
+  'use strict';
+  const { Sim, AIR, BC_CLOSED, BC_OPEN, BC_INFLOW, psy } = AirSim;
+
+  const SIM_DT = 0.05;   // s, one simulation step
+  const EPS = 1e-6;      // m, keeps cells that sit exactly on a shape's edge out, every time
+  const FT = 0.3048, IN = 0.0254;
+  // Two drawing grids. Every designed size is a whole number of "units" (one normal cell):
+  // 10 cm on the metre grid, 4 in on the feet grid. Both use the same 128 x 80 cells, so a
+  // layout keeps its cells when it changes grid (a 3 m wall becomes a 10 ft wall).
+  const GRID_UNIT = { m: 0.1, ft: 0.1016 };
+  const r4 = (v) => Math.round(v * 1e4) / 1e4;
+
+  // Wall constructions, with typical handbook values.
+  //  - built-up walls ("rsi"): a whole-wall thermal resistance in m2.K/W, framing included
+  //    and surface air films left out, that does not depend on how thick the wall is
+  //    drawn; "cap" is the heat the wall stores per m2 of wall, J/m2.K.
+  //  - solid materials ("k"): conductivity W/m.K, density kg/m3, specific heat J/kg.K;
+  //    a thicker wall insulates more.
+  const MATERIALS = {
+    insulated: { label: '2×6 studs, R-19 batts', rsi: 2.8, cap: 3.6e4, color: '#465363' },
+    stud2x4: { label: '2×4 studs, R-13 batts', rsi: 2.0, cap: 3.2e4, color: '#56606c' },
+    studEmpty: { label: 'Stud wall, no insulation', rsi: 0.65, cap: 2.6e4, color: '#74685a' },
+    drywall: { label: 'Interior partition (drywall)', rsi: 0.32, cap: 2.0e4, color: '#6a7482' },
+    sip: { label: 'Insulated panel (SIP), R-24', rsi: 3.8, cap: 2.2e4, color: '#3d5a52' },
+    icf: { label: 'Insulated concrete form, R-22', rsi: 3.9, cap: 3.0e5, color: '#54617a' },
+    roof38: { label: 'Roof or ceiling, R-38', rsi: 6.3, cap: 2.6e4, color: '#4b4763', sun: 0.85 },
+    roofDeck: { label: 'Roof deck and shingles', rsi: 0.2, cap: 1.6e4, color: '#5c5047', sun: 0.9 },
+    brick: { label: 'Solid brick', k: 0.72, rho: 1920, cp: 790, color: '#8a5644', sun: 0.7 },
+    concrete: { label: 'Poured concrete', k: 1.4, rho: 2240, cp: 880, color: '#7b8088' },
+    block: { label: 'Concrete block', k: 0.8, rho: 1300, cp: 880, color: '#8b8a80' },
+    wood: { label: 'Solid wood (log, timber)', k: 0.12, rho: 510, cp: 1380, color: '#9a7446' },
+    metal: { label: 'Sheet metal (bare duct)', rsi: 0.002, cap: 2400, color: '#a7b1bd', sun: 0.35 },
+  };
+  Object.keys(MATERIALS).forEach((k, i) => { MATERIALS[k].tag = i + 1; });
+  const TAG_WINDOW = Object.keys(MATERIALS).length + 1, TAG_DOOR = TAG_WINDOW + 1, TAG_VENT = TAG_DOOR + 1;
+  const TAGS = ['Air'].concat(Object.keys(MATERIALS).map((k) => MATERIALS[k].label), ['Window', 'Door', 'Vent']);
+  // Openings in a wall: window, door, or a louvred vent (attic, soffit, ridge, crawl space).
+  const OPENING_LABEL = { window: 'Window', door: 'Door', vent: 'Vent' };
+  // Heat stored by floors, ceilings and furnishings, J per m2 of floor per K (the usual
+  // building-energy classes). The picture does not draw these, so each room air cell is tied
+  // to a store of this size. 'none' leaves the rooms as bare air.
+  const MASS = {
+    none: { label: 'Nothing (bare air)', c: 0 },
+    light: { label: 'Light: wood frame, carpet', c: 80e3 },
+    medium: { label: 'Medium: wood floors, plaster', c: 165e3 },
+    heavy: { label: 'Heavy: concrete, tile, masonry', c: 260e3 },
+  };
+  // Thermal resistance of a wall of this material and thickness, m2.K/W, without air films.
+  const wallRsi = (mat, t) => { const m = MATERIALS[mat] || MATERIALS.insulated; return m.rsi != null ? m.rsi : t / m.k; };
+  // Conductance of a closed window without its surface films, W/m2.K, and the share of sunlight it lets through
+  // (from whole-window U-factors of about 5.8, 2.8, 1.7 and 1.0 W/m2.K).
+  const GLAZING = {
+    single: { label: 'Single pane', c: 55, sun: 0.85 },
+    double: { label: 'Double pane', c: 4.9, sun: 0.7 },
+    lowe: { label: 'Double pane, low-e', c: 2.3, sun: 0.4 },
+    triple: { label: 'Triple pane', c: 1.2, sun: 0.5 },
+  };
+  const DOOR = { c: 3.0, rhoCp: 3.0e5 };
+  const gridOf = (s) => (s.grid === 'ft' ? 'ft' : 'm');
+  const unitOf = (s) => GRID_UNIT[gridOf(s)];
+  const isFine = (s) => s.nx > 128;
+  // Steps the editor snaps to: one cell, and a coarse step (half a metre, or a foot).
+  const snapSteps = (s) => ({ fine: s.dx, coarse: gridOf(s) === 'ft' ? FT : r4(5 * s.dx) });
+  const wallThicknesses = (s) => { const u = unitOf(s); return [r4(u), r4(2 * u), r4(3 * u)]; };
+  // (a ceiling fan seen from the side is a thin, wide thing; seen from above, a disc)
+  const deviceSize = (s, kind) => { const u = unitOf(s), def = DEVICES[kind]; return { w: r4((kind === 'ceilfan' && s.mode === 'section' ? 2 : def.w) * u), h: r4(def.h * u) }; };
+  // 1.2 m / 4 ft window, 1 m / 3 ft door
+  const openingDefault = (s, kind) => r4((kind === 'door' ? (gridOf(s) === 'ft' ? 9 : 10) : kind === 'vent' ? 4 : 12) * unitOf(s));
+  const nearest = (list, v, dflt) => { let best = list[dflt], bd = Infinity; for (const x of list) { const d = Math.abs(x - v); if (d < bd) { bd = d; best = x; } } return best; };
+
+  // w is the size along the device's direction (angle), h the size across it, both in grid units.
+  const DEVICES = {
+    heater: { label: 'Heater', key: 'H', color: '#ff7a45', w: 2, h: 8, fields: ['power', 'tstat'], defaults: { power: 1500, tstat: false, setpoint: 21.111 }, what: 'Adds heat to the air around it.' },
+    cooler: { label: 'Cooler', key: 'C', color: '#4fb3ff', w: 2, h: 8, fields: ['cooling', 'tstat'], defaults: { power: -1758, tstat: false, setpoint: 23.889 }, what: 'Takes heat out of the air around it.' },
+    fan: { label: 'Fan', key: 'F', color: '#c3ccd8', w: 2, h: 6, fields: ['speed', 'cfm'], directional: true, defaults: { speed: 3.048 }, what: 'Pushes air the way its arrow points.' },
+    supply: { label: 'Supply vent', key: 'S', color: '#5fd4c4', w: 2, h: 6, fields: ['flow', 'temp', 'rh', 'throw'], directional: true, defaults: { flow: 0.09439, temp: 12.778, speed: 1.524, rh: 50 }, what: 'Blows fresh air into the room at a set temperature.' },
+    exhaust: { label: 'Exhaust', key: 'X', color: '#c78bff', w: 2, h: 6, fields: ['exflow'], defaults: { flow: -0.09439 }, what: 'Pulls air out of the room.' },
+    smoke: { label: 'Smoke source', key: 'M', color: '#a9b1bb', w: 4, h: 4, fields: ['smoke', 'power', 'moist'], defaults: { smoke: 0.2, power: 500, moist: 0 }, what: 'Gives off smoke and some heat, like a stove or a fire.' },
+    person: { label: 'Person', key: 'P', color: '#ffd166', w: 4, h: 6, fields: ['power', 'co2', 'moist'], defaults: { power: 75, co2: 0.0052, moist: 1.4e-5 }, what: 'Gives off body heat, moisture and CO₂.' },
+    rack: { label: 'Server rack', key: 'K', color: '#8d97ff', w: 10, h: 6, fields: ['power', 'speed', 'cfm'], directional: true, defaults: { power: 2000, speed: 1.524 }, what: 'Gives off heat and blows air through itself the way its arrow points.' },
+    heatpump: { label: 'Heat pump', key: 'U', color: '#35c9a5', w: 2, h: 8, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 3517, setpoint: 21.111, mode: 'auto', thru: 0.18878, jet: 3.556 }, what: 'Ductless heat pump head. Heats or cools the air it blows out to hold its room at the set temperature.' },
+    ahu: { label: 'Air handler', key: 'A', color: '#4aa3df', w: 6, h: 12, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 10551, setpoint: 21.111, mode: 'auto', thru: 0.56634, jet: 4.064, fan: 100, filter: 'm8', sense: -1 }, what: 'Blower and coil. Pulls air in at the back, heats or cools it, and blows it out the front to hold the set temperature. Run ducts from its front to supply registers and from its back to return grilles, or leave it bare to work on the room it stands in.' },
+    register: { label: 'Register', key: 'Y', color: '#7fd0c2', w: 2, h: 4, fields: [], directional: true, defaults: {}, what: 'The end of a duct. On the supply side of an air handler it blows air into the room the way its arrow points; on the return side it draws room air back to the unit.' },
+    baseboard: { label: 'Baseboard heater', color: '#f2a35e', w: 2, h: 14, fields: ['power', 'tstat'], defaults: { power: 1000, tstat: true, setpoint: 21.111 }, what: 'A long, low electric or hot-water heater along the foot of a wall.' },
+    radiant: { label: 'Heated floor', color: '#e58a4a', w: 20, h: 20, fields: ['capacity', 'setpoint'], thermostat: true, store: true, defaults: { capacity: 2000, setpoint: 21.111, mode: 'heat' }, what: 'Tubing or cable in the floor. It warms the floor, and the floor warms the room, slowly and evenly. Set its size with Length and Width.' },
+    stove: { label: 'Wood stove', color: '#3a3f47', w: 6, h: 6, fields: ['power', 'exflow'], defaults: { power: 4000, flow: -0.01416 }, what: 'Gives off a lot of heat and sends room air up its chimney, which pulls outdoor air into the house to replace it.' },
+    ceilfan: { label: 'Ceiling fan', color: '#d9c9a8', w: 12, h: 12, fields: ['speed'], directional: true, defaults: { speed: 1.0 }, what: 'Pushes air down from the ceiling and so stirs warm air back to the floor. It needs air that can move up and down: 3D air in a floor plan, or a side view (turn it to point down).' },
+    dehum: { label: 'Dehumidifier', color: '#7fa6c9', w: 4, h: 6, fields: ['hset', 'water'], directional: true, humid: 'dry', defaults: { hset: 50, water: 2.74e-4, speed: 0.6 }, what: 'Takes water out of the air while the room is damper than its setting. The heat of that water, and its own electricity, warm the room.' },
+    humid: { label: 'Humidifier', color: '#cfe6f2', w: 4, h: 4, fields: ['hset', 'water'], directional: true, humid: 'wet', defaults: { hset: 40, water: 2.6e-4, speed: 0.5 }, what: 'Evaporates water into the air while the room is drier than its setting. Evaporating it cools the air a little.' },
+    appliance: { label: 'Appliance', color: '#e3e8ee', w: 6, h: 6, fields: ['power'], defaults: { power: 150 }, what: 'Anything that gives off steady heat: a refrigerator, a television, a computer, lights.' },
+    sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
+  };
+  const MAX_SENSORS = 8;
+
+  function newScene(mode) {
+    return {
+      version: 1, name: 'Untitled', note: '', mode: mode || 'plan',
+      grid: 'm', dx: 0.1, nx: 128, ny: 80, depth: 2.5,
+      env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', weather: { mode: 'steady', startHour: 8, swing: 5 } },
+      walls: [], openings: [], devices: [], ducts: [], seq: 1,
+      // the roof over a building drawn from above (roof.js): shape, pitch (rise in 12), which way the ridge runs, eaves, attic vents
+      roof: Object.assign({}, Roof.DEFAULTS),
+    };
+  }
+  const sceneW = (s) => s.nx * s.dx, sceneH = (s) => s.ny * s.dx;
+
+  function addWall(scene, x1, y1, x2, y2, mat, t) {
+    const w = { id: scene.seq++, x1, y1, x2, y2, mat: mat || 'insulated', t: t || 0.2 };
+    scene.walls.push(w); return w;
+  }
+  function addRoom(scene, x1, y1, x2, y2, mat, t) {
+    return [
+      addWall(scene, x1, y1, x2, y1, mat, t), addWall(scene, x2, y1, x2, y2, mat, t),
+      addWall(scene, x2, y2, x1, y2, mat, t), addWall(scene, x1, y2, x1, y1, mat, t),
+    ];
+  }
+  function addOpening(scene, wall, pos, w, kind, open, glazing) {
+    const o = { id: scene.seq++, wall: wall.id, pos, w, kind: kind || 'window', open: !!open, glazing: glazing || 'double' };
+    scene.openings.push(o); return o;
+  }
+  function addDevice(scene, kind, x, y, angle, over) {
+    const def = DEVICES[kind];
+    if (kind === 'ceilfan' && scene.mode === 'section' && !angle) angle = 90;      // it blows down
+    const d = Object.assign({ id: scene.seq++, kind, x, y, ...deviceSize(scene, kind), angle: angle || 0, on: true }, def.defaults, over || {});
+    if (kind === 'sensor') {
+      const others = scene.devices.filter((x) => x.kind === 'sensor');
+      let slot = 0; while (others.some((x) => x.slot === slot)) slot++;
+      let n = 1; while (others.some((x) => x.name === 'S' + n)) n++;
+      if (d.slot == null) d.slot = slot;
+      if (!d.name) d.name = 'S' + n;
+    }
+    scene.devices.push(d); return d;
+  }
+  // A straight run of duct. size 0 = sized by the program for the air it has to carry.
+  const DUCT_DEFAULTS = { size: 0, kind: 'metal', ins: 'r6', where: 'in', damper: 100 };
+  function addDuct(scene, x1, y1, x2, y2, over) {
+    const d = Object.assign({ id: scene.seq++, x1, y1, x2, y2 }, DUCT_DEFAULTS, over || {});
+    if (!scene.ducts) scene.ducts = [];
+    scene.ducts.push(d); return d;
+  }
+  // Ducts from point to point: addRun(scene, [[x, y], [x, y], ...])
+  function addRun(scene, pts, over) {
+    const out = [];
+    for (let k = 1; k < pts.length; k++) out.push(addDuct(scene, pts[k - 1][0], pts[k - 1][1], pts[k][0], pts[k][1], over));
+    return out;
+  }
+  const ductLen = (d) => Math.hypot(d.x2 - d.x1, d.y2 - d.y1);
+  // Duct ends that sit on a device (they move and turn with it), or at a point.
+  function ductEndsOn(scene, dev) {
+    const out = [], pad = 0.6 * scene.dx;
+    for (const k of scene.ducts || []) for (const which of [1, 2]) {
+      const x = which === 1 ? k.x1 : k.x2, y = which === 1 ? k.y1 : k.y2;
+      if (Ducts.inDevice(dev, x, y, pad) != null) out.push({ duct: k, which, x, y });
+    }
+    return out;
+  }
+  function ductEndsAt(scene, x, y, skip) {
+    const out = [], tol = 0.6 * scene.dx;
+    for (const k of scene.ducts || []) {
+      if (k === skip) continue;
+      for (const which of [1, 2]) {
+        const ex = which === 1 ? k.x1 : k.x2, ey = which === 1 ? k.y1 : k.y2;
+        if (Math.hypot(ex - x, ey - y) < tol) out.push({ duct: k, which, x: ex, y: ey });
+      }
+    }
+    return out;
+  }
+  function setDuctEnd(e, x, y) { if (e.which === 1) { e.duct.x1 = x; e.duct.y1 = y; } else { e.duct.x2 = x; e.duct.y2 = y; } }
+  // Closest point on a duct: t = 0..1 along it, d = distance from it.
+  function projectOnDuct(k, x, y) {
+    const ex = k.x2 - k.x1, ey = k.y2 - k.y1, L2 = ex * ex + ey * ey;
+    const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - k.x1) * ex + (y - k.y1) * ey) / L2)) : 0;
+    const px = k.x1 + t * ex, py = k.y1 + t * ey;
+    return { t, x: px, y: py, d: Math.hypot(x - px, y - py) };
+  }
+  // Cut a duct in two at a point along it, so another run can branch off there. The damper
+  // stays with the first piece.
+  function splitDuct(scene, k, x, y) {
+    const rest = Object.assign({}, k, { id: scene.seq++, x1: x, y1: y, damper: 100 });
+    k.x2 = x; k.y2 = y;
+    scene.ducts.push(rest);
+    return rest;
+  }
+  // Heights above the floor, m, for the 3D view and 3D air: where a window, door or vent sits
+  // in its wall, and the bottom and top of each kind of device (depth = ceiling height).
+  // Give either the thing itself (its own heights are used if it has been given any) or just its kind.
+  function openingSpan(o, depth) {
+    const kind = typeof o === 'string' ? o : o.kind;
+    let z0, z1;
+    if (kind === 'door') { z0 = 0; z1 = Math.min(2.03, depth - 0.15); }
+    else if (kind === 'vent') { z0 = 0.15; z1 = 0.5; }
+    else { z0 = Math.min(0.9, depth * 0.36); z1 = Math.max(z0 + 0.4, Math.min(2.1, depth - 0.3)); }
+    if (typeof o !== 'string' && o.z0 != null && o.z1 != null) {
+      z0 = Math.max(0, Math.min(depth - 0.1, o.z0)); z1 = Math.max(z0 + 0.1, Math.min(depth, o.z1));
+    }
+    return [z0, z1];
+  }
+  function deviceSpan(d, depth) {
+    const kind = typeof d === 'string' ? d : d.kind, span = deviceSpanOf(kind, depth);
+    if (typeof d !== 'string' && d.z != null) {
+      // set by hand: the same height of thing, with its bottom where it was put
+      // (a sensor may be put above the ceiling, to read the attic)
+      const tall = span[1] - span[0], z = Math.max(0, Math.min(Math.max(0, (kind === 'sensor' ? depth + 8 : depth) - tall), d.z));
+      return [z, z + tall];
+    }
+    return span;
+  }
+  // The highest the top of a thing may be put: the ceiling. A sensor may go on up into an attic, to just under the roof.
+  function deviceTop(scene, sim, d, x, y) {
+    const R = sim && sim.planRoof;
+    if (d.kind === 'sensor' && R && R.attic) { const c = R.cellAt(x, y); if (c >= 0 && R.cover[c] === 1) return Math.max(scene.depth, scene.depth + R.zAt(c, x, y) - 0.1); }
+    return scene.depth;
+  }
+  // Is this sensor above the ceiling (reading the attic, not a room)?
+  const inAttic = (scene, d) => d.kind === 'sensor' && d.z != null && d.z + 0.08 >= scene.depth;
+  function deviceSpanOf(kind, depth) {
+    switch (kind) {
+      case 'heater': return [0.05, 0.65];
+      case 'cooler': return [0.8, 1.4];
+      case 'fan': return [0.2, 1.4];
+      case 'supply': case 'exhaust': return [depth - 0.5, depth - 0.15];
+      case 'smoke': return [0, 0.9];
+      case 'person': return [0, 1.45];
+      case 'rack': return [0, Math.min(2, depth - 0.2)];
+      case 'heatpump': return [depth - 0.6, depth - 0.28];
+      case 'ahu': return [0, Math.min(1.5, depth - 0.35)];
+      case 'register': return [depth - 0.05, depth + 0.02];
+      case 'sensor': return [1.42, 1.58];
+      case 'baseboard': return [0.03, 0.25];
+      case 'radiant': return [0, 0.03];
+      case 'stove': return [0, 0.8];
+      case 'ceilfan': return [depth - 0.45, depth - 0.3];
+      case 'dehum': return [0, 0.6];
+      case 'humid': return [0, 0.35];
+      case 'appliance': return [0, Math.min(1.7, depth - 0.2)];
+      default: return [0, 1];
+    }
+  }
+  // The side view of a floor-plan building is an upright cut along a straight line across the
+  // plan: dir 'x' = across the page at y = at (looking toward the top of the plan), 'y' = down
+  // the page at x = at (looking toward the right). It sits on cell centres, clear of wall lines.
+  const snapCut = (scene, v) => r4((Math.floor(v / scene.dx) + 0.5) * scene.dx);
+  function cutOf(scene) {
+    const c = scene.cut;
+    if (c && (c.dir === 'x' || c.dir === 'y') && Number.isFinite(c.at)) return c;
+    return defaultCut(scene, 'x');
+  }
+  function defaultCut(scene, dir) {
+    let lo = Infinity, hi = -Infinity;
+    for (const w of scene.walls) { const a = dir === 'x' ? [w.y1, w.y2] : [w.x1, w.x2]; lo = Math.min(lo, a[0], a[1]); hi = Math.max(hi, a[0], a[1]); }
+    // a little past the middle of the building, which usually runs through its main rooms
+    const span = dir === 'x' ? sceneH(scene) : sceneW(scene);
+    return { dir, at: snapCut(scene, hi > lo ? lo + (hi - lo) * 0.62 : span / 2) };
+  }
+  // The ceiling over the rooms of a floor plan: its insulation value (m2.K/W). What is above it
+  // is the attic or roof (roof.js), or the outdoor temperature when no roof is drawn.
+  const CEILINGS = {
+    r38: { label: 'R-38 insulation', rsi: 6.7 },
+    r19: { label: 'R-19 insulation', rsi: 3.3 },
+    bare: { label: 'No insulation (bare drywall)', rsi: 0.35 },
+    none: { label: 'A heated room above (loses nothing)', rsi: Infinity },
+  };
+  const wallById = (scene, id) => scene.walls.find((w) => w.id === id);
+  const wallLen = (w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+
+  // Thickness as drawn on the grid: an even number of cells, at least two, so a
+  // wall centred on a grid line is symmetric and diagonal walls stay airtight.
+  function rasterHalf(t, dx) {
+    const n = Math.max(2, 2 * Math.round(t / (2 * dx) + 1e-6));
+    return n * dx / 2;
+  }
+
+  // Closest point on a wall's centre line: s = distance along, d = distance from.
+  function projectOnWall(w, x, y) {
+    const L = wallLen(w);
+    if (L < 1e-9) return { s: 0, d: Math.hypot(x - w.x1, y - w.y1), perp: 0, L };
+    const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+    const rx = x - w.x1, ry = y - w.y1;
+    const sRaw = rx * ux + ry * uy, perp = rx * uy - ry * ux;
+    const s = Math.max(0, Math.min(L, sRaw));
+    return { s, sRaw, perp, d: Math.hypot(rx - s * ux, ry - s * uy), L };
+  }
+  function pointInDevice(d, x, y, pad) {
+    const a = d.angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const rx = x - d.x, ry = y - d.y;
+    const lx = rx * c + ry * s, ly = -rx * s + ry * c;
+    pad = pad || 0;
+    return Math.abs(lx) < d.w / 2 + pad && Math.abs(ly) < d.h / 2 + pad;
+  }
+
+  // ---- weather ---------------------------------------------------------------------
+  // Steady, a day-and-night cycle, or recorded readings. weatherAt gives the weather at
+  // t seconds after Restart: outdoor temperature and humidity, wind, snowfall, rain, sun.
+  const COMPASS = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
+  function normWeather(w) {
+    const out = { mode: 'steady', startHour: 8, swing: 5 };
+    if (!w || typeof w !== 'object') return out;
+    if (w.mode === 'daily' || w.mode === 'recorded') out.mode = w.mode;
+    out.startHour = num(w.startHour, 8, 0, 24); out.swing = num(w.swing, 5, 0, 25);
+    if (Array.isArray(w.series)) {
+      // recorded readings: seconds from the start, then whatever was measured
+      out.series = w.series.slice(0, 20000).map((r) => {
+        const q = { t: num(r.t, 0, 0, 1e9), tout: num(r.tout, 0, -60, 60) };
+        for (const k of ['rh', 'wind', 'sun']) if (r[k] != null && Number.isFinite(Number(r[k]))) q[k] = Number(r[k]);
+        return q;
+      }).sort((a, b) => a.t - b.t);
+    }
+    if (out.mode === 'recorded' && !(out.series && out.series.length)) out.mode = 'steady';
+    return out;
+  }
+  function weatherAt(scene, t) {
+    const env = scene.env, wx = env.weather || {}, mode = wx.mode || 'steady', section = scene.mode === 'section';
+    const clock = (wx.startHour == null ? 8 : wx.startHour) + t / 3600, hour = ((clock % 24) + 24) % 24;
+    const w = {
+      mode, hour, day: Math.floor(clock / 24) + 1, tout: env.tout, rhOut: env.rhOut == null ? 60 : env.rhOut, wind: env.wind || 0, windFrom: env.windFrom || 'W',
+      snowfall: env.snowfall || 0, rain: env.rain || 0, sun: env.sun || 0, skyLoss: env.clearSky ? 70 : 0,
+    };
+    let across = env.sunAngle == null ? 60 : env.sunAngle;         // side view: 0 low on the left, 90 overhead, 180 low on the right
+    let az = COMPASS[env.sunFrom] == null ? 180 : COMPASS[env.sunFrom], height = env.sunHeight == null ? 35 : env.sunHeight;
+    const byClock = () => {
+      // the sun rises at 6 and sets at 18, strongest and highest at noon
+      const up = hour > 6 && hour < 18, f = up ? Math.sin(Math.PI * (hour - 6) / 12) : 0;
+      across = 180 * (hour - 6) / 12; az = 90 + 180 * (hour - 6) / 12; height = Math.max(3, height * f);
+      return up ? Math.pow(f, 0.35) : 0;
+    };
+    if (mode === 'daily') {
+      w.tout = env.tout + (wx.swing || 0) * Math.cos(2 * Math.PI * (hour - 15) / 24);   // warmest mid-afternoon, coldest before dawn
+      w.sun = (env.sun || 0) * byClock();
+    } else if (mode === 'recorded' && wx.series && wx.series.length) {
+      const sr = wx.series;
+      let b = 0;
+      while (b < sr.length - 1 && sr[b + 1].t <= t) b++;
+      const p0 = sr[b], p1 = sr[Math.min(sr.length - 1, b + 1)], f = p1.t > p0.t ? Math.max(0, Math.min(1, (t - p0.t) / (p1.t - p0.t))) : 0;
+      const mix = (k, d) => (p0[k] == null ? d : p0[k] + ((p1[k] == null ? p0[k] : p1[k]) - p0[k]) * f);
+      w.tout = mix('tout', env.tout); w.rhOut = mix('rh', w.rhOut); w.wind = Math.max(0, mix('wind', w.wind));
+      const day = byClock();
+      w.sun = p0.sun == null ? (env.sun || 0) * day : Math.max(0, mix('sun', 0)) * (day > 0 ? 1 : 0);
+    }
+    // which way the light travels across the picture, and how strong it is there
+    if (section) {
+      const a = across * Math.PI / 180;
+      w.sunDx = Math.cos(a); w.sunDy = Math.sin(a); w.sunPlane = across > 0 && across < 180 ? w.sun : 0; w.sunAcross = across;
+    } else {
+      const a = az * Math.PI / 180, e = height * Math.PI / 180;
+      w.sunDx = -Math.sin(a); w.sunDy = Math.cos(a); w.sunPlane = w.sun * Math.cos(e); w.reach = 1.2 / Math.tan(e); w.sunAz = az; w.sunHeight = height;
+    }
+    if (!(w.sunPlane > 0)) w.sunPlane = 0;
+    return w;
+  }
+
+  function windBc(scene, ws, from) {
+    const section = scene.mode === 'section';
+    const bc = { l: BC_OPEN, r: BC_OPEN, t: BC_OPEN, b: section ? BC_CLOSED : BC_OPEN, ul: 0, ur: 0, vt: 0, vb: 0 };
+    if (ws > 0) {
+      if (from === 'E') { bc.r = BC_INFLOW; bc.ur = -ws; }
+      else if (from === 'N' && !section) { bc.t = BC_INFLOW; bc.vt = ws; }
+      else if (from === 'S' && !section) { bc.b = BC_INFLOW; bc.vb = -ws; }
+      else { bc.l = BC_INFLOW; bc.ul = ws; }
+    }
+    return bc;
+  }
+  function weatherScalars(sim, w) {
+    sim.weather = w;
+    sim.tout = w.tout;
+    sim.humOut = psy.wFromRh(w.tout, w.rhOut / 100);
+    sim.snowfall = w.snowfall * sim.snowDensity / 3600;   // kg of water per m2 per second
+    sim.rain = w.rain / 3600;
+    sim.skyLoss = w.skyLoss;
+  }
+
+  function applyEnv(scene, sim) {
+    const section = scene.mode === 'section';
+    sim.gravity = section;
+    sim.depth = scene.depth;
+    // In plan view the vertical convection that mixes a real room is not
+    // resolved, so heat and tracers get a background diffusivity instead.
+    // Seen from above there is no up and down, so the slow overturning that mixes the air of a real
+    // room is missing. A background mixing stands in for it. 0.04 m2/s is what room air does by
+    // itself (speeds of 0.1 m/s over a metre or so); with it, a still room loses heat within about
+    // 5% of the hand sum of its walls and windows (with the earlier 0.006 it lost 20% too little,
+    // because the air by the walls stayed cooler than the room). Capped where the fine grid needs it.
+    sim.mixing = section ? 0 : Math.min(0.04, 0.2 * sim.dx * sim.dx / SIM_DT);
+    const w = weatherAt(scene, sim.time);
+    weatherScalars(sim, w);
+    sim.bc = windBc(scene, w.wind, w.windFrom);
+    sim.windSpeed = w.wind; sim.windFrom = w.windFrom;
+  }
+
+  // Bring the weather up to date for the current time. Cheap enough to call every frame:
+  // the wind and the sun are only redone when they have changed.
+  function applyWeather(scene, sim, force) {
+    const w = weatherAt(scene, sim.time);
+    weatherScalars(sim, w);
+    if (w.windFrom !== sim.windFrom || (w.wind > 0) !== (sim.windSpeed > 0)) {
+      sim.bc = windBc(scene, w.wind, w.windFrom); sim.rebuild();   // the wind turned, started or stopped
+    } else if (Math.abs(w.wind - sim.windSpeed) > 0.01) {
+      const b = windBc(scene, w.wind, w.windFrom);
+      sim.setInflow(b.ul, b.ur, b.vt, b.vb);
+    }
+    sim.windSpeed = w.wind; sim.windFrom = w.windFrom;
+    // the sun: again when it has moved or changed, when the layout has, and every two minutes (snow comes and goes)
+    const key = Math.round(w.sunPlane / 5) + '|' + Math.round(Math.atan2(w.sunDy, w.sunDx) * 60) + '|' + w.skyLoss;
+    if (force || key !== sim.sunKey || Math.abs(sim.time - (sim.sunAt || 0)) > 120) {
+      sim.sunPower = sim.castSun(w.sunDx, w.sunDy, w.sunPlane, { plan: scene.mode !== 'section', reach: w.reach });
+      sim.sunKey = key; sim.sunAt = sim.time;
+    }
+    return w;
+  }
+
+  // Turn the layout into grid cells and sources, then rebuild the solver.
+  // opts.forceClosed treats every opening as closed (used to find the rooms).
+  function rasterize(scene, sim, opts) {
+    opts = opts || {};
+    const { nx, ny, dx, n } = sim;
+    const { solid, tag, kCond, rhoCp } = sim;
+    solid.fill(0); tag.fill(0); kCond.fill(AIR.k); rhoCp.fill(AIR.rhoCp);
+    sim.absorb.fill(0.6); sim.trans.fill(0);
+    const gap = new Uint8Array(n);   // cells of open windows and doors
+    const owner = new Int16Array(n).fill(-1);   // which wall each solid cell came from
+    const clampI = (v) => Math.max(0, Math.min(nx - 1, v));
+    const clampJ = (v) => Math.max(0, Math.min(ny - 1, v));
+
+    for (let wi = 0; wi < scene.walls.length; wi++) {
+      const w = scene.walls[wi];
+      const m = MATERIALS[w.mat] || MATERIALS.insulated;
+      const half = rasterHalf(w.t, dx), h2 = (half - EPS) * (half - EPS);
+      // the grid may draw the wall thicker than it is: keep its R-value and heat capacity
+      const drawn = 2 * half;
+      const rcEff = m.rsi != null ? m.cap / drawn : m.rho * m.cp * w.t / drawn;
+      // (the cap keeps the explicit conduction step stable for thin, very conductive walls)
+      const kEff = Math.min(drawn / wallRsi(w.mat, w.t), 0.1 * rcEff * dx * dx / SIM_DT);
+      const i0 = clampI(Math.floor((Math.min(w.x1, w.x2) - half) / dx)), i1 = clampI(Math.ceil((Math.max(w.x1, w.x2) + half) / dx));
+      const j0 = clampJ(Math.floor((Math.min(w.y1, w.y2) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(w.y1, w.y2) + half) / dx));
+      const ex = w.x2 - w.x1, ey = w.y2 - w.y1, L2 = ex * ex + ey * ey;
+      for (let j = j0; j <= j1; j++) {
+        const py = (j + 0.5) * dx;
+        for (let i = i0; i <= i1; i++) {
+          const px = (i + 0.5) * dx;
+          let t = L2 > 0 ? ((px - w.x1) * ex + (py - w.y1) * ey) / L2 : 0;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          const qx = px - (w.x1 + t * ex), qy = py - (w.y1 + t * ey);
+          if (qx * qx + qy * qy < h2) {
+            const c = i + j * nx;
+            solid[c] = 1; tag[c] = m.tag; kCond[c] = kEff; rhoCp[c] = rcEff; owner[c] = wi;
+            sim.absorb[c] = m.sun == null ? 0.6 : m.sun; sim.trans[c] = 0;
+          }
+        }
+      }
+    }
+
+    for (const o of scene.openings) {
+      const w = wallById(scene, o.wall);
+      if (!w) continue;
+      const L = wallLen(w);
+      if (L < 1e-9) continue;
+      const half = rasterHalf(w.t, dx);
+      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+      const a = o.pos - o.w / 2, b = o.pos + o.w / 2;
+      const ax = w.x1 + ux * a, ay = w.y1 + uy * a, bx = w.x1 + ux * b, by = w.y1 + uy * b;
+      const i0 = clampI(Math.floor((Math.min(ax, bx) - half) / dx)), i1 = clampI(Math.ceil((Math.max(ax, bx) + half) / dx));
+      const j0 = clampJ(Math.floor((Math.min(ay, by) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(ay, by) + half) / dx));
+      const isOpen = o.open && !opts.forceClosed;
+      // a shut vent is a thin louvre: it stops air but hardly insulates
+      const cond = o.kind === 'door' ? DOOR.c : o.kind === 'vent' ? GLAZING.single.c : (GLAZING[o.glazing] || GLAZING.double).c;
+      for (let j = j0; j <= j1; j++) {
+        const py = (j + 0.5) * dx;
+        for (let i = i0; i <= i1; i++) {
+          const px = (i + 0.5) * dx;
+          const rx = px - w.x1, ry = py - w.y1;
+          const s = rx * ux + ry * uy, perp = Math.abs(rx * uy - ry * ux);
+          if (s > a + EPS && s < b - EPS && perp < half - EPS) {
+            const c = i + j * nx;
+            if (isOpen) { solid[c] = 0; tag[c] = 0; kCond[c] = AIR.k; rhoCp[c] = AIR.rhoCp; gap[c] = 1; }
+            else {
+              solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
+              kCond[c] = cond * 2 * half;
+              rhoCp[c] = o.kind === 'door' ? DOOR.rhoCp : 1.0e5;
+              sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? (GLAZING[o.glazing] || GLAZING.double).sun : 0;
+            }
+          }
+        }
+      }
+    }
+
+    // devices -> sources
+    applyEnv(scene, sim);
+    findRooms(sim, gap);
+    const roomOf = sim.roomOf;
+    sim.clearSources();
+    // the ceiling over the rooms, and the roof and attic above it (floor plans)
+    if (scene.mode === 'plan') {
+      let R = sim.planRoof;
+      if (!R || R.nx !== nx || R.ny !== ny || R.dx !== dx) R = sim.planRoof = new Roof.Roof(nx, ny, dx);
+      R.build(scene.roof, sim, { ceilRsi: (CEILINGS[scene.env.ceiling] || CEILINGS.r38).rsi, depth: scene.depth });
+      const list = [];
+      for (let c = 0; c < n; c++) { const u = R.ceilU[c]; sim.topH[c] = u > 0 ? u / sim.depth : 0; if (u > 0) list.push(c); }
+      sim.topCells = Int32Array.from(list);
+      R.publish(sim);
+    } else { sim.planRoof = null; sim.topH.fill(0); sim.topCells = new Int32Array(0); }
+    const portals = [];
+    const NU = nx + 1;
+    const fu = [], fuv = [], fv = [], fvv = [];
+    const uSeen = new Uint8Array(sim.nu), vSeen = new Uint8Array(sim.nv);
+    let totalPower = 0;
+    // thermostat units keep the output they had, so an edit does not kick them
+    const prevOut = new Map((sim.units || []).map((u) => [u.id, u.out])), units = [], hunits = [];
+    // The air cells a device covers. A vent or register set in or against a wall works on the
+    // room side of that wall; an exhaust there blows what it takes out onto the other side.
+    const cellsOf = (d) => {
+      const ang = d.angle * Math.PI / 180, ca = Math.cos(ang), sa = Math.sin(ang);
+      const rad = Math.hypot(d.w, d.h) / 2;
+      const i0 = clampI(Math.floor((d.x - rad) / dx)), i1 = clampI(Math.ceil((d.x + rad) / dx));
+      const j0 = clampJ(Math.floor((d.y - rad) / dx)), j1 = clampJ(Math.ceil((d.y + rad) / dx));
+      let cells = [];
+      const inWall = [];
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const c = i + j * nx;
+          const rx = (i + 0.5) * dx - d.x, ry = (j + 0.5) * dx - d.y;
+          if (Math.abs(rx * ca + ry * sa) < d.w / 2 - EPS && Math.abs(-rx * sa + ry * ca) < d.h / 2 - EPS) (solid[c] ? inWall : cells).push(c);
+        }
+      }
+      let outlet = null;
+      if ((d.kind === 'exhaust' || d.kind === 'supply' || d.kind === 'register') && inWall.length) {
+        const near = new Set(cells);
+        for (const wc of inWall) {
+          const i = wc % nx, j = (wc / nx) | 0;
+          if (i > 0 && !solid[wc - 1]) near.add(wc - 1);
+          if (i < nx - 1 && !solid[wc + 1]) near.add(wc + 1);
+          if (j > 0 && !solid[wc - nx]) near.add(wc - nx);
+          if (j < ny - 1 && !solid[wc + nx]) near.add(wc + nx);
+        }
+        const inside = [], outside = [];
+        for (const c of near) { if (roomOf[c] >= 0) inside.push(c); else if (roomOf[c] === -2) outside.push(c); }
+        if (inside.length) {
+          cells = inside;
+          if (d.kind === 'exhaust' && outside.length) outlet = outside;
+        } else if (!cells.length) cells = outside;
+      }
+      return { cells, outlet };
+    };
+    // air pushed along at a set speed through these cells (fans, and the throw of vents)
+    const blow = (cells, tu, tv) => {
+      for (const c of cells) {
+        const i = c % nx, j = (c / nx) | 0;
+        for (const f of [i + j * NU, i + 1 + j * NU]) if (!uSeen[f]) { uSeen[f] = 1; fu.push(f); fuv.push(tu); }
+        for (const f of [c, c + nx]) if (!vSeen[f]) { vSeen[f] = 1; fv.push(f); fvv.push(tv); }
+      }
+    };
+    const net = Ducts.build(scene);
+    for (const d of scene.devices) {
+      const def = DEVICES[d.kind];
+      if (!d.on || !def || def.passive) continue;
+      if (d.kind === 'register' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;   // worked out with the ducts, below
+      const ang = d.angle * Math.PI / 180, ca = Math.cos(ang), sa = Math.sin(ang);
+      const { cells, outlet } = cellsOf(d);
+      if (!cells.length) continue;
+      const vol = cells.length * dx * dx * sim.depth;   // m3
+      const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
+      // A unit given by its airflow and outlet speed. Its real outlet is small and fast; here it
+      // spans the whole slice, so it blows at the speed that gives the same push (momentum
+      // flux, flow x outlet speed). That push is what stirs the room.
+      // (a ceiling fan blows down: seen from above there is nowhere for that to go, so it does nothing here)
+      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (d.h * sim.depth)) : (d.speed || 0);
+      let power = d.power || 0;
+      if (def.thermostat || d.tstat) {
+        const cap = def.thermostat ? d.capacity : Math.abs(d.power);
+        const mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
+        power = Math.max(-cap, Math.min(cap, prevOut.get(d.id) || 0));
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: AIR.rhoCp * vol, store: !!def.store });
+      }
+      if (def.humid) {
+        // takes water out of the air, or adds it, on a humidity setting (see control)
+        const old = (sim.hunits || []).find((x) => x.id === d.id);
+        hunits.push({ id: d.id, cells: Int32Array.from(cells), vol, dry: def.humid === 'dry', rate: d.water, target: d.hset, x: d.x, y: d.y, room: -1,
+          watts: def.humid === 'dry' ? d.water * 3600 / 1.8 * 1000 : 30,      // a dehumidifier uses about 1 kWh for every 1.8 L
+          frac: 0, dm: 0, q: 0, rh: NaN, total: old ? old.total : 0 });
+      }
+      totalPower += power;
+      for (const c of cells) {
+        if (power && !def.store) sim.heat[c] += power / vol;
+        if (flow) {
+          sim.src[c] += flow / vol;
+          if (flow > 0) { sim.srcT[c] = d.temp == null ? scene.env.tinit : d.temp; sim.srcW[c] = psy.wFromRh(sim.srcT[c], (d.rh == null ? 50 : d.rh) / 100); }
+        }
+        if (moist) sim.humSrc[c] += moist / (AIR.rho * vol);
+        if (smoke) sim.smokeSrc[c] += smoke / vol;
+        if (co2) sim.co2Src[c] += co2 * 1000 / vol;   // L/s of CO2 -> ppm/s
+      }
+      if (speed) blow(cells, speed * ca, speed * sa);
+      if (smoke) sim.hasSmokeSrc = true;
+      if (co2) sim.hasCo2Src = true;
+      if (outlet && flow < 0) {
+        const vo = outlet.length * dx * dx * sim.depth;
+        for (const c of outlet) { sim.src[c] -= flow / vo; sim.srcT[c] = scene.env.tinit; }
+        portals.push({ from: Int32Array.from(cells), to: Int32Array.from(outlet) });
+      }
+    }
+    sim.portals = portals;
+
+    // Ducted air handlers: where every register meets the air, the flow the blower settles at
+    // in every run (ducts.js), and from that the air each register gives or takes.
+    {
+      const cellVol = dx * dx * sim.depth, runtime = [];
+      const endCells = (nd) => {
+        const i0 = Math.round(nd.x / dx) - 1, j0 = Math.round(nd.y / dx) - 1, out = [];
+        for (let j = j0; j <= j0 + 1; j++) for (let i = i0; i <= i0 + 1; i++) if (i >= 0 && j >= 0 && i < nx && j < ny && !solid[i + j * nx]) out.push(i + j * nx);
+        return out;
+      };
+      // the air a run passes through, with which it trades heat
+      const pathCells = (e) => {
+        const steps = Math.max(1, Math.ceil(2 * e.len / dx)), seen = new Set();
+        for (let k = 0; k <= steps; k++) {
+          const c = sim.cellAt(e.a.x + (e.b.x - e.a.x) * k / steps, e.a.y + (e.b.y - e.a.y) * k / steps);
+          if (c >= 0 && !solid[c]) seen.add(c);
+        }
+        return Int32Array.from(seen);
+      };
+      for (const sys of net.systems) {
+        const d = sys.unit, own = cellsOf(d).cells;
+        const trees = [sys.sup, sys.ret];
+        for (const tree of trees) for (const t of tree.terms) {
+          t.cells = t.own ? own : t.dev ? cellsOf(t.dev).cells : endCells(t.node);
+          if (!t.cells.length) t.open = false;
+        }
+        Ducts.solve(sys);
+        const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
+        const run = (e) => {
+          const where = e.duct.where, attic = where === 'attic' && sim.planRoof ? sim.planRoof.zoneAt((e.a.x + e.b.x) / 2, (e.a.y + e.b.y) / 2) : -1;
+          const cells = where === 'out' || where === 'attic' ? null : pathCells(e);
+          // a run with no air around it (inside a wall) keeps its heat
+          const r = { up: at(e.up), down: at(e.down), q: e.Q, keep: cells && !cells.length ? 1 : e.keep, cells: cells && cells.length ? cells : null, attic, heatW: 0, tin: NaN, tout: NaN };
+          e.rt = r; return r;
+        };
+        const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
+        const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
+        const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        for (const t of sys.sup.terms) {
+          if (!(t.Q > 0)) continue;
+          const vol = t.cells.length * cellVol;
+          for (const c of t.cells) { sim.src[c] += t.Q / vol; sim.srcT[c] = scene.env.tinit; sim.srcW[c] = sim.humOut; }
+          // The throw. A register blows the way it points, an open end along its duct; as with the
+          // other units, the slice gets the speed that carries the same push (flow x face speed).
+          let deg, across, jet;
+          if (t.own) { deg = d.angle; across = d.h; jet = d.jet || 3.5; }
+          else if (t.dev) { deg = t.dev.angle; across = t.dev.h; jet = Math.min(t.Q / t.face, 4); }
+          else { const pe = t.node.parent; deg = Math.atan2(pe.down.y - pe.up.y, pe.down.x - pe.up.x) * 180 / Math.PI; across = 2 * dx; jet = Math.min(pe.v, 4); }
+          const sp = Math.sqrt(t.Q * jet / (across * sim.depth)), a = deg * Math.PI / 180;
+          t.throwSpeed = sp;
+          blow(t.cells, sp * Math.cos(a), sp * Math.sin(a));
+        }
+        for (const t of sys.ret.terms) {
+          if (!(t.Q > 0)) continue;
+          const vol = t.cells.length * cellVol;
+          for (const c of t.cells) sim.src[c] -= t.Q / vol;
+        }
+        // its thermostat: output kept from before, held to what this much air can carry
+        const capH = Math.min(d.capacity, sys.capH), capC = Math.min(d.capacity, sys.capC);
+        const out = Math.max(-capC, Math.min(capH, prevOut.get(d.id) || 0));
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: d.capacity, capH, capC, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        // what it reads: a chosen sensor, or else the air coming back at the returns
+        const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
+        const sc = sensor ? sim.cellAt(sensor.x, sensor.y) : -1;
+        if (sc >= 0 && !solid[sc]) u.senseCells = Int32Array.of(sc);
+        else { const all = []; for (const t of retTerms) for (const c of t.cells) all.push(c); if (all.length) u.senseCells = Int32Array.from(all); }
+        // the air it conditions: every room with one of its supply registers
+        const served = new Set();
+        for (const t of supTerms) { const r = roomOf[t.cells[0]]; if (r >= 0) served.add(r); }
+        let cellsServed = 0;
+        for (const r of served) cellsServed += sim.rooms[r].length;
+        u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
+        u.served = Array.from(served);
+        units.push(u);
+        totalPower += out + sys.fanW;
+        runtime.push({
+          id: d.id, unit: u, Q: sys.Q, fanW: sys.fanW, supEdges, retEdges, supTerms, retTerms,
+          supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
+          nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
+          tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
+        });
+        sys.rt = runtime[runtime.length - 1];
+      }
+      sim.ducts = runtime; sim.ductNet = net;
+    }
+    sim.fanUIdx = Int32Array.from(fu); sim.fanUVal = Float32Array.from(fuv);
+    sim.fanVIdx = Int32Array.from(fv); sim.fanVVal = Float32Array.from(fvv);
+    sim.totalPower = totalPower;
+    if (sim.hasSmokeSrc) sim.smokeActive = true;
+    if (sim.hasCo2Src) sim.co2Active = true;
+
+    sim.rebuild();
+    for (const u of units) {
+      if (u.ducted) continue;
+      const c = sim.cellAt(u.x, u.y); u.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1;
+      if (u.room >= 0) u.heatCap = AIR.rhoCp * sim.rooms[u.room].length * dx * dx * sim.depth;   // J/K of the air it conditions
+    }
+    // carry over what each thermostat has learned about its room
+    for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; } }
+    sim.units = units;
+    for (const hu of hunits) { const c = sim.cellAt(hu.x, hu.y); hu.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1; }
+    sim.hunits = hunits;
+    findRoof(scene, sim, owner);
+    // heat stores: seen from above, the floor and ceiling of every room cell (and what stands on
+    // them); seen from the side, the floor along the bottom of each room (about half the class,
+    // since the walls and ceiling are drawn and store their own heat)
+    {
+      const cls = MASS[scene.env.mass] || MASS.medium, section = scene.mode === 'section';
+      const { massH, massC, Tm, T } = sim;
+      let any = false;
+      for (let c = 0; c < n; c++) {
+        let h = 0, cap = 0;
+        if (cls.c > 0 && !solid[c] && roomOf[c] >= 0) {
+          if (!section) { h = 2 * 8.3 / sim.depth; cap = cls.c / sim.depth; }
+          else if (c >= n - nx) { h = 8.3 / dx; cap = 0.5 * cls.c / dx; }
+        }
+        if (h > 0 && !(massH[c] > 0)) Tm[c] = T[c];   // a store that has just appeared starts at the air's temperature
+        massH[c] = h; massC[c] = cap;
+        if (h > 0) any = true;
+      }
+      sim.hasMass = any;
+      // how fast the air each thermostat looks after hands heat to those stores, W/K
+      // a heated floor puts its heat into the floor's store; where there is none, into the air above it
+      for (const u of units) {
+        if (!u.store) continue;
+        const sc = Array.from(u.cells).filter((c) => massH[c] > 0);
+        if (sc.length) { u.cells = Int32Array.from(sc); u.vol = sc.length * dx * dx * sim.depth; for (const c of sc) sim.massQ[c] += u.out / u.vol; }
+        else { u.store = false; for (let k = 0; k < u.cells.length; k++) sim.heat[u.cells[k]] += u.out / u.vol; }
+      }
+      for (const u of units) {
+        let g = 0, cap = 0;
+        const list = [];
+        for (const r of u.served || (u.room >= 0 ? [u.room] : [])) {
+          const cells = sim.rooms[r];
+          for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (massH[c] > 0) { g += massH[c]; cap += massC[c]; list.push(c); } }
+        }
+        u.massG = g * dx * dx * sim.depth; u.massCap = cap * dx * dx * sim.depth; u.massCells = Int32Array.from(list);
+      }
+    }
+    applyWeather(scene, sim, true);
+  }
+
+  // Roof surfaces, for snow and ice (side view only): in each column of the picture, the first
+  // solid cell from the top whose upper face is open to the outdoor air. The height of the
+  // surface there follows the wall's real line, not the grid's stair-steps, so meltwater
+  // runs down the true slope.
+  function findRoof(scene, sim, owner) {
+    const { nx, ny, dx, solid, roomOf } = sim;
+    sim.pin.fill(0); sim.snowR.fill(0); sim.pinE.fill(0); sim.snowRU.fill(0);
+    if (scene.mode !== 'section') { sim.roof = null; return; }
+    let R = sim.roof;
+    if (!R || R.top.length !== nx) {
+      R = sim.roof = {
+        top: new Int32Array(nx).fill(-1), y: new Float64Array(nx), swe: new Float64Array(nx), ice: new Float64Array(nx),
+        water: new Float64Array(nx), lastE: new Float64Array(nx), canFreeze: new Float64Array(nx), roofShare: new Float64Array(nx),
+        slope: new Float64Array(nx), riserFace: [], riserCol: [],
+        order: [], runoff: 0, melted: 0, frozen: 0, fell: 0, rained: 0,
+      };
+    }
+    const cols = [];
+    for (let i = 0; i < nx; i++) {
+      let top = -1;
+      for (let j = 1; j < ny; j++) {
+        const c = i + j * nx;
+        if (!solid[c]) continue;
+        if (roomOf[c - nx] === -2) top = c;
+        break;
+      }
+      R.top[i] = top;
+      if (top < 0) { R.swe[i] = 0; R.ice[i] = 0; R.water[i] = 0; continue; }
+      const j = (top / nx) | 0, x = (i + 0.5) * dx;
+      let ys = j * dx;
+      const w = scene.walls[owner[top]];
+      if (w && Math.abs(w.x2 - w.x1) > dx) {
+        const t = Math.max(0, Math.min(1, (x - w.x1) / (w.x2 - w.x1))), L = wallLen(w);
+        const line = w.y1 + t * (w.y2 - w.y1) - rasterHalf(w.t, dx) * L / Math.abs(w.x2 - w.x1);   // upper edge of the wall at this x
+        ys = Math.max(j * dx - dx, Math.min(j * dx + dx, line));
+      }
+      R.y[i] = ys;
+      R.slope[i] = w && Math.abs(w.x2 - w.x1) > dx ? Math.abs((w.y2 - w.y1) / (w.x2 - w.x1)) : 0;
+      cols.push(i);
+    }
+    // the upright faces of the stair-steps: where this column's surface stands above its neighbour's
+    R.riserFace = []; R.riserCol = [];
+    for (const i of cols) {
+      const ji = (R.top[i] / nx) | 0;
+      for (const n of [i - 1, i + 1]) {
+        if (n < 0 || n >= nx || R.top[n] < 0) continue;
+        const jn = (R.top[n] / nx) | 0;
+        for (let j = ji; j < jn; j++) {
+          const c = i + j * nx, cn = n + j * nx;
+          if (!solid[c] || solid[cn] || roomOf[cn] !== -2) continue;
+          R.riserFace.push(Math.max(i, n) + j * (nx + 1)); R.riserCol.push(i);
+        }
+      }
+    }
+    R.order = cols.sort((a, b) => R.y[a] - R.y[b]);   // highest first: water is passed downhill in one sweep
+    sim.snowStep(0);
+  }
+
+  // Thermostats. Each unit senses the air of its room (or the air inside itself when it
+  // is not in a room) and moves its output toward what holds the set temperature:
+  // full output one degree C away, ramping over about five seconds.
+  // In a long (fast-forward) step the output is nudged toward what holds the set point (see below).
+  function control(sim, dt, long) {
+    humidityControl(sim, dt, long);
+    const units = sim.units;
+    if (!units || !units.length) return;
+    const T = sim.T, heat = sim.heat;
+    for (const u of units) {
+      const cells = u.senseCells || (u.room >= 0 && sim.rooms[u.room] ? sim.rooms[u.room] : u.cells);
+      if (!cells.length) continue;
+      // most it can give: its size, and for a ducted unit what the air passing through can carry
+      const capH = u.capH == null ? u.cap : u.capH, capC = u.capC == null ? u.cap : u.capC;
+      let sum = 0;
+      for (let k = 0; k < cells.length; k++) sum += T[cells[k]];
+      u.sense = sum / cells.length;
+      let out;
+      if (u.store) {
+        // a heated floor answers over hours: a plain proportional rule, full output 1.5 K below the set point
+        let frac = (u.setpoint - u.sense) / 1.5;
+        if (frac > 1) frac = 1; else if (frac < 0) frac = 0;
+        out = frac * capH;
+        if (!long) { const maxStep = u.cap * dt / 5; out = u.out + Math.max(-maxStep, Math.min(maxStep, out - u.out)); }
+      } else if (long) {
+        // Long steps. The air of the room is taken as one store of heat C (J/K) that hands heat on
+        // to floors and furnishings at g (W/K): with the output held for a step dt, it moves from T to
+        //   T' = a T + (1 - a) (output + everything else) / g,   a = exp(-dt g / C)
+        // "Everything else" (losses, the sun) is read off the step just taken, and the output that
+        // would land exactly on the set point follows:
+        //   change = g / (1 - a) x [(set point - T) - a (T - T before)]
+        // (for bare air, C / dt x [gap - how far it moved]). 60% of that change is made, which
+        // stays steady when the room answers more strongly than this picture of it says.
+        const g = u.massG || 0, x = dt * g / u.heatCap, a = Math.exp(-x);
+        const k = 0.6 * (x > 1e-6 ? g / (1 - a) : u.heatCap / dt), err = u.setpoint - u.sense;
+        const first = u.tPrev == null, moved = first ? 0 : u.sense - u.sensePrev;
+        u.sensePrev = u.sense; u.tPrev = sim.time;
+        // Where the room answers more sharply than this picture of it (in 3D air the thermostat sits in
+        // warm air that the floor's stores hardly touch), the reading would swing to and fro across the
+        // set point. Each such swing of more than 0.1 K eases the rule off; it firms up again while
+        // the reading stays on one side.
+        if (!first && u.errPrev != null) {
+          if (err * u.errPrev < 0 && Math.abs(err - u.errPrev) > 0.1) u.ease = Math.max(0.12, (u.ease || 1) * 0.6);
+          else if (err * u.errPrev > 0) u.ease = Math.min(1, (u.ease || 1) * 1.1);
+        }
+        u.errPrev = err;
+        out = u.out + (u.ease || 1) * k * (err - a * moved);
+        if (g > 0 && u.massCells.length) {
+          // The floors and furnishings are still warming (or cooling) toward the room, and take
+          // less from the air as they do. Allow for how far they moved in the last step and how
+          // far they will move in this one with the air at its set point. (What a store heads for
+          // is the air it touches. In 3D air that is the air at the floor, which stays cooler than
+          // the air the thermostat reads; that gap is taken to stay as it is.)
+          const Tm = sim.Tm, mc = u.massCells;
+          let tm = 0, ta = 0;
+          for (let q = 0; q < mc.length; q++) { tm += Tm[mc[q]]; ta += T[mc[q]]; }
+          tm /= mc.length; ta /= mc.length;
+          const ahead = (ta + err - tm) * (1 - Math.exp(-dt * g / u.massCap));
+          if (!first && u.tmPrev != null) out -= g * 0.5 * ((tm - u.tmPrev) + ahead);
+          u.tmPrev = tm;
+        }
+        if (out > capH) out = capH; else if (out < -capC) out = -capC;
+        if (u.mode === 'heat' && out < 0) out = 0; else if (u.mode === 'cool' && out > 0) out = 0;
+      } else {
+        let frac = u.setpoint - u.sense;
+        if (frac > 1) frac = 1; else if (frac < -1) frac = -1;
+        if (u.mode === 'heat' && frac < 0) frac = 0; else if (u.mode === 'cool' && frac > 0) frac = 0;
+        const maxStep = u.cap * dt / 5;
+        out = u.out + Math.max(-maxStep, Math.min(maxStep, frac * (frac > 0 ? capH : capC) - u.out));
+      }
+      if (out !== u.out) {
+        // a ducted unit's heat goes into its supply air (sim.updateDucts), not the air around it
+        if (!u.ducted) {
+          const d = (out - u.out) / u.vol, into = u.store ? sim.massQ : heat;
+          for (let k = 0; k < u.cells.length; k++) into[u.cells[k]] += d;
+        }
+        sim.totalPower += out - u.out; u.out = out;
+      }
+    }
+  }
+
+  // Dehumidifiers and humidifiers: run by how far the room's humidity is from the setting (full
+  // rate 5% of relative humidity away). Water taken out of the air gives up its latent heat to
+  // the room, and the machine's electricity ends up there too; water evaporated takes that heat.
+  function humidityControl(sim, dt, long) {
+    const list = sim.hunits;
+    if (!list || !list.length || !sim.humOn || !sim.humSrc) return;
+    const { T, hum, heat, humSrc } = sim, cellVol = sim.dx * sim.dx * sim.depth;
+    for (const hu of list) {
+      const cells = hu.room >= 0 && sim.rooms[hu.room] ? sim.rooms[hu.room] : hu.cells;
+      let t = 0, w = 0;
+      for (let k = 0; k < cells.length; k++) { t += T[cells[k]]; w += hum[cells[k]]; }
+      t /= cells.length; w /= cells.length;
+      const rh = 100 * psy.rhOf(t, w);
+      let frac = (hu.dry ? rh - hu.target : hu.target - rh) / 5;
+      if (frac > 1) frac = 1; else if (frac < 0) frac = 0;
+      if (long && frac > 0) {
+        // over a long step, no more than half of what separates the room from the setting
+        const gap = Math.abs(w - psy.wFromRh(t, hu.target / 100)) * AIR.rho * cells.length * cellVol;
+        frac = Math.min(frac, 0.5 * gap / (hu.rate * dt));
+      }
+      const dm = (hu.dry ? -1 : 1) * frac * hu.rate / (AIR.rho * hu.vol);
+      const q = frac * ((hu.dry ? 1 : -1) * psy.L_VAP * hu.rate + hu.watts) / hu.vol;
+      if (dm !== hu.dm || q !== hu.q) {
+        for (let k = 0; k < hu.cells.length; k++) { const c = hu.cells[k]; humSrc[c] += dm - hu.dm; heat[c] += q - hu.q; }
+        sim.totalPower += (q - hu.q) * hu.vol;
+        hu.dm = dm; hu.q = q;
+      }
+      hu.frac = frac; hu.rh = rh; hu.total += frac * hu.rate * dt;
+    }
+  }
+
+  // Fast-forward, one cycle: set the thermostats for the stretch ahead, let the air run
+  // for a moment while its mean flow is gathered, then take one long step of heat, moisture
+  // and tracers with that flow. ffEnd returns the length to use for the next long step: longer
+  // while little is changing, shorter when the air temperature is moving quickly.
+  const FF_SPIN = 12, FF_MIN = 2, FF_MAX = 600;
+  function ffBegin(sim, Dt, scene) { if (scene) applyWeather(scene, sim); control(sim, Dt + FF_SPIN * SIM_DT, true); sim.beginMean(); }
+  function ffEnd(sim, Dt) {
+    sim.longStep(Dt);
+    const ch = sim.stats.longChange, k = ch > 1e-9 ? Math.max(0.5, Math.min(1.5, 0.2 / ch)) : 1.5;
+    return Math.max(FF_MIN, Math.min(FF_MAX, Dt * k));
+  }
+  function fastForward(sim, Dt, scene) {
+    ffBegin(sim, Dt, scene);
+    for (let k = 0; k < FF_SPIN; k++) { sim.step(SIM_DT); sim.addMean(); }
+    return ffEnd(sim, Dt);
+  }
+
+  // Rough efficiency of a heat pump (heat moved per unit of electricity): 45% of the ideal
+  // (Carnot) value between coil temperatures about 10 K beyond the air on each side.
+  function heatPumpCop(heating, tin, tout) {
+    const hot = (heating ? tin : tout) + 273.15 + 10, cold = (heating ? tout : tin) + 273.15 - 10;
+    return Math.max(1, Math.min(7, 0.45 * (heating ? hot : cold) / Math.max(5, hot - cold)));
+  }
+
+  // Size and state of a room: floor area (m2), air volume (m3), mean temperature and CO2,
+  // mechanical supply and exhaust (m3/s), heat from devices and from surfaces (W).
+  function roomStats(scene, sim, r) {
+    const cells = sim.rooms && sim.rooms[r];
+    if (!cells) return null;
+    const { nx, dx, T, co2, src, heat, roomOf } = sim, cellVol = dx * dx * sim.depth, n = cells.length;
+    let minI = nx, maxI = 0, minJ = sim.ny, maxJ = 0, t = 0, c2 = 0, sup = 0, exh = 0, q = 0, hw = 0;
+    for (let k = 0; k < n; k++) {
+      const c = cells[k], i = c % nx, j = (c / nx) | 0;
+      if (i < minI) minI = i; if (i > maxI) maxI = i; if (j < minJ) minJ = j; if (j > maxJ) maxJ = j;
+      t += T[c]; c2 += co2[c]; q += heat[c]; hw += sim.hum[c];
+      const sv = src[c]; if (sv > 0) sup += sv; else exh -= sv;
+    }
+    const volume = n * cellVol, ceil = sim.ceilingHeat(cells);
+    return {
+      index: r, cells: n, volume,
+      // seen from the side, the floor is the room's width times its depth into the picture
+      area: scene.mode === 'section' ? (maxI - minI + 1) * dx * sim.depth : n * dx * dx,
+      box: [minI * dx, minJ * dx, (maxI + 1) * dx, (maxJ + 1) * dx],
+      temp: t / n, hum: hw / n, co2: 420 + c2 / n, supply: sup * cellVol, exhaust: exh * cellVol, heat: q * cellVol,
+      surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
+    };
+  }
+
+  // Air passing through an open window or door right now, m3/s each way, and what is on
+  // each side (a room number, or -2 for outdoors).
+  function openingFlow(scene, sim, o) {
+    const w = wallById(scene, o.wall);
+    if (!w || !o.open) return null;
+    const L = wallLen(w);
+    if (!(L > 0)) return null;
+    const { nx, ny, dx, u, v, solid } = sim, NU = nx + 1;
+    const half = rasterHalf(w.t, dx), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nxn = -uy, nyn = ux;
+    const a = o.pos - o.w / 2, b = o.pos + o.w / 2;
+    const ax = w.x1 + ux * a, ay = w.y1 + uy * a, bx = w.x1 + ux * b, by = w.y1 + uy * b;
+    const ci = (q) => Math.max(0, Math.min(nx - 1, q)), cj = (q) => Math.max(0, Math.min(ny - 1, q));
+    const i0 = ci(Math.floor((Math.min(ax, bx) - half) / dx)), i1 = ci(Math.ceil((Math.max(ax, bx) + half) / dx));
+    const j0 = cj(Math.floor((Math.min(ay, by) - half) / dx)), j1 = cj(Math.ceil((Math.max(ay, by) + half) / dx));
+    let fwd = 0, back = 0;
+    for (let j = j0; j <= j1; j++) {
+      for (let i = i0; i <= i1; i++) {
+        const c = i + j * nx;
+        if (solid[c]) continue;
+        const rx = (i + 0.5) * dx - w.x1, ry = (j + 0.5) * dx - w.y1;
+        const sAlong = rx * ux + ry * uy, perp = Math.abs(rx * uy - ry * ux);
+        if (!(sAlong > a + EPS && sAlong < b - EPS && perp < half - EPS)) continue;
+        const f = i + j * NU, vn = 0.5 * (u[f] + u[f + 1]) * nxn + 0.5 * (v[c] + v[c + nx]) * nyn;
+        if (vn > 0) fwd += vn; else back -= vn;
+      }
+    }
+    // every layer of cells across the wall carries the same air, so average over them
+    const k = dx * dx * sim.depth / (2 * half);
+    const mx = w.x1 + ux * o.pos, my = w.y1 + uy * o.pos, reach = half + 0.6 * dx;
+    const side = (sg) => { const c = sim.cellAt(mx + sg * nxn * reach, my + sg * nyn * reach); return c < 0 ? -2 : sim.roomOf[c]; };
+    return { fwd: fwd * k, back: back * k, sideFwd: side(1), sideBack: side(-1) };
+  }
+
+  // Rooms: air that is cut off from outdoors when every window and door is shut.
+  // sim.roomOf[cell] is the room number, -2 for outdoor air, -1 for solids and open gaps.
+  function findRooms(sim, gap) {
+    const { nx, ny, n, solid, bc } = sim;
+    const id = new Int32Array(n).fill(-1), stack = new Int32Array(n), rooms = [];
+    for (let c0 = 0; c0 < n; c0++) {
+      if (id[c0] !== -1 || solid[c0] || gap[c0]) continue;
+      const cells = [];
+      let sp = 0, outside = false;
+      stack[sp++] = c0; id[c0] = -3;
+      while (sp) {
+        const c = stack[--sp];
+        cells.push(c);
+        const i = c % nx, j = (c / nx) | 0;
+        if ((i === 0 && bc.l !== BC_CLOSED) || (i === nx - 1 && bc.r !== BC_CLOSED) || (j === 0 && bc.t !== BC_CLOSED) || (j === ny - 1 && bc.b !== BC_CLOSED)) outside = true;
+        if (i > 0) { const d = c - 1; if (id[d] === -1 && !solid[d] && !gap[d]) { id[d] = -3; stack[sp++] = d; } }
+        if (i < nx - 1) { const d = c + 1; if (id[d] === -1 && !solid[d] && !gap[d]) { id[d] = -3; stack[sp++] = d; } }
+        if (j > 0) { const d = c - nx; if (id[d] === -1 && !solid[d] && !gap[d]) { id[d] = -3; stack[sp++] = d; } }
+        if (j < ny - 1) { const d = c + nx; if (id[d] === -1 && !solid[d] && !gap[d]) { id[d] = -3; stack[sp++] = d; } }
+      }
+      const mark = outside ? -2 : rooms.length;
+      for (let k = 0; k < cells.length; k++) id[cells[k]] = mark;
+      if (!outside) rooms.push(Int32Array.from(cells));
+    }
+    sim.roomOf = id; sim.rooms = rooms;
+  }
+
+  // Start state: rooms at the indoor temperature, everything else at outdoor,
+  // walls at the steady profile between the two, air at rest.
+  function resetState(scene, sim) {
+    sim.units = null;   // thermostats start from rest
+    sim.time = 0;       // the weather is that of the start
+    rasterize(scene, sim, { forceClosed: true });
+    const n = sim.n, indoor = new Uint8Array(n);
+    for (const cells of sim.closedComps) for (let k = 0; k < cells.length; k++) indoor[cells[k]] = 1;
+    rasterize(scene, sim);
+    const T = sim.T, env = scene.env;
+    const tout0 = weatherAt(scene, 0).tout;
+    for (let c = 0; c < n; c++) T[c] = indoor[c] ? env.tinit : tout0;
+    const wIn = psy.wFromRh(env.tinit, (env.rhIn == null ? 40 : env.rhIn) / 100);
+    for (let c = 0; c < n; c++) sim.hum[c] = sim.solid[c] ? 0 : indoor[c] ? wIn : sim.humOut;
+    sim.wet.fill(0);
+    sim.Tm.set(T);   // floors and furnishings start at the room's temperature
+    sim.relaxSolids(200);
+    sim.u.fill(0); sim.v.fill(0); sim.p.fill(0); sim.smoke.fill(0); sim.co2.fill(0); sim.spd.fill(0);
+    sim.time = 0; sim.steps = 0;
+    sim.smokeActive = sim.hasSmokeSrc; sim.co2Active = sim.hasCo2Src;
+    sim.rebuild();   // puts the prescribed boundary velocities back
+    if (sim.roof) {
+      // the snow lying on the roof at the start
+      const R = sim.roof, start = (env.snowStart || 0) * sim.snowDensity;
+      for (let i = 0; i < sim.nx; i++) { R.swe[i] = R.top[i] >= 0 ? start : 0; R.ice[i] = 0; R.water[i] = 0; R.lastE[i] = 0; }
+      R.runoff = 0; R.melted = 0; R.frozen = 0; R.fell = 0; R.rained = 0;
+      sim.pin.fill(0); sim.pinE.fill(0);
+      sim.snowStep(0);
+    }
+    applyWeather(scene, sim, true);
+    if (sim.planRoof) { sim.planRoof.reset(env.snowStart || 0, env.tinit); sim.planRoof.publish(sim); sim.topJ.fill(0); }
+    // the wind is already blowing outdoors; the first step bends it around the building
+    if (env.wind > 0) {
+      const from = env.windFrom, section = scene.mode === 'section', ws = env.wind;
+      let wx = ws, wy = 0;
+      if (from === 'E') wx = -ws;
+      else if (from === 'N' && !section) { wx = 0; wy = ws; }
+      else if (from === 'S' && !section) { wx = 0; wy = -ws; }
+      const { nx, ny, comp, compOpen, uFix, vFix, u, v } = sim, NU = nx + 1;
+      const isOpen = (c) => comp[c] >= 0 && compOpen[comp[c]];
+      for (let j = 0; j < ny; j++) for (let i = 0; i <= nx; i++) {
+        const f = i + j * NU;
+        if (!uFix[f] && isOpen(Math.min(i, nx - 1) + j * nx)) u[f] = wx;
+      }
+      for (let j = 0; j <= ny; j++) for (let i = 0; i < nx; i++) {
+        const f = i + j * nx;
+        if (!vFix[f] && isOpen(i + Math.min(j, ny - 1) * nx)) v[f] = wy;
+      }
+    }
+  }
+
+  // Cell size: one unit (10 cm or 4 in) is the everyday setting; half of that shows finer detail but is slow.
+  function setDetail(scene, fine) {
+    const u = unitOf(scene);
+    scene.dx = r4(fine ? u / 2 : u);
+    scene.nx = fine ? 256 : 128; scene.ny = fine ? 160 : 80;
+  }
+
+  // Move a layout to the other grid, cell for cell. Returns how much it grew (1 if nothing changed).
+  function convertGrid(scene, grid) {
+    const from = unitOf(scene);
+    scene.grid = grid === 'ft' ? 'ft' : 'm';
+    const to = unitOf(scene);
+    if (from === to) return 1;
+    const k = (v) => r4(Math.round(v / from * 1e4) / 1e4 * to);
+    scene.dx = k(scene.dx);
+    for (const w of scene.walls) { w.x1 = k(w.x1); w.y1 = k(w.y1); w.x2 = k(w.x2); w.y2 = k(w.y2); w.t = k(w.t); }
+    for (const o of scene.openings) { o.pos = k(o.pos); o.w = k(o.w); }
+    for (const d of scene.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
+    for (const d of scene.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
+    if (scene.cut) scene.cut.at = k(scene.cut.at);
+    if (scene.roof) scene.roof.over = k(scene.roof.over);
+    // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
+    scene.depth = scene.grid === 'ft' ? Math.round(scene.depth / FT * 2) / 2 * FT : Math.round(scene.depth * 10) / 10;
+    return to / from;
+  }
+
+  function createSim(scene) {
+    const sim = new Sim(scene.nx, scene.ny, scene.dx);
+    resetState(scene, sim);
+    return sim;
+  }
+
+  // Keep a loaded file from breaking the app: fill in anything missing.
+  function normalize(s) {
+    const base = newScene(s && s.mode === 'section' ? 'section' : 'plan');
+    if (!s || typeof s !== 'object') return base;
+    base.grid = s.grid === 'ft' ? 'ft' : 'm';
+    setDetail(base, s.nx > 128 || (s.dx > 0 && s.dx < 0.075));
+    const out = Object.assign(base, {
+      name: String(s.name || 'Untitled'),
+      note: typeof s.note === 'string' ? s.note.slice(0, 700) : '',
+      depth: num(s.depth, 2.5, 0.2, 50),
+    });
+    out.env = {
+      tout: num(s.env && s.env.tout, 5, -60, 60), tinit: num(s.env && s.env.tinit, 20, -60, 60),
+      wind: num(s.env && s.env.wind, 0, 0, 15),
+      windFrom: ['W', 'E', 'N', 'S'].includes(s.env && s.env.windFrom) ? s.env.windFrom : 'W',
+      rhOut: num(s.env && s.env.rhOut, 60, 1, 100), rhIn: num(s.env && s.env.rhIn, 40, 1, 100),
+      // snow lying on the roof at the start (m deep), snowfall (m of snow per hour), rain (mm per hour)
+      snowStart: num(s.env && s.env.snowStart, 0, 0, 2), snowfall: num(s.env && s.env.snowfall, 0, 0, 0.3), rain: num(s.env && s.env.rain, 0, 0, 200),
+      // sun: strength (W/m2 facing it), where it is, and whether roofs also lose heat to a clear sky
+      sun: num(s.env && s.env.sun, 0, 0, 1200), sunAngle: num(s.env && s.env.sunAngle, 60, 0, 180),
+      sunFrom: COMPASS[s.env && s.env.sunFrom] != null ? s.env.sunFrom : 'S', sunHeight: num(s.env && s.env.sunHeight, 35, 3, 87),
+      clearSky: !!(s.env && s.env.clearSky),
+      mass: MASS[s.env && s.env.mass] ? s.env.mass : 'medium',
+      ceiling: CEILINGS[s.env && s.env.ceiling] ? s.env.ceiling : 'r38',
+      weather: normWeather(s.env && s.env.weather),
+    };
+    let seq = 1;
+    const W = sceneW(out), H = sceneH(out), ids = new Map();
+    for (const w of Array.isArray(s.walls) ? s.walls : []) {
+      const nw = {
+        id: seq++, x1: num(w.x1, 0, -5, W + 5), y1: num(w.y1, 0, -5, H + 5), x2: num(w.x2, 0, -5, W + 5), y2: num(w.y2, 0, -5, H + 5),
+        mat: MATERIALS[w.mat] ? w.mat : 'insulated', t: nearest(wallThicknesses(out), Number(w.t), 1),
+      };
+      ids.set(w.id, nw.id); out.walls.push(nw);
+    }
+    for (const o of Array.isArray(s.openings) ? s.openings : []) {
+      if (!ids.has(o.wall)) continue;
+      const no = {
+        id: seq++, wall: ids.get(o.wall), pos: num(o.pos, 0.5, 0, 100), w: num(o.w, 1, 0.1, 20),
+        kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
+      };
+      // its bottom and top above the floor, when they have been set by hand
+      if (Number.isFinite(o.z0) && Number.isFinite(o.z1) && o.z1 > o.z0) { no.z0 = num(o.z0, 0, 0, 50); no.z1 = num(o.z1, 1, 0, 50); }
+      out.openings.push(no);
+    }
+    for (const d of Array.isArray(s.devices) ? s.devices : []) {
+      const def = DEVICES[d.kind];
+      if (!def) continue;
+      const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, deviceSize(out, d.kind).w, 0.1, 10), h: num(d.h, deviceSize(out, d.kind).h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
+      for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water']) {
+        if (def.defaults[k] != null) nd[k] = num(d[k], def.defaults[k], -1e5, 1e5);
+      }
+      if (Number.isFinite(d.z)) nd.z = num(d.z, 0, 0, 50);       // its bottom above the floor, when set by hand
+      if ('tstat' in def.defaults) nd.tstat = !!d.tstat;
+      if (def.defaults.mode) nd.mode = ['auto', 'heat', 'cool'].includes(d.mode) ? d.mode : def.defaults.mode;
+      if (def.defaults.filter) nd.filter = Ducts.FILTERS[d.filter] ? d.filter : def.defaults.filter;
+      if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); }
+      if (d.kind === 'sensor') {
+        if (out.devices.filter((x) => x.kind === 'sensor').length >= MAX_SENSORS) continue;
+        nd.name = String(d.name || 'S').slice(0, 16); nd.slot = num(d.slot, 0, 0, MAX_SENSORS - 1) | 0;
+      }
+      out.devices.push(nd);
+    }
+    for (const d of Array.isArray(s.ducts) ? s.ducts : []) {
+      const nd = {
+        id: seq++, x1: num(d.x1, 0, 0, W), y1: num(d.y1, 0, 0, H), x2: num(d.x2, 0, 0, W), y2: num(d.y2, 0, 0, H),
+        size: Number(d.size) > 0 ? nearest(Ducts.SIZES, Number(d.size), 2) : 0,   // 0 = sized by the program
+        kind: Ducts.DUCT_KINDS[d.kind] ? d.kind : 'metal', ins: Ducts.INSULATION[d.ins] ? d.ins : 'r6',
+        where: d.where === 'out' || d.where === 'attic' ? d.where : 'in', damper: Math.round(num(d.damper, 100, 0, 100)),
+      };
+      if (Math.hypot(nd.x2 - nd.x1, nd.y2 - nd.y1) > 1e-6) out.ducts.push(nd);
+    }
+    if (s.cut && (s.cut.dir === 'x' || s.cut.dir === 'y') && Number.isFinite(s.cut.at) && out.mode === 'plan') out.cut = { dir: s.cut.dir, at: snapCut(out, num(s.cut.at, 1, 0, s.cut.dir === 'x' ? H : W)) };
+    out.air3d = !!s.air3d && out.mode === 'plan';   // air that also moves up and down (floor plans only)
+    out.air3dFine = out.air3d && !!s.air3dFine;     // ... on cells of one drawing unit (4 in) instead of two
+    {
+      const r = s.roof || {}, d = Roof.DEFAULTS, u = unitOf(out);
+      out.roof = {
+        kind: out.mode === 'plan' && Roof.KINDS[r.kind] ? r.kind : 'none', pitch: Math.round(num(r.pitch, d.pitch, 1, 16)),
+        ridge: r.ridge === 'x' || r.ridge === 'y' ? r.ridge : 'auto', over: r4(Math.round(num(r.over, d.over, 0, 1.3) / u) * u), vent: Roof.VENTS[r.vent] ? r.vent : d.vent, air: r.air === 'still' ? 'still' : 'moves',
+      };
+    }
+    out.seq = seq;
+    return out;
+  }
+  function num(v, dflt, lo, hi) {
+    v = Number(v);
+    if (!Number.isFinite(v)) return dflt;
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  // --- starter layouts ---------------------------------------------------------
+  const EXAMPLES = [
+    {
+      // (opens in the 3D view when picked from the Examples list: its air moves in all three directions)
+      id: 'radiator', label: 'Radiator under a cold window (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'Radiator under a cold window';
+        s.note = 'A room on a cold, windy day, with air that moves in all three directions. A radiator sits under the window on the left and a person stands in the room. In 3D, warm air rises off the radiator as a plume, spreads under the ceiling and sinks along the cold window and walls. One sensor reads near the ceiling and one near the floor. Turn the room to look at the plume from the side; "Air through the room" under Show hides it.';
+        s.env = { tout: -5, tinit: 20, wind: 2, windFrom: 'W' };
+        s.air3d = true;
+        const walls = addRoom(s, 4, 2, 8.8, 6, 'insulated', 0.2), left = walls[3];
+        addOpening(s, left, 2, 1.2, 'window', false, 'double');
+        addOpening(s, walls[1], 3, 1.0, 'door', false);
+        addDevice(s, 'heater', 4.4, 4, 0, { power: 1500, tstat: true });
+        addDevice(s, 'person', 7, 4.6, 180);
+        addDevice(s, 'sensor', 6.2, 3.2, 0, { name: 'Ceiling', z: 2.2 });
+        addDevice(s, 'sensor', 6.6, 3.2, 0, { name: 'Floor', z: 0.1 });
+        return s;
+      },
+    },
+    {
+      id: 'heatpump', label: 'Heat pump warming a cold room (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'Heat pump warming a cold room';
+        s.note = 'A room on a cold, windy day that starts out chilly. The heat pump on the left wall runs flat out until the room nears its set temperature, then eases back to just cover what leaks out through the walls and the window. The sensor chart at the bottom shows both sensors climbing. Click inside the room for its size and heat loss.';
+        s.env = { tout: -5, tinit: 12.778, wind: 2, windFrom: 'W' };
+        const [top, right] = addRoom(s, 3, 2, 9.5, 6, 'stud2x4', 0.2);
+        addOpening(s, top, 3.2, 1.2, 'window', false, 'double');
+        addOpening(s, right, 2.0, 1.0, 'door', false);
+        addDevice(s, 'heatpump', 3.4, 4.0, 0);
+        addDevice(s, 'sensor', 5.2, 4.0, 0, { name: 'Near' });
+        addDevice(s, 'sensor', 8.8, 5.4, 0, { name: 'Far corner' });
+        return s;
+      },
+    },
+    {
+      // (kept for the physics checks of a roof drawn as a slice; not in the Examples list: "House under snow" is the same thing as a real building)
+      id: 'icedam', hidden: true, label: 'Snow on a roof and an ice dam (side view)',
+      build() {
+        const s = newScene('section'); s.name = 'Snow on a roof and an ice dam';
+        s.note = 'A heated house in winter with ten inches of snow on the roof. The ceiling has no insulation and the attic vents are shut, so the attic warms up, the snow melts from underneath, and the water runs down to the eaves. The eaves stick out past the heated walls and stay below freezing, so the water freezes there into a ridge of ice and more water pools behind it. Press Fast to watch hours go by. Then try the cures: click the ceiling and build it from "Roof or ceiling, R-38", or double-click the vents by the eaves and the ridge to open them, and press Restart.';
+        s.env = { tout: -6.667, tinit: 21.111, wind: 2, windFrom: 'W', rhOut: 70, rhIn: 35, snowStart: 0.254, snowfall: 0, rain: 0 };
+        const left = addWall(s, 4, 8, 4, 5.2, 'insulated', 0.2);    // walls stop just inside the roof, so nothing pokes through it
+        const right = addWall(s, 9, 8, 9, 5.2, 'insulated', 0.2);
+        addWall(s, 4, 5.7, 9, 5.7, 'drywall', 0.1);                 // the ceiling
+        addWall(s, 2.9, 5.8, 6.5, 3.4, 'roofDeck', 0.1);                // roof, left slope, with its eave past the wall
+        const roofR = addWall(s, 6.5, 3.4, 10.1, 5.8, 'roofDeck', 0.1); // roof, right slope
+        addOpening(s, left, 2.55, 0.3, 'vent', false);    // vents under the eaves, shut
+        addOpening(s, right, 2.55, 0.3, 'vent', false);
+        addOpening(s, roofR, 0.45, 0.3, 'vent', false);   // ridge vent, shut
+        addDevice(s, 'heater', 4.4, 7.5, 0, { power: 3000, tstat: true });
+        addDevice(s, 'person', 6.5, 7.2, 0, { w: 0.4, h: 1.6 });
+        addDevice(s, 'sensor', 7.6, 6.8, 0, { name: 'Room' });
+        addDevice(s, 'sensor', 6.5, 4.8, 0, { name: 'Attic' });
+        return s;
+      },
+    },
+    {
+      id: 'icehouse', label: 'House under snow: warm attic, ice dams (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'House under snow';
+        s.note = 'A heated house in winter with ten inches of snow on its roof. The air moves in all three directions, in the attic as well. The ceiling has no insulation and the attic has no vents, so the attic warms up (most under the ridge, where its warm air gathers), the snow melts from underneath and the water runs down to the eaves. The eaves reach past the heated walls and stay below freezing, so the water freezes there into ice. Press Fast, and turn the house or open the Side view to see the attic air. The cures: under Conditions set "Ceiling insulation" to R-38 and "Attic vents" to vented, then press Restart.';
+        s.env = { tout: -6.667, tinit: 21.111, wind: 2, windFrom: 'W', rhOut: 70, rhIn: 35, snowStart: 0.254, ceiling: 'bare' };
+        s.roof = { kind: 'gable', pitch: 6, ridge: 'auto', over: 0.4, vent: 'sealed' };
+        s.air3d = true;
+        const [top, , bottom] = addRoom(s, 3, 2, 10, 6.4, 'insulated', 0.2);
+        const part = addWall(s, 6.6, 2, 6.6, 6.4, 'drywall', 0.1);
+        addOpening(s, part, 2.2, 0.9, 'door', true);
+        addOpening(s, top, 1.8, 1.2, 'window', false, 'double');
+        addOpening(s, top, 5.2, 1.2, 'window', false, 'double');
+        addOpening(s, bottom, 1.8, 1.4, 'window', false, 'double');
+        addOpening(s, bottom, 5.4, 1.0, 'door', false);
+        addDevice(s, 'heatpump', 3.4, 4.2, 0, { setpoint: 21.111, mode: 'heat' });
+        addDevice(s, 'baseboard', 9.7, 4.2, 90, { setpoint: 21.111 });
+        addDevice(s, 'person', 5.0, 3.2, 0);
+        addDevice(s, 'sensor', 5.0, 5.0, 0, { name: 'Living room' });
+        const up = addDevice(s, 'sensor', 6.0, 4.2, 0, { name: 'Attic' });
+        up.z = s.depth + 0.45;                                        // above the ceiling: it reads the attic
+        s.cut = { dir: 'y', at: 5.05 };                               // the Side view cuts across the ridge, eave to eave
+        return s;
+      },
+    },
+    {
+      id: 'hotattic', label: 'Summer sun on the roof: a hot attic (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'Summer sun on the roof';
+        s.note = 'A house through a hot summer day. Press Fast. The sun climbs from the east, the dark roof soaks it up and the attic gets far hotter than the air outdoors; that heat comes down through the ceiling and the heat pump has to take it out. Watch the Attic line on the chart. Then try the cures under Conditions: more attic vents, or R-38 in the ceiling, and press Restart.';
+        s.env = { tout: 29, tinit: 24, wind: 1.5, windFrom: 'W', rhOut: 55, rhIn: 50, sun: 900, sunFrom: 'S', sunHeight: 65, ceiling: 'r19', weather: { mode: 'daily', startHour: 6, swing: 6 } };
+        s.roof = { kind: 'hip', pitch: 5, ridge: 'auto', over: 0.5, vent: 'code' };
+        const [top, , bottom] = addRoom(s, 3, 2, 10, 6.4, 'insulated', 0.2);
+        addOpening(s, top, 2.0, 1.2, 'window', false, 'lowe');
+        addOpening(s, bottom, 2.0, 1.6, 'window', false, 'lowe');
+        addOpening(s, bottom, 5.2, 1.0, 'door', false);
+        addDevice(s, 'heatpump', 3.4, 4.2, 0, { setpoint: 24, mode: 'cool' });
+        addDevice(s, 'person', 6.5, 3.4, 0);
+        addDevice(s, 'sensor', 6.5, 5.0, 0, { name: 'Room' });
+        const up = addDevice(s, 'sensor', 6.5, 4.2, 0, { name: 'Attic' });
+        up.z = s.depth + 0.4;
+        s.cut = { dir: 'y', at: 6.55 };
+        return s;
+      },
+    },
+    {
+      id: 'sunnyday', label: 'Sun through a window, day and night (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'Sun through a window, day and night';
+        s.note = 'A room with a big south window through two winter days, with air that moves in all three directions. Press Fast. The sun rises in the east, crosses the south and sets in the west; in 3D the light and the shadows follow it. While the sun shines in, it warms the floor where it lands and the heater eases off. At night the room loses heat through the glass, cold air slides down the window, and the heater works harder. The chart shows the room and the spot by the window.';
+        s.env = { tout: -3, tinit: 21.111, wind: 1.5, windFrom: 'W', rhOut: 60, rhIn: 35, snowStart: 0, snowfall: 0, rain: 0, sun: 750, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: true, weather: { mode: 'daily', startHour: 6, swing: 5 } };
+        s.air3d = true;
+        const walls = addRoom(s, 4, 2, 9, 6, 'insulated', 0.2);
+        addOpening(s, walls[2], 2.5, 2.4, 'window', false, 'double');     // the south wall
+        addOpening(s, walls[1], 1.2, 1.0, 'door', false);
+        addDevice(s, 'heater', 6.5, 2.4, 90, { power: 2000, tstat: true });
+        addDevice(s, 'person', 7.6, 3.6, 90);
+        addDevice(s, 'sensor', 5.2, 3.4, 0, { name: 'Room' });
+        addDevice(s, 'sensor', 6.5, 5.4, 0, { name: 'By window', z: 0.1 });
+        return s;
+      }
+    },
+    {
+      id: 'ducted', label: 'House with a ducted air handler (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'House with a ducted air handler';
+        s.note = 'A small house on a cold day, seen from above. The air handler in the middle closet blows warm air down the supply ducts to five registers and draws room air back through the return grille in the living room. The ducts run above the ceiling, so they are drawn over the rooms. Click the air handler for its air flow and static pressure, a duct for its size, CFM and speed, or a room for the CFM it gets. The left bedroom door is shut; the open vent beside it lets its air get back to the return. Try a damper, a smaller duct, or a clogged filter and watch the CFM change.';
+        s.env = { tout: -5, tinit: 16, wind: 1.5, windFrom: 'W', rhOut: 60, rhIn: 35 };
+        s.roof = { kind: 'gable', pitch: 6, ridge: 'auto', over: 0.4, vent: 'code' };
+        const [top, , bottom] = addRoom(s, 2, 1, 11, 7, 'insulated', 0.2);
+        const part = addWall(s, 2, 3.6, 11, 3.6, 'drywall', 0.1);      // bedrooms and closet above, living room below
+        addWall(s, 5.6, 1, 5.6, 3.6, 'drywall', 0.1);
+        addWall(s, 7.4, 1, 7.4, 3.6, 'drywall', 0.1);
+        addOpening(s, top, 1.7, 1.2, 'window', false, 'double');
+        addOpening(s, top, 7.3, 1.2, 'window', false, 'double');
+        addOpening(s, bottom, 2.2, 1.6, 'window', false, 'double');
+        addOpening(s, bottom, 6.6, 1.6, 'window', false, 'double');
+        addOpening(s, bottom, 4.4, 1.0, 'door', false);
+        addOpening(s, part, 2.9, 0.9, 'door', false);                  // left bedroom: door shut ...
+        addOpening(s, part, 1.7, 0.6, 'vent', true);                   // ... with a transfer vent beside it
+        addOpening(s, part, 4.5, 0.9, 'door', false);                  // closet
+        addOpening(s, part, 6.2, 0.9, 'door', true);                   // right bedroom: door open
+        const unit = addDevice(s, 'ahu', 6.5, 2.0, 0, { capacity: 5275, thru: 0.28317, setpoint: 21.111, mode: 'heat', sense: 0 });
+        addDevice(s, 'sensor', 6.0, 5.6, 0, { name: 'Living room' });
+        addDevice(s, 'sensor', 4.4, 2.6, 0, { name: 'Left bedroom' });
+        addDevice(s, 'sensor', 8.8, 2.6, 0, { name: 'Right bedroom' });
+        const sp = Ducts.portPoint(unit, 'S'), rp = Ducts.portPoint(unit, 'R');
+        // supply: out of the closet, then a trunk along the living room with a branch to every register
+        addRun(s, [[sp.x, sp.y], [7.1, 2.0], [7.1, 4.5]]);
+        addRun(s, [[7.1, 4.5], [3.0, 4.5]]);
+        addRun(s, [[7.1, 4.5], [10.0, 4.5]]);
+        addRun(s, [[7.1, 4.5], [7.1, 6.4]]);
+        addRun(s, [[3.0, 4.5], [3.0, 1.6]]);
+        addRun(s, [[3.0, 4.5], [3.0, 6.4]]);
+        addRun(s, [[10.0, 4.5], [10.0, 1.6]]);
+        addRun(s, [[10.0, 4.5], [10.0, 6.4]]);
+        for (const [x, y, a] of [[3.0, 1.6, 90], [10.0, 1.6, 90], [3.0, 6.4, 270], [7.1, 6.4, 270], [10.0, 6.4, 270]]) addDevice(s, 'register', x, y, a);
+        // return: one grille in the living room ceiling
+        addRun(s, [[rp.x, rp.y], [5.9, 2.0], [5.9, 4.0]]);
+        addDevice(s, 'register', 5.9, 4.0, 90);
+        return s;
+      },
+    },
+    {
+      id: 'atticduct', label: 'Bare duct through a cold attic (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'Bare duct through a cold attic';
+        s.note = 'A heated house under ten inches of snow, with air that moves in all three directions, in the attic as well. The air handler on the left sends warm air through a bare metal duct that crosses the attic to a register in the ceiling on the right. On the way the duct warms the attic air, which rises to the ridge; the snow above melts from underneath and the water freezes again at the cold eaves. Press Fast and watch the attic sensor. Then click each duct, set its insulation to R-8, and press Restart: the attic stays colder, less snow melts, and the register gets warmer air.';
+        s.env = { tout: -8, tinit: 21.111, wind: 1.5, windFrom: 'W', rhOut: 70, rhIn: 35, snowStart: 0.254, ceiling: 'r38' };
+        s.roof = { kind: 'gable', pitch: 6, ridge: 'auto', over: 0.4, vent: 'sealed' };
+        s.air3d = true;
+        const [top, , bottom] = addRoom(s, 3, 2, 10, 6.4, 'insulated', 0.2);
+        addOpening(s, top, 3.5, 1.2, 'window', false, 'double');
+        addOpening(s, bottom, 4.5, 1.0, 'door', false);
+        const unit = addDevice(s, 'ahu', 3.9, 4.2, 0, { capacity: 3500, thru: 0.12, setpoint: 21.111, mode: 'heat' });
+        const sp = Ducts.portPoint(unit, 'S');
+        addRun(s, [[sp.x, sp.y], [5.0, 4.2], [9.0, 4.2]], { ins: 'none', where: 'attic' });      // through the attic, with no insulation on it
+        addDevice(s, 'register', 9.0, 4.2, 180);
+        addDevice(s, 'person', 6.8, 5.4, 0);
+        addDevice(s, 'sensor', 6.0, 3.0, 0, { name: 'Room' });
+        const up = addDevice(s, 'sensor', 6.5, 4.2, 0, { name: 'Attic' });
+        up.z = s.depth + 0.45;                                        // above the ceiling: it reads the attic air there
+        s.cut = { dir: 'y', at: 6.55 };                               // the Side view cuts across the ridge, eave to eave
+        return s;
+      }
+    },
+    {
+      id: 'kitchen', layer: 'smoke', label: 'Smoky kitchen, low and high vents (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'Smoky kitchen';
+        s.note = 'A kitchen with air that moves in all three directions. The range in the middle gives off heat and smoke. A low opening in the left wall lets fresh air in along the floor, and a high one in the right wall lets the smoke out under the ceiling. In 3D the smoke rises as a plume, spreads under the ceiling and leaves through the high opening. Double-click an opening to close it and watch the room fill up.';
+        s.env = { tout: 10, tinit: 21.111, wind: 0, windFrom: 'W' };
+        s.air3d = true;
+        const walls = addRoom(s, 4, 2.2, 8.6, 5.8, 'brick', 0.2);
+        const low = addOpening(s, walls[3], 1.8, 0.8, 'window', true, 'double'); low.z0 = 0.1; low.z1 = 0.6;      // the left wall, by the floor
+        const high = addOpening(s, walls[1], 1.8, 0.8, 'window', true, 'double'); high.z0 = 1.8; high.z1 = 2.3;   // the right wall, under the ceiling
+        addDevice(s, 'smoke', 6.3, 4, 0, { smoke: 0.03, power: 2000 });
+        addDevice(s, 'person', 7.4, 4.8, 180);
+        return s;
+      }
+    },
+    {
+      id: 'breeze', layer: 'smoke', label: 'Cross-breeze through two rooms (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'Cross-breeze';
+        s.note = 'Two rooms seen from above on a warm evening. Wind from the left blows in through one open window, through the door between the rooms, and out the other window, carrying the smoke with it. Double-click a window to close it and the breeze stops.';
+        s.env = { tout: 18.333, tinit: 26.667, wind: 3, windFrom: 'W' };
+        const [, right, bottom, left] = addRoom(s, 2.5, 1.5, 10.5, 6.5, 'insulated', 0.2);
+        const part = addWall(s, 6.5, 1.5, 6.5, 6.5, 'drywall', 0.1);
+        addOpening(s, part, 3.5, 1.0, 'door', true);
+        addOpening(s, left, 2.0, 1.2, 'window', true, 'double');
+        addOpening(s, right, 1.5, 1.2, 'window', true, 'double');
+        addOpening(s, bottom, 2.0, 1.4, 'window', false, 'double');
+        addDevice(s, 'smoke', 8.5, 5.0, 0, { smoke: 0.15, power: 300 });
+        addDevice(s, 'person', 4.5, 3.0, 0);
+        return s;
+      },
+    },
+    {
+      id: 'servers', label: 'Server room with supply and exhaust (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'Server room';
+        s.note = 'A server room seen from above. Cold air comes in from the supply vent on the left, five racks blow it through themselves and heat it, and the exhaust on the right pulls it out. Watch hot air leak back around both ends of the row.';
+        s.env = { tout: 30, tinit: 23.889, wind: 0, windFrom: 'W' };
+        addRoom(s, 2, 1.5, 10.8, 6.5, 'concrete', 0.2);
+        for (const y of [2.6, 3.3, 4.0, 4.7, 5.4]) addDevice(s, 'rack', 6.4, y, 0, { power: 1600, speed: 1.2 });
+        addDevice(s, 'supply', 2.3, 4.0, 0, { h: 2.0, flow: 0.8023, temp: 12.778, speed: 1.016 });
+        addDevice(s, 'exhaust', 10.5, 4.0, 0, { h: 2.0, flow: -0.8023 });
+        return s;
+      },
+    },
+    { id: 'empty-plan', label: 'Empty floor plan', build() { const s = newScene('plan'); s.name = 'Floor plan'; s.env.wind = 1.5; s.note = 'An empty field seen from above, with a light wind. Pick Room on the left and drag a box to make four walls, then add a window, a door and a heater.'; return s; } },
+    { id: 'empty-section', label: 'Empty side view', build() { const s = newScene('section'); s.name = 'Side view'; s.note = 'An empty slice seen from the side. The bottom edge is the ground. Draw walls up from it and a roof across the top, then add a heater and watch the warm air rise.'; return s; } },
+  ];
+
+  return {
+    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS,
+    newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
+    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, DOOR, cutOf, defaultCut, snapCut,
+    wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
+    applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
+    weatherAt, applyWeather, COMPASS,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, psy,
+    gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
+  };
+});

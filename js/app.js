@@ -1,0 +1,1691 @@
+// Airflow Lab: wires the simulation, the editor, the chart and the panels together.
+(function () {
+  'use strict';
+  const S = window.AirScene, S3 = window.AirScene3, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
+  const $ = (id) => document.getElementById(id);
+  const BUDGET_MS = 11;                 // simulation time allowed per frame
+  const STORE_KEY = 'airflowlab.scene.v1', PREF_KEY = 'airflowlab.prefs.v2', GUIDE_KEY = 'airflowlab.guideSeen.v2';
+  const LAYERS = ['temp', 'speed', 'rh', 'smoke', 'co2', 'pressure'];
+  const LAYER_LABEL = { temp: 'Temperature', speed: 'Air speed', smoke: 'Smoke', co2: 'CO₂', pressure: 'Pressure', rh: 'Humidity' };
+  const QS = ['temp', 'speed', 'rh', 'co2', 'smoke'];   // what a sensor measures
+  const psy = S.psy;
+
+  const state = {
+    scene: null, sim: null, playing: true, speed: 1, tool: 'select', sel: null,
+    layer: 'temp', particles: true, labels: true, units: 'us', noteHidden: false,
+    view: { x: 0, y: 0, scale: 60 }, range: { auto: true, lo: 0, hi: 30 },
+    toolOpts: { wallMat: 'insulated', wallTU: 2, angle: 0, glazing: 'double', duct: { size: 0, kind: 'metal', ins: 'r6', where: 'in' } },
+    cursor: null, dirty: false, chartQ: 'temp', dockOpen: false, dims: true, ff: false,
+    show: 'plan', view3d: false, cutView: false,     // which view of the layout is on screen: 'plan', 'side' or '3d'
+    sim3: null, slice: 1.5,     // 3D air (when the layout asks for it), and the height of the slice the flat picture shows, m
+    roofShow: 'ghost',          // how a roof is drawn: 'ghost' (see-through), 'solid' or 'off'
+    shadows: true,              // shadows in the 3D view
+    cloud: true,                // 3D air drawn through the rooms in the 3D view
+    wallsFade: true,            // in the 3D view, walls between the eye and the rooms turn to glass when seen from the side
+    gpu3: true,                 // run 3D air on the graphics card when the browser can
+  };
+  const undoStack = [], redoStack = [];
+  let lastCommitted = '';
+  let acc = 0, rateEma = 0, stepMsEma = 0, lastFrame = 0, lastReadout = 0, lastTotals = 0, lastFit = 0;
+  let liveSel = null;        // refreshes the live numbers of the selection panel
+  let elecW = 0, energyJ = 0;
+  const ff = { dt: 5, spin: -1 };   // fast-forward: length of the next long step, and where the cycle is
+
+  // --- units -----------------------------------------------------------------
+  const us = () => state.units === 'us';
+  const same = (v) => v;
+  const CONV = {
+    temp: () => us() ? { unit: '°F', to: (c) => c * 1.8 + 32, from: (f) => (f - 32) / 1.8, step: 1, d: 1 } : { unit: '°C', to: same, from: same, step: 0.5, d: 1 },
+    speed: () => us() ? { unit: 'fpm', to: (v) => v * 196.85, from: (v) => v / 196.85, step: 10, d: 0 } : { unit: 'm/s', to: same, from: same, step: 0.1, d: 2 },
+    wind: () => us() ? { unit: 'mph', to: (v) => v * 2.23694, from: (v) => v / 2.23694, step: 0.5, d: 1 } : { unit: 'm/s', to: same, from: same, step: 0.1, d: 1 },
+    small: () => us() ? { unit: 'in', to: (m) => m / 0.0254, from: (v) => v * 0.0254, step: 4, d: 0 } : { unit: 'm', to: same, from: same, step: 0.1, d: 2 },
+    height: () => us() ? { unit: 'ft', to: (m) => m / 0.3048, from: (v) => v * 0.3048, step: 0.5, d: 1 } : { unit: 'm', to: same, from: same, step: 0.1, d: 1 },
+    flow: () => us() ? { unit: 'CFM', to: (q) => q * 2118.88, from: (v) => v / 2118.88, step: 10, d: 0 } : { unit: 'L/s', to: (q) => q * 1000, from: (v) => v / 1000, step: 10, d: 0 },
+    heat: () => us() ? { unit: 'BTU/h', to: (w) => Math.round(w * 3.412142 / 10) * 10, from: (v) => v / 3.412142, step: 500, d: 0 } : { unit: 'W', to: same, from: same, step: 100, d: 0 },
+    watts: () => ({ unit: 'W', to: same, from: same, step: 50, d: 0 }),
+    moist: () => us() ? { unit: 'lb/h', to: (v) => v * 7936.64, from: (v) => v / 7936.64, step: 0.05, d: 2 } : { unit: 'g/h', to: (v) => v * 3.6e6, from: (v) => v / 3.6e6, step: 10, d: 0 },
+    pct: () => ({ unit: '%', to: same, from: same, step: 5, d: 0 }),
+    // water a dehumidifier or humidifier handles (stored in kg/s): pints a day, or litres a day
+    waterDay: () => us() ? { unit: 'pints/day', to: (v) => v * 86400 / 0.4732, from: (v) => v * 0.4732 / 86400, step: 5, d: 0 } : { unit: 'L/day', to: (v) => v * 86400, from: (v) => v / 86400, step: 1, d: 1 },
+    // snow depth (stored in metres), snowfall (metres of snow an hour), rain (mm an hour)
+    snow: () => us() ? { unit: 'in', to: (m) => m / 0.0254, from: (v) => v * 0.0254, step: 1, d: 1 } : { unit: 'cm', to: (m) => m * 100, from: (v) => v / 100, step: 1, d: 0 },
+    snowRate: () => us() ? { unit: 'in/h', to: (m) => m / 0.0254, from: (v) => v * 0.0254, step: 0.5, d: 1 } : { unit: 'cm/h', to: (m) => m * 100, from: (v) => v / 100, step: 1, d: 1 },
+    // sunlight: BTU per hour per square foot, or watts per square metre
+    sun: () => us() ? { unit: 'BTU/h·ft²', to: (w) => w * 0.317, from: (v) => v / 0.317, step: 10, d: 0 } : { unit: 'W/m²', to: same, from: same, step: 50, d: 0 },
+    // a difference in temperature (a swing), not a temperature
+    swing: () => us() ? { unit: '°F', to: (k) => k * 1.8, from: (v) => v / 1.8, step: 1, d: 0 } : { unit: '°C', to: same, from: same, step: 1, d: 1 },
+    rainRate: () => us() ? { unit: 'in/h', to: (mm) => mm / 25.4, from: (v) => v * 25.4, step: 0.05, d: 2 } : { unit: 'mm/h', to: same, from: same, step: 1, d: 1 },
+  };
+  const plain = (unit, step, d) => ({ unit, to: same, from: same, step, d });
+  // Sizes of small things (inches or metres) that step by a given length on the grid.
+  const smallConv = (stepM) => Object.assign(CONV.small(), { step: us() ? Math.max(1, Math.round(stepM / 0.0254)) : stepM });
+  // The layout lives on the grid that matches the units: feet for US units, metres otherwise.
+  const wantGrid = () => (us() ? 'ft' : 'm');
+  const newWallT = () => S.wallThicknesses(state.scene)[state.toolOpts.wallTU - 1];
+  // Devices are a whole, even number of cells wide so they sit squarely on the grid.
+  const evenCells = (v) => { const g = 2 * state.scene.dx; return Math.round(Math.max(g, Math.round(v / g) * g) * 1e4) / 1e4; };
+  const commas = (n) => Math.round(n).toLocaleString('en-US');
+  const fmt = {
+    temp(c, d) { const k = CONV.temp(); return k.to(c).toFixed(d == null ? 1 : d) + ' ' + k.unit; },
+    speed(v) { const k = CONV.speed(); return k.to(v).toFixed(k.d) + ' ' + k.unit; },
+    flow(q) { const k = CONV.flow(); return commas(k.to(q)) + ' ' + k.unit; },
+    wind(v) { const k = CONV.wind(); return k.to(v).toFixed(k.d) + ' ' + k.unit; },
+    power(w) { return Math.abs(w) >= 1000 ? (w / 1000).toFixed(2) + ' kW' : Math.round(w) + ' W'; },
+    // heating or cooling rate: BTU/h in US units
+    heat(w) { return us() ? commas(Math.round(w * 3.412142 / 10) * 10) + ' BTU/h' : fmt.power(w); },
+    area(m2) { return us() ? commas(m2 * 10.7639) + ' sq ft' : m2.toFixed(1) + ' m²'; },
+    volume(m3) { return us() ? commas(m3 * 35.3147) + ' cu ft' : m3.toFixed(1) + ' m³'; },
+    rvalue(rsi) { return us() ? 'R-' + (rsi * 5.678).toFixed(1) : 'R ' + rsi.toFixed(2) + ' m²K/W'; },
+    // 3.25 m, or 10′ 8″
+    len(m) {
+      if (!us()) return (Math.round(m * 100) / 100) + ' m';
+      const tot = Math.round(Math.abs(m) / 0.0254), ft = Math.floor(tot / 12), inch = tot % 12;
+      return (m < 0 && tot ? '-' : '') + (ft ? ft + '′' : '') + (inch || !ft ? (ft ? ' ' : '') + inch + '″' : '');
+    },
+    thick(m) { return us() ? Math.round(m / 0.0254) + ' in' : Math.round(m * 100) + ' cm'; },
+    time(s) {
+      const m = Math.floor(s / 60), h = Math.floor(m / 60), ss = String(Math.floor(s % 60)).padStart(2, '0'), mm = String(m % 60).padStart(2, '0');
+      if (h >= 24) return Math.floor(h / 24) + 'd ' + String(h % 24).padStart(2, '0') + ':' + mm + ':' + ss;
+      return h ? h + ':' + mm + ':' + ss : m + ':' + ss;
+    },
+    sun(w) { const k = CONV.sun(); return k.to(w).toFixed(0) + ' ' + k.unit; },
+    // duct sizes, duct pressures (inches of water column, or pascals) and friction per length
+    duct(m) { return us() ? Math.round(m / 0.0254) + ' in' : Math.round(m * 200) * 5 + ' mm'; },
+    press(pa) { return us() ? (pa / 249.089).toFixed(Math.abs(pa) < 25 ? 3 : 2) + ' in. w.c.' : (Math.abs(pa) < 10 ? pa.toFixed(1) : Math.round(pa)) + ' Pa'; },
+    frict(paPerM) { return us() ? (paPerM * 30.48 / 249.089).toFixed(3) + ' in. w.c. per 100 ft' : paPerM.toFixed(2) + ' Pa/m'; },
+    // time of day in a day-and-night run
+    clock(hour, day) { const h = Math.floor(hour), m = String(Math.floor((hour - h) * 60)).padStart(2, '0'); return (day > 1 ? 'day ' + day + ', ' : '') + ((h + 11) % 12 + 1) + ':' + m + (h < 12 ? ' am' : ' pm'); },
+    // a thin layer: inches, or millimetres and centimetres
+    depth(m) { return us() ? (m / 0.0254).toFixed(m < 0.0254 ? 2 : 1) + ' in' : (m < 0.01 ? (m * 1000).toFixed(1) + ' mm' : (m * 100).toFixed(1) + ' cm'); },
+    // water: ounces and pounds, or grams and kilograms
+    mass(kg) { return us() ? (kg < 0.4536 ? (kg * 35.274).toFixed(1) + ' oz' : (kg * 2.2046).toFixed(1) + ' lb') : (kg < 1 ? Math.round(kg * 1000) + ' g' : kg.toFixed(2) + ' kg'); },
+    // a sensor quantity
+    q(q, v) {
+      if (v !== v) return '–';
+      return q === 'temp' ? fmt.temp(v) : q === 'speed' ? fmt.speed(v) : q === 'rh' ? Math.round(v) + ' %' : q === 'co2' ? commas(v) + ' ppm' : v.toFixed(2) + ' g/m³';
+    },
+  };
+
+  // --- view ------------------------------------------------------------------
+  const canvas = $('view'), stage = $('stage');
+  const renderer = new window.AirRender.Renderer(canvas);
+  const chart = new window.AirChart.LineChart($('chart'), $('chartTip'));
+  function toWorld(sx, sy) { const v = state.view; return { x: v.x + sx / v.scale, y: v.y + sy / v.scale }; }
+  function fitScale() {
+    const W = S.sceneW(state.scene), H = S.sceneH(state.scene);
+    return Math.max(5, Math.min((renderer.cssW - 40) / W, (renderer.cssH - 56) / H));
+  }
+  function fitView() {
+    const W = S.sceneW(state.scene), H = S.sceneH(state.scene), v = state.view;
+    v.scale = fitScale();
+    v.x = -(renderer.cssW / v.scale - W) / 2;
+    v.y = -(renderer.cssH / v.scale - H) / 2;
+    lastFit = v.scale;
+    renderer.viewChanged();
+  }
+  function zoomAt(sx, sy, factor) {
+    const v = state.view, p = toWorld(sx, sy), base = fitScale();
+    v.scale = Math.max(base * 0.5, Math.min(base * 12, v.scale * factor));
+    v.x = p.x - sx / v.scale; v.y = p.y - sy / v.scale;
+    renderer.viewChanged();
+  }
+  // If the view still shows the whole field, keep it fitted when the window changes size.
+  const userMovedView = () => Math.abs(state.view.scale - lastFit) > 1e-6;
+  new ResizeObserver(() => {
+    const r = stage.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    const first = renderer.cssW <= 1;
+    renderer.resize(r.width, r.height);
+    if (view3d) view3d.resize(r.width, r.height);
+    if (cutView) cutView.resize(r.width, r.height);
+    $('legend').classList.toggle('compact', r.height < 440);
+    if (state.scene) { if (first || !userMovedView()) fitView(); else renderer.viewChanged(); }
+  }).observe(stage);
+  new ResizeObserver(() => {
+    const r = $('dockBody').getBoundingClientRect();
+    if (r.width > 2 && r.height > 2) chart.resize(r.width, r.height);
+  }).observe($('dockBody'));
+
+  // --- recording sensor readings ----------------------------------------------
+  const rec = { interval: 0.5, next: 0, t: [], data: new Map(), room: [], out: [], lastDraw: 0 };
+  function recReset() { rec.interval = 0.5; rec.next = 0; rec.t = []; rec.data = new Map(); rec.room = []; rec.out = []; energyJ = 0; chartRefresh(true); }
+  const sensors = () => state.scene.devices.filter((d) => d.kind === 'sensor').sort((a, b) => a.slot - b.slot);
+  function sensorRead(d, q) {
+    const sim = state.sim, s3 = state.sim3;
+    const read3 = (c) => (q === 'temp' ? s3.T[c] : q === 'rh' ? 100 * psy.rhOf(s3.T[c], s3.hum[c]) : q === 'speed' ? s3.spd[c] : q === 'co2' ? 420 + s3.co2[c] : s3.smoke[c]);
+    if (S.inAttic(state.scene, d)) {
+      const R = sim.planRoof;
+      if (s3 && R && R.airy) {
+        // the attic is part of the 3D air: the sensor reads the air where it sits
+        const sp = S.deviceSpan(d, s3.nzR * s3.h), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
+        if (c >= 0 && s3.roomOf[c] >= s3.atticBase) return read3(c);
+      }
+      // otherwise the attic's air has one temperature, which is all the roof model keeps
+      const z = R ? R.zoneAt(d.x, d.y) : -1;
+      return q === 'temp' && R ? (z >= 0 ? R.zoneT[z] : R.tempAbove(d.x, d.y)) : NaN;
+    }
+    if (s3) {
+      // 3D air: at the sensor's own height
+      const sp = S.deviceSpan(d, s3.nzR * s3.h), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
+      if (c < 0) return NaN;
+      return read3(c);
+    }
+    // A sensor sits where four cells meet: it reads the air of those cells (not a wall beside it).
+    const h = sim.dx / 2;
+    let n = 0, t = 0, w = 0, sp = 0, c2 = 0, sm = 0;
+    for (const [ox, oy] of [[-h, -h], [h, -h], [-h, h], [h, h]]) {
+      const c = sim.cellAt(d.x + ox, d.y + oy);
+      if (c < 0 || sim.solid[c]) continue;
+      n++; t += sim.T[c]; w += sim.hum[c]; sp += sim.spd[c]; c2 += sim.co2[c]; sm += sim.smoke[c];
+    }
+    if (!n) { const c = sim.cellAt(d.x, d.y); return q === 'temp' && c >= 0 ? sim.T[c] : NaN; }
+    return q === 'temp' ? t / n : q === 'rh' ? 100 * psy.rhOf(t / n, w / n) : q === 'speed' ? sp / n : q === 'co2' ? 420 + c2 / n : sm / n;
+  }
+  function recSample() {
+    const list = sensors();
+    rec.t.push(state.sim.time);
+    for (const d of list) {
+      let e = rec.data.get(d.id);
+      if (!e) { e = {}; for (const q of QS) e[q] = new Array(rec.t.length - 1).fill(NaN); rec.data.set(d.id, e); }
+      for (const q of QS) e[q].push(sensorRead(d, q));
+    }
+    for (const id of rec.data.keys()) if (!list.some((d) => d.id === id)) rec.data.delete(id);
+    const avg = roomAverage(state.sim);
+    rec.room.push(avg.enclosed ? avg.value : NaN);
+    rec.out.push(state.sim.tout);
+    if (rec.t.length > 2400) {   // long run: keep every other reading and sample half as often
+      const half = (a) => a.filter((_, i) => i % 2 === 0);
+      rec.t = half(rec.t); rec.room = half(rec.room); rec.out = half(rec.out);
+      for (const e of rec.data.values()) for (const q of QS) e[q] = half(e[q]);
+      rec.interval *= 2;
+    }
+  }
+  function chartSeries() {
+    const q = state.chartQ, out = [];
+    for (const d of sensors()) { const e = rec.data.get(d.id); if (e) out.push({ name: d.name, color: PALETTE[d.slot % PALETTE.length], values: e[q], id: d.id }); }
+    if (q === 'temp' && out.length && rec.room.some((v) => v === v)) out.push({ name: 'Rooms', color: '#c3c2b7', values: rec.room, dash: true });
+    // when the weather changes through the run, the outdoor air is worth seeing beside the rooms
+    if (q === 'temp' && out.length && (state.scene.env.weather || {}).mode !== 'steady') out.push({ name: 'Outdoors', color: '#7f8c9b', values: rec.out, dash: true });
+    return out;
+  }
+  function chartRefresh(force) {
+    const now = performance.now();
+    if (!force && now - rec.lastDraw < 300) return;
+    rec.lastDraw = now;
+    const list = state.scene ? sensors() : [], q = state.chartQ, series = state.scene ? chartSeries() : [];
+    $('chartEmpty').hidden = list.length > 0;
+    const k = q === 'temp' ? CONV.temp() : q === 'speed' ? CONV.speed() : plain(q === 'co2' ? 'ppm' : q === 'rh' ? '% humidity' : 'g/m³', 1, 2);
+    if (state.dockOpen) {
+      chart.setData({
+        t: rec.t, series, toUser: k.to, fmt: (v) => fmt.q(q, v), fmtTime: fmt.time, unit: k.unit,
+        floor: q === 'speed' || q === 'smoke' || q === 'rh' ? 0 : null,
+        minSpan: q === 'temp' ? 2 : q === 'speed' ? k.to(0.1) : q === 'co2' ? 50 : q === 'rh' ? 5 : 0.05,
+      });
+    }
+    // legend: every line by name with its latest reading
+    const lg = $('chartLegend'); lg.textContent = '';
+    for (const s of series) {
+      const item = el('span'), key = el('i'); key.style.borderTopColor = s.color; if (s.dash) key.style.borderTopStyle = 'dashed';
+      const v = s.values.length ? s.values[s.values.length - 1] : NaN;
+      item.append(key, document.createTextNode(s.name + '  ' + fmt.q(q, v))); lg.append(item);
+    }
+  }
+  function setDock(open) {
+    state.dockOpen = open;
+    $('dock').classList.toggle('closed', !open);
+    $('dockToggle').setAttribute('aria-expanded', String(open));
+    savePrefs(); chartRefresh(true);
+  }
+  function setChartQ(q) { state.chartQ = q; setSeg($('chartChips'), 'q', q); savePrefs(); chartRefresh(true); }
+  function saveCsv() {
+    const list = sensors();
+    if (!list.length || !rec.t.length) { toast('There are no sensor readings to save yet.'); return; }
+    const kt = CONV.temp(), ks = CONV.speed();
+    const head = ['time_s'];
+    for (const d of list) head.push(d.name + ' temperature ' + kt.unit, d.name + ' air speed ' + ks.unit, d.name + ' humidity %', d.name + ' CO2 ppm', d.name + ' smoke g/m3');
+    const rows = [head.join(',')], num = (v, d) => (v === v ? v.toFixed(d) : '');
+    for (let i = 0; i < rec.t.length; i++) {
+      const row = [rec.t[i].toFixed(1)];
+      for (const d of list) { const e = rec.data.get(d.id); if (!e) { row.push('', '', '', '', ''); continue; } row.push(num(kt.to(e.temp[i]), 2), num(ks.to(e.speed[i]), ks.d + 1), num(e.rh[i], 1), num(e.co2[i], 0), num(e.smoke[i], 3)); }
+      rows.push(row.join(','));
+    }
+    download(rows.join('\r\n'), 'text/csv', fileBase() + '-sensors.csv');
+  }
+
+  // --- scene lifecycle -------------------------------------------------------
+  // 3D air for a floor plan that asks for it. The flat solver object then only carries the slice.
+  function make3() {
+    const sc = state.scene;
+    state.sim3 = sc.air3d && sc.mode === 'plan' ? S3.create3(sc, state.sim, { gpu: state.gpu3 }) : null;
+    if (state.sim3) {
+      state.slice = Math.min(state.slice, state.sim3.nzR * state.sim3.h - 0.05);
+      S3.mirror(state.sim3, state.sim, state.slice);
+    } else if (state.sim.planRoof) state.sim.planRoof.airy = false;      // (the attic goes back to one temperature, kept by the roof model)
+    ff.spin = -1;        // (a fast-forward cycle that was under way belonged to the air that was just replaced)
+    if (view3d) view3d.dirty = true;
+  }
+  function makeSim() {
+    state.sim = S.createSim(state.scene);
+    make3();
+    renderer.setSim(state.sim);
+    acc = 0; ff.dt = 5; ff.spin = -1; recReset();
+  }
+  function loadScene(scene) {
+    state.scene = S.normalize(scene);
+    S.convertGrid(state.scene, wantGrid());
+    state.sel = null; state.dirty = false; state.noteHidden = false;
+    undoStack.length = 0; redoStack.length = 0;
+    lastCommitted = JSON.stringify(state.scene);
+    makeSim();
+    if (renderer.cssW > 1) fitView();
+    autosave();
+    if (app.editor) setShow(state.show === '3d' ? '3d' : mainView());
+    refreshAll();
+    setDock(sensors().length > 0);   // the chart opens for layouts that have sensors
+  }
+  function resetSim() {
+    S.resetState(state.scene, state.sim);
+    make3();
+    state.dirty = false; acc = 0; ff.dt = 5; ff.spin = -1;
+    renderer.clearTrails(); renderer.resetRanges(); renderer.wallsDirty = true;
+    recReset();
+  }
+  let view3d = null, cutView = null;         // the 3D view and the side cut (made once the page is wired up)
+  function markDirty() { state.dirty = true; renderer.wallsDirty = true; if (view3d) view3d.dirty = true; }
+  function autosave() { try { localStorage.setItem(STORE_KEY, lastCommitted); } catch (e) { /* storage may be off */ } }
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade }));
+    } catch (e) { /* ignore */ }
+  }
+  // Call after any finished change to the layout.
+  function commit() {
+    const now = JSON.stringify(state.scene);
+    if (now === lastCommitted) return;
+    undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
+    redoStack.length = 0;
+    lastCommitted = now;
+    markDirty(); autosave(); refreshAll(); chartRefresh(true);
+  }
+  function restore(json) {
+    const prev = state.scene;
+    state.scene = JSON.parse(json);
+    if (S.gridOf(state.scene) !== wantGrid()) { S.convertGrid(state.scene, wantGrid()); json = JSON.stringify(state.scene); }
+    lastCommitted = json;
+    if (prev.dx !== state.scene.dx) makeSim();
+    else if (prev.mode !== state.scene.mode) resetSim();
+    else markDirty();
+    if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = null;
+    if (state.show === 'plan' && state.scene.mode !== 'plan') setShow('side');
+    autosave(); refreshAll(); chartRefresh(true);
+  }
+  // Switching units also moves the layout to the matching grid, cell for cell,
+  // so the running air carries on undisturbed.
+  function setUnits(u) {
+    if (u === state.units) return;
+    state.units = u;
+    const k = S.convertGrid(state.scene, wantGrid());
+    if (k !== 1) {
+      state.sim.dx = state.scene.dx;
+      lastCommitted = JSON.stringify(state.scene);
+      const v = state.view;
+      v.scale /= k; v.x *= k; v.y *= k; lastFit /= k;
+      if (state.sel && state.sel.type === 'room') { state.sel.x *= k; state.sel.y *= k; }
+      renderer.rescale(k);
+      markDirty(); autosave();
+    }
+    savePrefs(); refreshAll(); renderToolOpts(); updateReadouts(true); chartRefresh(true);
+  }
+  function undo() { if (undoStack.length) { redoStack.push(lastCommitted); restore(undoStack.pop()); } }
+  function redo() { if (redoStack.length) { undoStack.push(lastCommitted); restore(redoStack.pop()); } }
+
+  // --- selection ---------------------------------------------------------------
+  // A room is selected by a point inside it, since rooms are whatever the walls enclose.
+  function roomAt(x, y) {
+    const sim = state.sim;
+    if (!sim || !sim.roomOf) return -1;
+    const c = sim.cellAt(x, y);
+    return c >= 0 && sim.roomOf[c] >= 0 ? sim.roomOf[c] : -1;
+  }
+  function getSelected() {
+    const sel = state.sel, sc = state.scene;
+    if (!sel || !sc) return null;
+    if (sel.type === 'room') { const r = roomAt(sel.x, sel.y); return r >= 0 ? { room: r } : null; }
+    if (sel.type === 'roof') return roofOf() ? sc.roof : null;
+    const list = sel.type === 'wall' ? sc.walls : sel.type === 'opening' ? sc.openings : sel.type === 'duct' ? sc.ducts || [] : sc.devices;
+    return list.find((o) => o.id === sel.id) || null;
+  }
+  function select(sel) {
+    const a = state.sel;
+    const sameSel = (!sel && !a) || (sel && a && sel.type === a.type && (sel.type === 'room' ? roomAt(sel.x, sel.y) === roomAt(a.x, a.y) : sel.id === a.id));
+    state.sel = sel;
+    if (!sameSel) renderSel();
+  }
+  function removeItem(type, id) {
+    const sc = state.scene;
+    if (type === 'roof') { toast('To take the roof off, set Roof to "None drawn" under Conditions.', 4500); return; }
+    if (type === 'wall') { sc.walls = sc.walls.filter((w) => w.id !== id); sc.openings = sc.openings.filter((o) => o.wall !== id); }
+    else if (type === 'opening') sc.openings = sc.openings.filter((o) => o.id !== id);
+    else if (type === 'device') sc.devices = sc.devices.filter((d) => d.id !== id);
+    else if (type === 'duct') sc.ducts = sc.ducts.filter((d) => d.id !== id);
+    if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = null;
+    commit();
+  }
+  function removeSelected() { if (state.sel && state.sel.type !== 'room' && state.sel.type !== 'roof') removeItem(state.sel.type, state.sel.id); }
+  function toggleSelected() {
+    const o = getSelected(); if (!o) return;
+    if (state.sel.type === 'opening') { o.open = !o.open; commit(); }
+    else if (state.sel.type === 'device' && o.kind !== 'sensor') { o.on = !o.on; commit(); }
+  }
+  function canAddSensor() {
+    if (sensors().length < S.MAX_SENSORS) return true;
+    toast('Eight sensors is the most the chart can show clearly. Remove one to add another.', 4000);
+    return false;
+  }
+  function duplicateSelected() {
+    const o = getSelected(), sc = state.scene; if (!o) return;
+    const step = 4 * sc.dx;
+    if (state.sel.type === 'device') {
+      if (o.kind === 'sensor' && !canAddSensor()) return;
+      const props = Object.assign({}, o); delete props.id; delete props.name; delete props.slot;
+      const W = S.sceneW(sc), H = S.sceneH(sc);
+      const d = S.addDevice(sc, o.kind, Math.min(W, o.x + step), Math.min(H, o.y + step), o.angle, props);
+      d.x = Math.min(W, o.x + step); d.y = Math.min(H, o.y + step);
+      state.sel = { type: 'device', id: d.id };
+      commit(); renderSel();
+    } else if (state.sel.type === 'wall') {
+      const w = S.addWall(sc, o.x1 + step, o.y1 + step, o.x2 + step, o.y2 + step, o.mat, o.t);
+      for (const op of sc.openings.filter((x) => x.wall === o.id)) S.addOpening(sc, w, op.pos, op.w, op.kind, op.open, op.glazing);
+      state.sel = { type: 'wall', id: w.id };
+      commit(); renderSel();
+    }
+  }
+  function nudgeSelected(ix, iy) {
+    const o = getSelected(), sc = state.scene; if (!o || state.sel.type === 'room' || state.sel.type === 'opening' || state.sel.type === 'roof') return false;
+    const g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
+    if (state.sel.type === 'device') {
+      const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o) : [], x0 = o.x, y0 = o.y;
+      o.x = r4(Math.max(0, Math.min(W, o.x + ix * g))); o.y = r4(Math.max(0, Math.min(H, o.y + iy * g)));
+      for (const en of ends) S.setDuctEnd(en, r4(en.x + o.x - x0), r4(en.y + o.y - y0));
+    }
+    else { o.x1 = r4(o.x1 + ix * g); o.x2 = r4(o.x2 + ix * g); o.y1 = r4(o.y1 + iy * g); o.y2 = r4(o.y2 + iy * g); }
+    commit();
+    return true;
+  }
+  function rotateSelected(dir) {
+    const o = getSelected();
+    if (!o || state.sel.type !== 'device' || o.kind === 'sensor') return false;
+    if (o.kind === 'ahu') {
+      // duct ends on an air handler turn with it
+      const turn = dir * Math.PI / 4, c = Math.cos(turn), s = Math.sin(turn), r4 = (v) => Math.round(v * 1e4) / 1e4;
+      for (const en of S.ductEndsOn(state.scene, o)) S.setDuctEnd(en, r4(o.x + (en.x - o.x) * c - (en.y - o.y) * s), r4(o.y + (en.x - o.x) * s + (en.y - o.y) * c));
+    }
+    o.angle = (((o.angle + dir * 45) % 360) + 360) % 360;
+    commit();
+    return true;
+  }
+
+  // --- small DOM helpers -----------------------------------------------------
+  function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  let fieldSeq = 0;
+  // A labelled number box (in the user's units) with an optional slider.
+  // onChange(valueInSI, final): final is false while a slider is being dragged.
+  function numField(parent, o) {
+    const k = o.conv || plain(o.unit || '', o.step || 1, o.digits == null ? 2 : o.digits);
+    const id = 'f' + (++fieldSeq);
+    const row = el('div', 'field');
+    const lab = el('label', null, o.label); lab.htmlFor = id;
+    const wrap = el('div', 'with-unit');
+    const inp = el('input'); inp.type = 'number'; inp.id = id; inp.step = k.step;
+    const show = (v) => { inp.value = String(+k.to(v).toFixed(k.d)); };
+    show(o.value);
+    wrap.append(inp, el('span', 'unit', k.unit));
+    row.append(lab, wrap);
+    const clamp = (v) => Math.max(o.min == null ? -Infinity : o.min, Math.min(o.max == null ? Infinity : o.max, v));
+    let slider = null;
+    if (o.slider) {
+      slider = el('input'); slider.type = 'range'; slider.min = o.min; slider.max = o.max; slider.step = o.sliderStep || (o.max - o.min) / 200;
+      slider.value = o.value; slider.setAttribute('aria-label', o.label);
+      slider.addEventListener('input', () => { const v = parseFloat(slider.value); show(v); o.onChange(v, false); });
+      slider.addEventListener('change', () => o.onChange(parseFloat(slider.value), true));
+      row.append(slider);
+    }
+    inp.addEventListener('change', () => {
+      const raw = parseFloat(inp.value);
+      if (!Number.isFinite(raw)) { show(o.value); return; }
+      const v = clamp(k.from(raw));
+      show(v); if (slider) slider.value = v;
+      o.onChange(v, true);
+    });
+    parent.append(row);
+    return row;
+  }
+  function selectField(parent, o) {
+    const id = 'f' + (++fieldSeq);
+    const row = el('div', 'field' + (o.wide ? ' wide' : ''));
+    const lab = el('label', null, o.label); lab.htmlFor = id;
+    const sel = el('select'); sel.id = id;
+    for (const [v, text] of o.options) { const op = el('option', null, text); op.value = v; sel.append(op); }
+    sel.value = String(o.value);
+    sel.addEventListener('change', () => o.onChange(sel.value));
+    row.append(lab, sel); parent.append(row);
+    return row;
+  }
+  function textField(parent, label, value, onChange) {
+    const id = 'f' + (++fieldSeq);
+    const row = el('div', 'field');
+    const lab = el('label', null, label); lab.htmlFor = id;
+    const inp = el('input'); inp.type = 'text'; inp.id = id; inp.value = value; inp.maxLength = 16;
+    inp.addEventListener('change', () => onChange(inp.value.trim()));
+    row.append(lab, inp); parent.append(row);
+  }
+  function checkField(parent, label, value, onChange) {
+    const lab = el('label', 'check'); const inp = el('input'); inp.type = 'checkbox'; inp.checked = value;
+    inp.addEventListener('change', () => onChange(inp.checked));
+    lab.append(inp, el('span', null, label)); parent.append(lab);
+    return lab;
+  }
+  function actionRow(parent, buttons) {
+    const row = el('div', 'actions');
+    for (const [text, fn, cls, tip] of buttons) {
+      const b = el('button', 'btn' + (cls ? ' ' + cls : ''), text); b.type = 'button';
+      if (tip) b.dataset.tip = tip;
+      b.addEventListener('click', fn); row.append(b);
+    }
+    parent.append(row);
+  }
+  // A box of numbers that keep changing while the simulation runs.
+  // rows: [label, key]; returns set(key, text).
+  function liveBox(parent, title, rows) {
+    const box = el('div', 'live'), dl = el('dl', 'readings'), map = {};
+    box.append(el('div', 'live-title', title));
+    for (const [label, key] of rows) { const dd = el('dd', null, '–'); map[key] = dd; dl.append(el('dt', null, label), dd); }
+    box.append(dl); parent.append(box);
+    return (key, text) => { const dd = map[key]; if (dd && dd.textContent !== text) dd.textContent = text; };
+  }
+  function setSeg(container, attr, value) {
+    for (const b of container.querySelectorAll('button')) b.classList.toggle('on', b.dataset[attr] === String(value));
+  }
+  let toastTimer = 0;
+  function toast(msg, ms) {
+    const t = $('toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms || 2600);
+  }
+  function download(text, type, name) {
+    const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  const fileBase = () => (state.scene.name || 'layout').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'layout';
+
+  // --- what devices are doing --------------------------------------------------
+  const depth = () => state.scene.depth;
+  // the roof over a floor plan, when one is drawn (roof.js)
+  const roofOf = () => { const R = state.sim && state.sim.planRoof; return R && R.kind !== 'none' && R.cells.length ? R : null; };
+  const RF = S.Roof;
+  // The settings of the roof: shown under Conditions, and when the roof itself is clicked.
+  function roofFields(body) {
+    const sc = state.scene, rf = sc.roof, env = sc.env, on = rf.kind !== 'none', K = RF.KINDS[rf.kind] || RF.KINDS.none;
+    const redo = () => { commit(); renderEnv(); if (state.sel && state.sel.type === 'roof') renderSel(); renderSlice(); };
+    selectField(body, { label: 'Roof', wide: true, value: rf.kind, options: Object.entries(RF.KINDS).map(([k, m]) => [k, m.label]), onChange: (v) => { rf.kind = v; redo(); if (v !== 'none' && !roofOf()) toast('The roof goes over closed-in rooms. Draw a room and it will appear.', 4500); } });
+    if (on && rf.kind !== 'flat') {
+      selectField(body, { label: 'Pitch', value: rf.pitch, options: [2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map((x) => [x, x + ' in 12']), onChange: (v) => { rf.pitch = parseInt(v, 10); redo(); } });
+      if (rf.kind !== 'hip') selectField(body, { label: rf.kind === 'shed' ? 'Low edge' : 'Ridge runs', value: rf.ridge, options: rf.kind === 'shed' ? [['x', 'Along the bottom'], ['y', 'Along the right']] .concat(rf.ridge === 'auto' ? [['auto', 'Picked for you']] : []) : [['auto', 'Along the long side'], ['x', 'Left to right'], ['y', 'Top to bottom']], onChange: (v) => { rf.ridge = v; redo(); } });
+    }
+    if (on) numField(body, { label: 'Eaves past the walls', conv: smallConv(sc.dx), value: rf.over, min: 0, max: 1.3, onChange: (v) => { rf.over = Math.round(v / sc.dx) * sc.dx; redo(); } });
+    selectField(body, { label: 'Ceiling insulation', wide: true, value: env.ceiling || 'r38', options: Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ceiling = v; redo(); } });
+    if (on && K.attic) selectField(body, { label: 'Attic vents', wide: true, value: rf.vent, options: Object.entries(RF.VENTS).map(([k, m]) => [k, m.label]), onChange: (v) => { rf.vent = v; redo(); } });
+    // with 3D air, the attic's air is part of it (it moves, and is warmer at the ridge); or it can be kept at one temperature
+    if (on && K.attic && sc.air3d) selectField(body, { label: 'Attic air', wide: true, value: rf.air === 'still' ? 'still' : 'moves', options: [['moves', 'Moves: part of the 3D air'], ['still', 'One temperature (fewer cells)']], onChange: (v) => { rf.air = v; redo(); } });
+    if (on) {
+      numField(body, { label: 'Snow on the roof at start', conv: CONV.snow(), value: env.snowStart || 0, min: 0, max: 2, onChange: (v) => { env.snowStart = v; commit(); toast('The starting snow applies when you press Restart.'); } });
+      numField(body, { label: 'Snowfall', conv: CONV.snowRate(), value: env.snowfall || 0, min: 0, max: 0.3, onChange: (v) => { env.snowfall = v; commit(); } });
+      numField(body, { label: 'Rain', conv: CONV.rainRate(), value: env.rain || 0, min: 0, max: 200, onChange: (v) => { env.rain = v; commit(); } });
+      checkField(body, 'Clear sky (the roof loses heat to it)', !!env.clearSky, (v) => { env.clearSky = v; commit(); });
+    }
+  }
+  // A room's numbers: from the 3D air when that is on (floor and ceiling temperatures too).
+  const roomStats = (r) => (state.sim3 ? S3.roomStats3(state.scene, state.sim, state.sim3, r) : S.roomStats(state.scene, state.sim, r));
+  const unitOf = (d) => (state.sim.units || []).find((u) => u.id === d.id) || null;
+  const hunitOf = (d) => ((state.sim3 || state.sim).hunits || []).find((u) => u.id === d.id) || null;      // dehumidifier or humidifier at work
+  // --- ducts -------------------------------------------------------------------
+  const ductNet = () => (state.sim && state.sim.ductNet) || null;
+  // where a duct can run: with an attic drawn, the attic is a place of its own
+  const ductWhere = (cur) => {
+    const R = roofOf(), attic = (R && R.attic) || cur === 'attic';
+    return [['in', state.scene.mode === 'plan' ? 'The rooms it is drawn over' : 'The air it is drawn through']].concat(attic ? [['attic', 'The attic']] : []).concat([['out', attic ? 'Outdoors (or a crawl space)' : 'Outside the heated space (attic, crawl space)']]);
+  };
+  // The pieces of a duct in the network (it is cut where others branch off it), and the one carrying the most air.
+  const ductEdges = (k) => { const n = ductNet(); return (n && n.byDuct.get(k.id)) || []; };
+  function ductMain(k) { let best = null; for (const e of ductEdges(k)) if (e.tree && (!best || e.Q > best.Q)) best = e; return best; }
+  // Its size across, m: worked out for a duct that is part of a system, a stand-in until then.
+  function ductSize(k) { const e = ductMain(k); return e ? e.D : k.size > 0 ? k.size : 0.2; }
+  const ductWidth = (k) => Math.max(ductSize(k), 5 / state.view.scale);
+  const unitSys = (d) => { const n = ductNet(), s = n && d.kind === 'ahu' ? n.byDev.get(d.id) : null; return s && s.sup ? s : null; };
+  const registerTerm = (d) => { const n = ductNet(), t = n && d.kind === 'register' ? n.byDev.get(d.id) : null; return t && t.tree ? t : null; };
+  const suppliesByDuct = (d) => { const s = unitSys(d); return !!(s && s.sup.ducted); };
+  const toneOf = (t, ref) => (t === t && ref === ref ? (t > ref + 1.5 ? 'warm' : t < ref - 1.5 ? 'cool' : 'air') : 'air');
+  // How a duct should be drawn: which side it is on, its air flow and speed, which way the air runs
+  // along it (1 = from its first point to its second), and whether it carries warmed or cooled air.
+  function ductLook(k) {
+    const e = ductMain(k), size = ductSize(k);
+    if (!e) return { size, side: null, q: 0, v: 0, dir: 1, tone: 'air', bad: ductEdges(k).some((x) => x.bad && x.bad !== 'same') };
+    const side = e.tree.side, away = (e.down.x - e.up.x) * (k.x2 - k.x1) + (e.down.y - e.up.y) * (k.y2 - k.y1) >= 0 ? 1 : -1;
+    const rt = e.tree.sys.rt;
+    return { size, side, q: e.Q, v: e.v || 0, dir: side === 'S' ? away : -away, tone: side === 'S' && e.rt && rt ? toneOf(e.rt.tin, rt.tReturn) : 'air', bad: false };
+  }
+  // On the picture a duct carries just its size; its air flow is in its pop-up and on its registers.
+  function ductLabel(k) { const e = ductMain(k); return e ? fmt.duct(e.D) : ''; }
+  // 'warm', 'cool' or 'air' for a supply register that is blowing, 'idle' for one that is not,
+  // 'return' for a return grille, 'loose' for a register with no duct to an air handler.
+  function registerLook(d) {
+    const t = registerTerm(d);
+    if (!t) return 'loose';
+    if (t.tree.side === 'R') return 'return';
+    if (!(t.Q > 0) || !t.rt) return 'idle';
+    const rt = t.tree.sys.rt;
+    return toneOf(t.rt.temp, rt ? rt.tReturn : NaN);
+  }
+  const registerName = (d) => { const t = registerTerm(d); return !t ? 'Register' : t.tree.side === 'R' ? 'Return grille' : 'Supply register'; };
+  // Supply air that has no open way back to a return (a room behind a shut door): it is pushed
+  // out through the walls, and the same amount of outdoor air is drawn in elsewhere.
+  function airNoWayBack() {
+    const sim = state.sim3 || state.sim, cellVol = sim.dx * sim.dx * sim.depth;
+    let w = 0;
+    for (const cells of sim.closedComps || []) { let n = 0; for (let k = 0; k < cells.length; k++) n += sim.src[cells[k]]; if (n > 0) w += n * cellVol; }
+    return w;
+  }
+
+  // Air a fan-type device moves, m3/s: its speed over its whole face (width x height of the slice).
+  function deviceFlow(d) {
+    const sys = unitSys(d);
+    if (sys) return sys.Q;
+    if (d.thru) return d.thru;
+    if (d.kind === 'fan' || d.kind === 'rack') return (d.speed || 0) * d.h * depth();
+    return 0;
+  }
+  // Rough electrical draw in watts. Fan power uses typical watts per CFM.
+  function electric(d) {
+    if (!d.on) return 0;
+    const env = state.scene.env, u = unitOf(d), cfm = deviceFlow(d) * 2118.88, sys = unitSys(d);
+    // a ducted unit: the compressor, and a blower working against the measured duct pressure
+    if (sys) return (u ? Math.abs(u.out) / S.heatPumpCop(u.out >= 0, u.sense === u.sense ? u.sense : env.tinit, state.sim.tout) : 0) + sys.fanW;
+    const tin = u && u.sense === u.sense ? u.sense : env.tinit;
+    switch (d.kind) {
+      case 'heater': case 'baseboard': return u ? u.out : d.power;
+      case 'radiant': return u ? u.out : 0;
+      case 'rack': case 'appliance': return d.power;
+      case 'ceilfan': return 15 + 45 * (d.speed || 0);
+      case 'dehum': case 'humid': { const hu = hunitOf(d); return hu ? hu.frac * hu.watts : 0; }
+      case 'cooler': return (u ? -u.out : -d.power) / S.heatPumpCop(false, tin, state.sim.tout);
+      case 'heatpump': case 'ahu': return u ? Math.abs(u.out) / S.heatPumpCop(u.out >= 0, tin, state.sim.tout) + cfm * (d.kind === 'ahu' ? 0.35 : 0.08) : 0;
+      case 'fan': return cfm * 0.05;
+      default: return 0;
+    }
+  }
+  // 'heat', 'cool' or 'idle' for a thermostat unit; null for anything else.
+  function unitState(d) {
+    const u = d.on ? unitOf(d) : null;
+    if (!u) return null;
+    return u.out > u.cap * 0.02 ? 'heat' : u.out < -u.cap * 0.02 ? 'cool' : 'idle';
+  }
+  function unitText(u) {
+    if (Math.abs(u.out) < u.cap * 0.02) return 'Resting';
+    return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out));
+  }
+  // Main number of a device, and its name with that number (for labels on the picture).
+  function deviceValue(d) {
+    const set = () => 'set ' + fmt.temp(d.setpoint, 0);
+    switch (d.kind) {
+      case 'heater': case 'baseboard': return d.tstat ? set() : fmt.power(d.power);
+      case 'radiant': return set();
+      case 'stove': return fmt.heat(d.power);
+      case 'appliance': return fmt.power(d.power);
+      case 'ceilfan': return fmt.speed(d.speed);
+      case 'dehum': case 'humid': return 'to ' + Math.round(d.hset) + ' %';
+      case 'cooler': return d.tstat ? set() : fmt.heat(-d.power);
+      case 'heatpump': return set();
+      case 'ahu': return unitSys(d) ? set() + ' · ' + fmt.flow(unitSys(d).Q) : set();
+      case 'register': { const t = registerTerm(d); return t ? fmt.flow(t.Q) : 'no duct'; }
+      case 'rack': return fmt.power(d.power);
+      case 'fan': return fmt.flow(deviceFlow(d));
+      case 'supply': return fmt.flow(d.flow) + ' at ' + fmt.temp(d.temp, 0);
+      case 'exhaust': return fmt.flow(-d.flow);
+      case 'smoke': return d.smoke + ' g/s';
+      case 'sensor': return fmt.q(state.chartQ, sensorRead(d, state.chartQ));
+      default: return '';
+    }
+  }
+  function describe(d) {
+    const v = deviceValue(d);
+    if (d.kind === 'register') { const t = registerTerm(d); return (!t ? 'Register' : t.tree.side === 'R' ? 'Return' : 'Supply') + ' · ' + (d.on ? v : 'shut'); }
+    return (d.kind === 'sensor' ? d.name : S.DEVICES[d.kind].label) + (v ? ' · ' + v : '') + (d.on ? '' : ' (off)');
+  }
+  // Air through an open window or door, as "in / out" of the room where that makes sense.
+  function openingAir(o) {
+    const f = S.openingFlow(state.scene, state.sim, o);
+    if (!f) return null;
+    if (f.sideFwd >= 0 && f.sideBack === -2) return { a: ['Coming in', f.fwd], b: ['Going out', f.back] };
+    if (f.sideBack >= 0 && f.sideFwd === -2) return { a: ['Coming in', f.back], b: ['Going out', f.fwd] };
+    return { a: ['One way', f.fwd], b: ['The other way', f.back] };
+  }
+  // Mean air temperature of the rooms; of all the air if nothing is walled in.
+  function roomAverage(sim) {
+    let sum = 0, cnt = 0;
+    const a3 = state.sim3;
+    if (a3) {
+      // 3D air: the whole volume of the rooms, not just the slice
+      for (let r = 0; r < a3.rooms.length && r < a3.atticBase; r++) { const cells = a3.rooms[r]; for (let k = 0; k < cells.length; k++) sum += a3.T[cells[k]]; cnt += cells.length; }      // (attics that are part of the air come after the rooms: not counted)
+      if (cnt) return { value: sum / cnt, enclosed: true };
+    }
+    for (const cells of sim.rooms || []) {
+      if (cells.length < 40) continue;
+      for (let k = 0; k < cells.length; k++) sum += sim.T[cells[k]];
+      cnt += cells.length;
+    }
+    return cnt ? { value: sum / cnt, enclosed: true } : sim.meanAirTemp();
+  }
+
+  // --- panels ----------------------------------------------------------------
+  const DEVICE_FIELDS = {
+    power: { label: 'Heat output', conv: CONV.watts, get: (d) => d.power, set: (d, v) => { d.power = v; }, min: 0, max: 10000, sliderStep: 50 },
+    cooling: { label: 'Cooling', conv: CONV.heat, get: (d) => -d.power, set: (d, v) => { d.power = -v; }, min: 0, max: 10000, sliderStep: 50 },
+    speed: { label: 'Air speed', conv: CONV.speed, get: (d) => d.speed, set: (d, v) => { d.speed = v; }, min: 0, max: 8, sliderStep: 0.05 },
+    cfm: { label: 'Airflow', conv: CONV.flow, get: (d) => d.speed * d.h * depth(), set: (d, v) => { d.speed = v / (d.h * depth()); }, min: 0, max: (d) => 8 * d.h * depth(), sliderStep: 0.01 },
+    throw: { label: 'Throw speed', conv: CONV.speed, get: (d) => d.speed, set: (d, v) => { d.speed = v; }, min: 0, max: 8, sliderStep: 0.1 },
+    flow: { label: 'Airflow', conv: CONV.flow, get: (d) => d.flow, set: (d, v) => { d.flow = v; }, min: 0, max: 2, sliderStep: 0.01 },
+    exflow: { label: 'Airflow', conv: CONV.flow, get: (d) => -d.flow, set: (d, v) => { d.flow = -v; }, min: 0, max: 2, sliderStep: 0.01 },
+    thru: { label: 'Airflow', conv: CONV.flow, get: (d) => d.thru, set: (d, v) => { d.thru = v; }, min: 0.02, max: 3, sliderStep: 0.01 },
+    jet: { label: 'Outlet air speed', conv: CONV.speed, get: (d) => d.jet, set: (d, v) => { d.jet = v; }, min: 0.5, max: 10, sliderStep: 0.1 },
+    temp: { label: 'Supply temperature', conv: CONV.temp, get: (d) => d.temp, set: (d, v) => { d.temp = v; }, min: -10, max: 60, sliderStep: 0.5 },
+    capacity: { label: 'Capacity', conv: CONV.heat, get: (d) => d.capacity, set: (d, v) => { d.capacity = v; }, min: 500, max: 30000, sliderStep: 250 },
+    setpoint: { label: 'Hold room at', conv: CONV.temp, get: (d) => d.setpoint, set: (d, v) => { d.setpoint = v; }, min: 5, max: 35, sliderStep: 0.5 },
+    smoke: { label: 'Smoke', conv: () => plain('g/s', 0.05, 2), get: (d) => d.smoke, set: (d, v) => { d.smoke = v; }, min: 0, max: 2, sliderStep: 0.01 },
+    co2: { label: 'CO₂ breathed out', conv: () => plain('L/s', 0.001, 4), get: (d) => d.co2, set: (d, v) => { d.co2 = v; }, min: 0, max: 0.05, sliderStep: 0.0005 },
+    moist: { label: 'Moisture given off', conv: CONV.moist, get: (d) => d.moist || 0, set: (d, v) => { d.moist = v; }, min: 0, max: 0.001, sliderStep: 0.000005 },
+    fan: { label: 'Blower speed', conv: CONV.pct, get: (d) => (d.fan == null ? 100 : d.fan), set: (d, v) => { d.fan = Math.round(v); }, min: 30, max: 100, sliderStep: 5 },
+    hset: { label: 'Hold humidity at', conv: CONV.pct, get: (d) => d.hset, set: (d, v) => { d.hset = Math.round(v); }, min: 20, max: 80, sliderStep: 1 },
+    water: { label: 'Water, at most', conv: CONV.waterDay, get: (d) => d.water, set: (d, v) => { d.water = v; }, min: 2e-5, max: 2e-3, sliderStep: 2e-5 },
+    rh: { label: 'Supply humidity', conv: CONV.pct, get: (d) => (d.rh == null ? 50 : d.rh), set: (d, v) => { d.rh = v; }, min: 5, max: 100, sliderStep: 1 },
+  };
+  const MODES = [['auto', 'Heat or cool'], ['heat', 'Heat only'], ['cool', 'Cool only']];
+  const USES_POWER = { heater: 1, cooler: 1, heatpump: 1, ahu: 1, fan: 1, rack: 1, baseboard: 1, radiant: 1, appliance: 1, ceilfan: 1 };
+  const materialOptions = () => Object.entries(S.MATERIALS).map(([k, m]) => [k, m.label]);
+
+  function deviceFields(body, obj, def) {
+    for (let key of def.fields) {
+      if (key === 'mode') { selectField(body, { label: 'Mode', wide: true, value: obj.mode, options: MODES, onChange: (v) => { obj.mode = v; commit(); } }); continue; }
+      if (key === 'tstat') {
+        checkField(body, 'Run on a thermostat', !!obj.tstat, (v) => { obj.tstat = v; commit(); });
+        if (!obj.tstat) continue;
+        key = 'setpoint';
+      }
+      const f = DEVICE_FIELDS[key];
+      const max = typeof f.max === 'function' ? f.max(obj) : f.max;
+      if (key === 'jet' && suppliesByDuct(obj)) continue;   // its air leaves at the registers
+      numField(body, {
+        label: (key === 'power' || key === 'cooling') && obj.tstat ? f.label + ', at most' : key === 'thru' && unitSys(obj) ? 'Rated airflow' : key === 'exflow' && obj.kind === 'stove' ? 'Air up the chimney' : f.label,
+        conv: f.conv(), value: f.get(obj), min: f.min, max, slider: true, sliderStep: f.sliderStep,
+        onChange: (v, final) => { f.set(obj, v); if (final) commit(); else markDirty(); },
+      });
+    }
+  }
+
+  // What the selection panel shows depends on how the selected thing sits in the duct network
+  // (joined or not, supply or return). This sums that up, so the panel is redrawn when it changes.
+  let selShown = '';
+  function selSignature() {
+    const o = getSelected();
+    if (!o || !state.sel) return '';
+    if (state.sel.type === 'duct') { const e = ductMain(o), bad = ductEdges(o).find((x) => x.bad && x.bad !== 'same'); return 'duct|' + (e ? e.tree.side + (e.auto ? e.D : '') : '') + '|' + (bad ? bad.bad : ''); }
+    if (state.sel.type === 'device' && o.kind === 'register') { const t = registerTerm(o); return 'reg|' + (t ? t.tree.side : ''); }
+    if (state.sel.type === 'device' && o.kind === 'ahu') { const sy = unitSys(o); return 'ahu|' + (sy ? 'ducted|' + (sy.sup.ducted ? 'S' : '') + (ductNet().warnings.length) : ''); }
+    return '';
+  }
+  function renderSel() {
+    const body = $('selBody'), title = $('selTitle'), obj = getSelected(), sc = state.scene, sim = state.sim;
+    body.textContent = ''; liveSel = null; selShown = selSignature();
+    if (!obj) {
+      if (state.sel) state.sel = null;
+      title.textContent = 'Selection';
+      body.append(el('p', 'hintline', 'Click a thing to change it. Click inside a room for its square feet, cubic feet and airflow. Double-click a window or door to open or close it.'.replace('square feet, cubic feet', us() ? 'square feet, cubic feet' : 'floor area, volume')));
+      return;
+    }
+    const type = state.sel.type, plan = sc.mode === 'plan';
+
+    if (type === 'room') {
+      const st = roomStats(obj.room);
+      title.textContent = 'Room';
+      body.append(el('p', 'hintline', 'The air closed in by these walls. ' + (plan ? 'Volume uses the ceiling height under Conditions.' : 'Seen from the side: floor area and volume use the room depth under Conditions.')));
+      const dl = el('dl', 'readings');
+      dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
+      body.append(dl);
+      const set = liveBox(body, 'Right now', [['Air temperature', 't']].concat(state.sim3 ? [['At the floor', 'tf'], ['At the ceiling', 'tc']] : []).concat([['Humidity', 'rh'], ['Dew point', 'dp'], ['CO₂', 'c'], ['Heat from devices', 'h'], ['Through walls and glass', 's'], ['Through the ceiling', 'ce'], ['Fresh air supplied', 'sup'], ['Air pulled out', 'exh'], ['Through the walls', 'lk'], ['Air changes per hour', 'ach'], [us() ? 'Supply per square foot' : 'Supply per m²', 'per']]));
+      liveSel = () => {
+        const g = getSelected(); if (!g) return;
+        const r = roomStats(g.room); if (!r) return;
+        set('t', fmt.temp(r.temp)); set('c', commas(r.co2) + ' ppm');
+        if (r.tempFloor != null) { set('tf', fmt.temp(r.tempFloor)); set('tc', fmt.temp(r.tempCeil)); }
+        set('rh', Math.round(100 * psy.rhOf(r.temp, r.hum)) + ' %'); set('dp', fmt.temp(psy.dewPoint(r.hum)));
+        set('h', fmt.heat(r.heat));
+        const ce = r.ceilingLoss || 0, wl = r.surface - ce;
+        set('s', Math.abs(wl) < 1 ? 'none' : (wl < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(wl)));
+        set('ce', Math.abs(ce) < 1 ? 'none' : (ce < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ce)));
+        set('sup', fmt.flow(r.supply)); set('exh', fmt.flow(r.exhaust));
+        // a sealed room that is given more air than is taken out (or the other way round) trades the rest through its walls
+        const a3 = state.sim3, c3 = a3 && a3.rooms[g.room] && a3.rooms[g.room].length ? a3.rooms[g.room] : null;
+        const lk = c3 ? a3.leak[c3[0]] * c3.length * a3.h ** 3 : state.sim.leak[state.sim.rooms[g.room][0]] * r.volume;
+        set('lk', Math.abs(lk) < 2e-4 ? 'none' : fmt.flow(Math.abs(lk)) + (lk < 0 ? ' pushed out' : ' drawn in'));
+        set('ach', r.supply > 0 ? r.ach.toFixed(1) : '0 (no supply vent)');
+        set('per', us() ? (r.supply * 2118.88 / (r.area * 10.7639)).toFixed(2) + ' CFM' : (r.supply * 1000 / r.area).toFixed(1) + ' L/s');
+      };
+      liveSel();
+      body.append(el('p', 'hintline', 'Air changes per hour is the supplied air in an hour divided by the room volume. Air coming through open windows is not counted here; select the window to see it.'));
+      return;
+    }
+
+    if (type === 'roof') {
+      const R = roofOf();
+      title.textContent = R && R.attic ? 'Roof and attic' : 'Roof';
+      body.append(el('p', 'hintline', R && R.attic ? 'The roof over the building, with the attic between it and the ceiling. Heat from the rooms rises through the ceiling into the attic; the vents flush it out. Snow melts where the roof is warm and freezes again over the cold eaves.' : 'A flat roof sits straight on the ceiling and its insulation: there is no attic.'));
+      roofFields(body);
+      const rows = [];
+      if (R && R.attic) rows.push(['Attic air', 'ta'], ['Up through the ceiling', 'qc'], ['From ducts in the attic', 'qd'], ['Out through the vents', 'qv'], ['Vent air', 'fl']);
+      else rows.push(['Up through the ceiling', 'qc']);
+      rows.push(['Roof deck', 'td'], ['Sun on the roof', 'sun'], ['Snow', 'sn'], ['Ice', 'ic'], ['Ice on the eaves', 'ei'], ['Meltwater', 'mw'], ['Melted so far', 'ms'], ['Run off the edge', 'ro']);
+      const set = liveBox(body, 'Right now', rows);
+      liveSel = () => {
+        const Q = roofOf(); if (!Q) return;
+        const t = Q.totals();
+        if (Q.attic && Q.zones.length) {
+          let vol = 0, q = 0, tw = 0, qd = 0, qv = 0, a = 0;
+          for (let z = 0; z < Q.zones.length; z++) { const Z = Q.zones[z]; vol += Z.volume; q += Z.flow; tw += Q.zoneT[z] * Z.area; a += Z.area; qd += Z.ductW; qv += Z.ventW; }
+          set('ta', fmt.temp(tw / a) + (Q.zones.length > 1 ? ' (average of ' + Q.zones.length + ')' : ''));
+          set('qd', Math.abs(qd) < 1 ? 'none' : fmt.heat(Math.abs(qd)) + (qd < 0 ? ' taken up' : ''));
+          set('qv', Math.abs(qv) < 1 ? 'none' : fmt.heat(Math.abs(qv)) + (qv > 0 ? ' brought in' : ''));
+          set('fl', fmt.flow(q) + ' · ' + (vol > 0 ? (q * 3600 / vol).toFixed(1) : '0') + ' changes/h');
+        }
+        set('qc', Math.abs(t.ceilW) < 1 ? 'none' : fmt.heat(Math.abs(t.ceilW)) + (t.ceilW < 0 ? ' coming down' : ''));
+        set('td', t.cells ? fmt.temp(t.deckMin) + ' to ' + fmt.temp(t.deckMax) : '–');
+        set('sun', t.sunW > 1 ? fmt.heat(t.sunW) + ' absorbed' : 'none');
+        set('sn', t.snowDepth > 0.0005 ? fmt.depth(t.snowDepth) + ' deep · ' + fmt.mass(t.snow) : 'none');
+        set('ic', t.maxIce > 0.0002 ? 'up to ' + fmt.depth(t.maxIce) + ' thick · ' + fmt.mass(t.ice) : 'none');
+        set('ei', t.eaveIce > 0.005 ? fmt.mass(t.eaveIce) : 'none');
+        set('mw', t.water > 0.005 ? fmt.mass(t.water) + ' on the roof' + (t.pooled > 0.001 ? ', pooled ' + fmt.depth(t.pooled) + ' deep' : '') : 'none');
+        set('ms', t.melted > 0.005 ? fmt.mass(t.melted) : 'none'); set('ro', t.runoff > 0.005 ? fmt.mass(t.runoff) : 'none');
+      };
+      liveSel();
+      if (R && R.attic) {
+        const dl = el('dl', 'readings');
+        let a = 0, v = 0, hgt = 0, va = 0; for (const Z of R.zones) { a += Z.area; v += Z.volume; hgt = Math.max(hgt, Z.height); va += Z.ventArea; }
+        dl.append(el('dt', null, 'Attic floor'), el('dd', null, fmt.area(a)), el('dt', null, 'Attic volume'), el('dd', null, fmt.volume(v)), el('dt', null, 'Ridge above the ceiling'), el('dd', null, fmt.len(hgt)), el('dt', null, 'Vent opening'), el('dd', null, us() ? (va * 1550).toFixed(0) + ' sq in' : (va * 1e4).toFixed(0) + ' cm²'));
+        body.append(dl);
+        body.append(el('p', 'hintline', 'To read the attic on the chart, put a sensor in the Side view and drag it up above the ceiling. A duct can be set to run through the attic: select it and change "Runs through".'));
+      }
+      return;
+    }
+
+    if (type === 'wall') {
+      title.textContent = 'Wall';
+      const m = S.MATERIALS[obj.mat] || S.MATERIALS.insulated;
+      selectField(body, { label: 'Built from', wide: true, value: obj.mat, options: materialOptions(), onChange: (v) => { obj.mat = v; commit(); } });
+      selectField(body, { label: 'Thickness', value: obj.t, options: S.wallThicknesses(sc).map((t) => [t, fmt.thick(t)]), onChange: (v) => { obj.t = parseFloat(v); commit(); } });
+      const drawn = 2 * S.rasterHalf(obj.t, sc.dx), rsi = S.wallRsi(obj.mat, obj.t);
+      const dl = el('dl', 'readings');
+      dl.append(el('dt', null, 'Insulation value'), el('dd', null, fmt.rvalue(rsi)), el('dt', null, 'Length'), el('dd', null, fmt.len(S.wallLen(obj))));
+      body.append(dl);
+      body.append(el('p', 'hintline', 'Stops air. ' + (m.rsi != null ? 'A built-up wall: its insulation value is for the whole wall and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.')
+        + (drawn > obj.t + 1e-6 ? ' Drawn ' + fmt.thick(drawn) + ' thick on this grid; its insulation value is kept.' : '')));
+      actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+
+    if (type === 'opening') {
+      title.textContent = S.OPENING_LABEL[obj.kind] || 'Window';
+      body.append(el('p', 'hintline', (obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
+      checkField(body, 'Open', obj.open, (v) => { obj.open = v; commit(); });
+      numField(body, {
+        label: 'Width', conv: smallConv(sc.dx), value: obj.w, min: 3 * sc.dx, max: 20,
+        onChange: (v) => {
+          const w = S.wallById(sc, obj.wall); if (!w) return;
+          const want = Math.round(v / sc.dx) * sc.dx;
+          const g = app.editor.openingAt(w, obj.pos, want, null, obj.id);
+          if (g.valid && Math.abs(g.w - want) < 1e-6) { obj.w = g.w; obj.pos = g.pos; commit(); }
+          else { toast('That width does not fit there.'); renderSel(); }
+        },
+      });
+      if (plan) {
+        const sp = S.openingSpan(obj, sc.depth), hc = smallConv(0.0508);
+        numField(body, { label: 'Bottom above the floor', conv: hc, value: sp[0], min: 0, max: sc.depth - 0.1, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = Math.min(v, cur[1] - 0.1); obj.z1 = cur[1]; commit(); renderSel(); } });
+        numField(body, { label: 'Top above the floor', conv: hc, value: sp[1], min: 0.1, max: sc.depth, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = cur[0]; obj.z1 = Math.max(v, cur[0] + 0.1); commit(); renderSel(); } });
+      }
+      if (obj.kind === 'window') selectField(body, { label: 'Glass', wide: true, value: obj.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { obj.glazing = v; commit(); } });
+      if (obj.open) {
+        const air = openingAir(obj);
+        if (air) {
+          const set = liveBox(body, 'Air through it right now', [[air.a[0], 'a'], [air.b[0], 'b']]);
+          liveSel = () => { const g = getSelected(); const x = g && g.open ? openingAir(g) : null; if (x) { set('a', fmt.flow(x.a[1])); set('b', fmt.flow(x.b[1])); } };
+          liveSel();
+        }
+      }
+      actionRow(body, [['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+
+    if (type === 'duct') {
+      const D = S.Ducts, e0 = ductMain(obj), bad = ductEdges(obj).find((x) => x.bad && x.bad !== 'same');
+      title.textContent = !e0 ? 'Duct' : e0.tree.side === 'S' ? 'Supply duct' : 'Return duct';
+      body.append(el('p', 'hintline', bad ? (bad.bad === 'loop' ? 'This run closes a ring of ducts, which the program cannot work out. It is left out: remove it, or one other run of the ring.' : bad.bad === 'short' ? 'This run joins the supply side of the air handler straight to its return side. It is left out.' : 'This run joins two air handlers. It is left out.')
+        : !e0 ? 'Not joined to an air handler yet. Drag one of its ends onto the front of an air handler (supply side), its back (return side), or a duct that is already joined.'
+          : e0.tree.side === 'S' ? 'Carries air from the air handler to the rooms.' + (plan ? ' It runs above the ceiling, so it is drawn over the rooms.' : '') : 'Carries room air back to the air handler.' + (plan ? ' It runs above the ceiling, so it is drawn over the rooms.' : '')));
+      selectField(body, { label: 'Size (round)', wide: true, value: obj.size || 0, options: [[0, 'Sized for its air' + (e0 && e0.auto ? ' (' + fmt.duct(e0.D) + ')' : '')]].concat(D.SIZES.map((x) => [x, fmt.duct(x)])), onChange: (v) => { obj.size = parseFloat(v) || 0; commit(); } });
+      selectField(body, { label: 'Made of', value: obj.kind, options: Object.entries(D.DUCT_KINDS).map(([k, m]) => [k, m.label]), onChange: (v) => { obj.kind = v; commit(); } });
+      selectField(body, { label: 'Insulation', value: obj.ins, options: Object.entries(D.INSULATION).map(([k, m]) => [k, m.label]), onChange: (v) => { obj.ins = v; commit(); } });
+      selectField(body, { label: 'Runs through', wide: true, value: obj.where, options: ductWhere(obj.where), onChange: (v) => { obj.where = v; commit(); } });
+      numField(body, { label: 'Damper open', conv: CONV.pct(), value: obj.damper == null ? 100 : obj.damper, min: 0, max: 100, slider: true, sliderStep: 5, onChange: (v, final) => { obj.damper = Math.round(v); if (final) commit(); else markDirty(); } });
+      const dl = el('dl', 'readings');
+      dl.append(el('dt', null, 'Length'), el('dd', null, fmt.len(S.ductLen(obj))));
+      body.append(dl);
+      if (e0) {
+        const set = liveBox(body, 'Right now', [['Air flow', 'q'], ['Air speed', 'v'], ['Pressure drop', 'dp'], ['Friction', 'fr'], ['Air inside', 't'], ['Around it', 'ta'], ['Heat lost', 'h']]);
+        liveSel = () => {
+          const g = getSelected(), e = g && ductMain(g); if (!e) return;
+          set('q', fmt.flow(e.Q) + (e.shut ? ' (damper shut)' : ''));
+          set('v', fmt.speed(e.v || 0) + (e.v > 4.6 ? ' · fast enough to hear' : ''));
+          set('dp', fmt.press(e.dp || 0)); set('fr', fmt.frict(e.rate || 0));
+          const r = e.rt;
+          set('t', r && r.tin === r.tin ? fmt.temp(r.tin) + ' → ' + fmt.temp(r.tout) : '–');
+          set('ta', r && r.ta === r.ta && r.tin === r.tin ? fmt.temp(r.ta) + (g.where === 'out' ? ' (outdoors)' : g.where === 'attic' ? (r.attic >= 0 ? ' (attic)' : ' (outdoors: no attic over it)') : '') : '–');
+          set('h', !r || Math.abs(r.heatW) < 0.5 ? 'none' : fmt.heat(Math.abs(r.heatW)) + (r.heatW > 0 ? (g.where === 'out' ? ' (gone)' : g.where === 'attic' ? (r.attic >= 0 ? ' (to the attic)' : ' (gone)') : ' (to the room)') : ' picked up'));
+        };
+        liveSel();
+        body.append(el('p', 'hintline', 'Sized for its air means the smallest standard size that carries its share of the air handler\'s rated air at ' + fmt.frict(D.DESIGN_RATE) + ', the usual design rule. A bend or a branch at its start, and a damper, add to the pressure it loses.'));
+      }
+      actionRow(body, [['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+
+    // devices
+    const def = S.DEVICES[obj.kind];
+    if (obj.kind === 'register') {
+      const t0 = registerTerm(obj), supply = t0 && t0.tree.side === 'S';
+      title.textContent = registerName(obj);
+      body.append(el('p', 'hintline', !t0 ? 'The end of a duct, but no duct reaches it yet. Pick Duct and draw a run from an air handler to it: from the front of the unit it becomes a supply register, from the back a return grille.'
+        : supply ? 'Blows air from the air handler into the room, the way its arrow points.' : 'Draws room air back to the air handler.'));
+      checkField(body, 'Open', obj.on, (v) => { obj.on = v; commit(); });
+      if (t0) {
+        const set = liveBox(body, 'Right now', supply ? [['Air flow', 'q'], ['Air coming out', 't'], ['Room air here', 'r'], ['Heat it brings', 'h']] : [['Air flow', 'q'], ['Air going in', 't']]);
+        liveSel = () => {
+          const g = getSelected(), t = g && registerTerm(g); if (!t) return;
+          const sim2 = state.sim, r = t.rt;
+          set('q', fmt.flow(t.Q) + (g.on ? '' : ' (shut)'));
+          set('t', r && r.temp === r.temp ? fmt.temp(r.temp) : '–');
+          if (r && r.temp === r.temp && t.tree.side === 'S') {
+            // against the air of the room it is in
+            const room = sim2.roomOf[r.cells[0]], cells = room >= 0 ? sim2.rooms[room] : r.cells;
+            let s = 0; for (let k = 0; k < cells.length; k++) s += sim2.T[cells[k]];
+            const tr = s / cells.length, w = 1206 * t.Q * (r.temp - tr);
+            set('r', fmt.temp(tr)); set('h', Math.abs(w) < 1 ? 'none' : fmt.heat(Math.abs(w)) + (w > 0 ? ' of heating' : ' of cooling'));
+          } else { set('r', '–'); set('h', '–'); }
+        };
+        liveSel();
+      }
+      actionRow(body, [['⟲ Turn left', () => rotateSelected(-1), '', 'Turn left|Shift+R'], ['⟳ Turn right', () => rotateSelected(1), '', 'Turn right|R, or drag the round handle on the picture']]);
+      numField(body, { label: 'Points toward', unit: '°', step: 15, digits: 0, value: obj.angle, min: -360, max: 360, onChange: (v) => { obj.angle = ((v % 360) + 360) % 360; commit(); } });
+      numField(body, { label: 'Length', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
+      numField(body, { label: 'Width', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
+      if (plan) {
+        selectField(body, { label: 'Set in', wide: true, value: obj.z != null && obj.z < 0.3 ? 'floor' : 'ceiling', options: [['ceiling', 'The ceiling'], ['floor', 'The floor']], onChange: (v) => { if (v === 'floor') obj.z = 0; else delete obj.z; commit(); renderSel(); } });
+      }
+      actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+    title.textContent = def.label;
+    body.append(el('p', 'hintline', def.what));
+    // how high it sits (floor-plan layouts): shown by the Side view and 3D, and used by 3D air
+    const heightField = () => {
+      if (!plan) return;
+      const sp = S.deviceSpan(obj, sc.depth), tall = sp[1] - sp[0], centre = obj.kind === 'sensor';
+      const top = S.deviceTop(sc, sim, obj, obj.x, obj.y);
+      numField(body, { label: centre ? 'Height above the floor' : 'Bottom above the floor', conv: smallConv(0.0508), value: centre ? (sp[0] + sp[1]) / 2 : sp[0], min: 0, max: top, onChange: (v) => { obj.z = Math.max(0, Math.min(top - tall, centre ? v - tall / 2 : v)); commit(); renderSel(); } });
+      if (S.inAttic(sc, obj)) body.append(el('p', 'hintline', sim.planRoof && sim.planRoof.airy ? 'Above the ceiling: it reads the attic air where it sits.' : 'Above the ceiling: it reads the attic air (temperature only).'));
+    };
+    if (obj.kind === 'sensor') {
+      textField(body, 'Name', obj.name, (v) => { if (v) { obj.name = v; commit(); } else renderSel(); });
+      heightField();
+      const set = liveBox(body, 'Reading right now', [['Temperature', 'temp'], ['Air speed', 'speed'], ['Humidity', 'rh'], ['Dew point', 'dew'], ['CO₂', 'co2'], ['Smoke', 'smoke']]);
+      liveSel = () => {
+        const g = getSelected(); if (!g) return;
+        for (const q of QS) set(q, fmt.q(q, sensorRead(g, q)));
+        const c = state.sim.cellAt(g.x, g.y);
+        set('dew', c >= 0 && !state.sim.solid[c] && !S.inAttic(state.scene, g) ? fmt.temp(psy.dewPoint(state.sim.hum[c])) : '–');
+      };
+      liveSel();
+      actionRow(body, [['Show chart', () => setDock(true)], ['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+    checkField(body, 'Switched on', obj.on, (v) => { obj.on = v; commit(); });
+    deviceFields(body, obj, def);
+    const sys0 = unitSys(obj);
+    if (sys0) {
+      // an air handler with ducts on it
+      const f = DEVICE_FIELDS.fan;
+      numField(body, { label: f.label, conv: f.conv(), value: f.get(obj), min: f.min, max: f.max, slider: true, sliderStep: f.sliderStep, onChange: (v, final) => { f.set(obj, v); if (final) commit(); else markDirty(); } });
+      selectField(body, { label: 'Filter', wide: true, value: obj.filter || 'm8', options: Object.entries(S.Ducts.FILTERS).map(([k, m]) => [k, m.label]), onChange: (v) => { obj.filter = v; commit(); } });
+      selectField(body, { label: 'Thermostat reads', wide: true, value: obj.sense == null ? -1 : obj.sense, options: [[-1, 'The air coming back (return)']].concat(sensors().map((s) => [s.slot, 'Sensor ' + s.name])), onChange: (v) => { obj.sense = parseInt(v, 10); commit(); } });
+      body.append(el('p', 'hintline', 'Rated airflow is what the blower moves against ' + fmt.press(125) + ' of duct pressure. Short, wide ducts let it move more; long, narrow ones, shut dampers or a clogged filter, less.'));
+      body.append(el('p', 'hintline', '"Duct heat to rooms" is heat that leaves the ducts on the way and still ends up indoors; "Duct heat lost" leaves ducts marked as outside the heated space. "No way back" is supply air sent to a room whose door is shut and has no vent: it is pushed out through the walls.'));
+      for (const wmsg of (ductNet() || { warnings: [] }).warnings) body.append(el('p', 'hintline warn', wmsg));
+    } else if (obj.kind === 'ahu') body.append(el('p', 'hintline', 'To serve several rooms, pick Duct (J) and click the front of this unit to start a supply run, or its back for a return.'));
+    if (def.fields.includes('thru') && !sys0) body.append(el('p', 'hintline', 'Its outlet is drawn as a slot the full ' + (plan ? 'height' : 'depth') + ' of the room that pushes the air as hard as the real outlet would.'));
+    else if (plan && def.fields.includes('cfm')) body.append(el('p', 'hintline', 'Seen from above, it reaches from floor to ceiling, so its airflow is for that whole height.'));
+    if (obj.kind === 'ceilfan' && plan && !state.sim3) body.append(el('p', 'hintline warn', 'With flat air there is no up and down for it to push, so it does nothing yet. Set "Air moves" to "In 3D" under Conditions.'));
+    if (def.humid) {
+      const set = liveBox(body, 'Right now', [['Doing', 'o'], ['Room humidity', 'rh'], [def.humid === 'dry' ? 'Water taken out so far' : 'Water added so far', 'wt'], ['Electricity, about', 'e']]);
+      liveSel = () => {
+        const g = getSelected(); if (!g) return;
+        const hu = hunitOf(g), k = CONV.waterDay();
+        set('o', !g.on ? 'Switched off' : !hu ? '–' : hu.frac < 0.02 ? 'Resting' : (def.humid === 'dry' ? 'Drying, ' : 'Adding, ') + k.to(hu.frac * hu.rate).toFixed(k.d) + ' ' + k.unit);
+        set('rh', hu && hu.rh === hu.rh ? Math.round(hu.rh) + ' %' : '–');
+        set('wt', hu ? fmt.mass(hu.total) : '–');
+        set('e', fmt.power(electric(g)));
+      };
+      liveSel();
+    }
+    if (USES_POWER[obj.kind]) {
+      const thermo = def.thermostat || obj.tstat;
+      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr'], ['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Electricity, about', 'e']]
+        : thermo ? [['Doing', 'o'], ['Room it senses', 't'], ['Electricity, about', 'e']] : [['Electricity, about', 'e']]);
+      liveSel = () => {
+        const g = getSelected(); if (!g) return;
+        const u = unitOf(g);
+        set('o', !g.on ? 'Switched off' : u ? unitText(u) + (u.ducted && u.capH < g.capacity - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
+        set('t', u && u.sense === u.sense ? fmt.temp(u.sense) : '–');
+        set('e', fmt.power(electric(g)));
+        const sys = unitSys(g);
+        if (!sys) return;
+        const rt = sys.rt;
+        set('q', fmt.flow(sys.Q) + ' · ' + Math.round(100 * sys.Q / sys.Qr) + '% of rated');
+        set('p', fmt.press(sys.esp)); set('ps', fmt.press(sys.dpSupply)); set('pr', fmt.press(sys.dpReturn)); set('pf', fmt.press(sys.dpFilter));
+        set('tr', rt && rt.tReturn === rt.tReturn ? fmt.temp(rt.tReturn) : '–');
+        set('ts', rt && rt.tSupply === rt.tSupply ? fmt.temp(rt.tSupply) + ' (' + (rt.tSupply >= rt.tReturn ? '+' : '−') + Math.abs((rt.tSupply - rt.tReturn) * (us() ? 1.8 : 1)).toFixed(1) + (us() ? ' °F)' : ' °C)') : '–');
+        set('li', rt && Math.abs(rt.lossIn) >= 0.5 ? fmt.heat(Math.abs(rt.lossIn)) + (rt.lossIn < 0 ? ' of cooling' : '') : 'none');
+        set('la', rt && Math.abs(rt.lossAttic || 0) >= 0.5 ? fmt.heat(Math.abs(rt.lossAttic)) : 'none');
+        set('lo', rt && Math.abs(rt.lossOut) >= 0.5 ? fmt.heat(Math.abs(rt.lossOut)) : 'none');
+        const nb = airNoWayBack();
+        set('nb', nb > 2e-4 ? fmt.flow(nb) + ' out through walls' : 'none');
+        set('fw', fmt.power(sys.fanW));
+      };
+      liveSel();
+    }
+    actionRow(body, [['⟲ Turn left', () => rotateSelected(-1), '', 'Turn left|Shift+R'], ['⟳ Turn right', () => rotateSelected(1), '', 'Turn right|R, or drag the round handle on the picture']]);
+    numField(body, { label: def.directional ? 'Points toward' : 'Turned by', unit: '°', step: 15, digits: 0, value: obj.angle, min: -360, max: 360, onChange: (v) => { obj.angle = ((v % 360) + 360) % 360; commit(); } });
+    numField(body, { label: 'Length', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
+    numField(body, { label: 'Width', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 6, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
+    heightField();
+    actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+  }
+
+  function renderToolOpts() {
+    const box = $('toolOpts'), body = $('toolOptsBody'), t = state.tool, o = state.toolOpts;
+    body.textContent = '';
+    if (t === 'wall' || t === 'room') {
+      $('toolOptsTitle').textContent = t === 'wall' ? 'New walls' : 'New rooms';
+      const list = S.wallThicknesses(state.scene);
+      const note = el('p', 'hintline');
+      const showR = () => { note.textContent = 'Insulation value ' + fmt.rvalue(S.wallRsi(o.wallMat, list[o.wallTU - 1])) + '.'; };
+      selectField(body, { label: 'Built from', wide: true, value: o.wallMat, options: materialOptions(), onChange: (v) => { o.wallMat = v; showR(); } });
+      selectField(body, { label: 'Thickness', value: o.wallTU, options: list.map((x, i) => [i + 1, fmt.thick(x)]), onChange: (v) => { o.wallTU = parseInt(v, 10); showR(); } });
+      showR(); body.append(note);
+      box.hidden = false;
+    } else if (t === 'duct') {
+      const D = S.Ducts, d = o.duct;
+      $('toolOptsTitle').textContent = 'New ducts';
+      selectField(body, { label: 'Size (round)', wide: true, value: d.size, options: [[0, 'Sized for its air']].concat(D.SIZES.map((x) => [x, fmt.duct(x)])), onChange: (v) => { d.size = parseFloat(v) || 0; } });
+      selectField(body, { label: 'Made of', value: d.kind, options: Object.entries(D.DUCT_KINDS).map(([k, m]) => [k, m.label]), onChange: (v) => { d.kind = v; } });
+      selectField(body, { label: 'Insulation', value: d.ins, options: Object.entries(D.INSULATION).map(([k, m]) => [k, m.label]), onChange: (v) => { d.ins = v; } });
+      selectField(body, { label: 'Runs through', wide: true, value: d.where, options: ductWhere(d.where), onChange: (v) => { d.where = v; } });
+      box.hidden = false;
+    } else if (t === 'window') {
+      $('toolOptsTitle').textContent = 'New windows';
+      selectField(body, { label: 'Glass', wide: true, value: o.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { o.glazing = v; } });
+      box.hidden = false;
+    } else box.hidden = true;
+  }
+
+  function renderEnv() {
+    const body = $('envBody'), sc = state.scene, env = sc.env, section = sc.mode === 'section';
+    body.textContent = '';
+    if (!section) {
+      const u3 = S.unitOf(sc);
+      selectField(body, {
+        label: 'Air moves', wide: true, value: !sc.air3d ? 'flat' : sc.air3dFine ? 'fine' : '3d',
+        options: [['flat', 'Flat: one layer, floor to ceiling (fast)'], ['3d', 'In 3D: up and down too, ' + fmt.thick(2 * u3) + ' cells'], ['fine', 'In 3D, fine: ' + fmt.thick(u3) + ' cells (graphics card)']],
+        onChange: (v) => {
+          const was = sc.air3d;
+          sc.air3d = v !== 'flat'; sc.air3dFine = v === 'fine';
+          commit(); makeSim(); state.dirty = false; refreshAll();
+          const s3 = state.sim3;
+          if (s3 && !s3.gpu && sc.air3dFine) toast('Fine 3D air has eight times the cells. Without the graphics card it will run very slowly here.', 7000);
+          else if (s3 && !was) toast('3D air: warm air now rises and cold air pools. Open the 3D view to see it, or move the slice height under Show.', 6000);
+        },
+      });
+      if (sc.air3d) {
+        const g = S3.grid3(sc, state.sim), s3 = state.sim3, onCard = !!(s3 && s3.gpu && !s3.gpu.lost);
+        selectField(body, { label: '3D air runs on', wide: true, value: state.gpu3 ? 'gpu' : 'cpu', options: [['gpu', 'The graphics card (fast)'], ['cpu', 'The processor']], onChange: (v) => { state.gpu3 = v === 'gpu'; savePrefs(); makeSim(); state.dirty = false; refreshAll(); } });
+        body.append(el('p', 'hintline', '3D air uses ' + fmt.thick(g.h) + ' cells, ' + g.nzR + ' layers from floor to ceiling (' + fmt.len(g.nzR * g.h) + ')' + (g.nzA ? ' and ' + g.nzA + ' more above it for the attic and the air over the roof' : '') + ': ' + commas(g.nx * g.ny * g.nz) + ' cells. Windows, doors and devices sit at their real heights.'
+          + (state.gpu3 && !onCard ? ' This browser cannot run it on the graphics card, so the processor does the work.' : '')));
+      }
+      roofFields(body);
+      body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
+    }
+    numField(body, { label: 'Outdoor temperature', conv: CONV.temp(), value: env.tout, min: -40, max: 50, onChange: (v) => { env.tout = v; commit(); } });
+    numField(body, { label: 'Outdoor humidity', conv: CONV.pct(), value: env.rhOut, min: 1, max: 100, onChange: (v) => { env.rhOut = v; commit(); } });
+    numField(body, { label: 'Rooms start at', conv: CONV.temp(), value: env.tinit, min: -40, max: 50, onChange: (v) => { env.tinit = v; commit(); toast('The new start temperature applies when you press Restart.'); } });
+    numField(body, { label: 'Rooms start at humidity', conv: CONV.pct(), value: env.rhIn, min: 1, max: 100, onChange: (v) => { env.rhIn = v; commit(); toast('The new start humidity applies when you press Restart.'); } });
+    numField(body, { label: 'Wind', conv: CONV.wind(), value: env.wind, min: 0, max: 10, slider: true, sliderStep: 0.25, onChange: (v, final) => { env.wind = v; if (final) commit(); else markDirty(); } });
+    const dirs = section ? [['W', 'the left'], ['E', 'the right']] : [['W', 'the left (west)'], ['E', 'the right (east)'], ['N', 'the top (north)'], ['S', 'the bottom (south)']];
+    selectField(body, { label: 'Wind from', wide: true, value: section && (env.windFrom === 'N' || env.windFrom === 'S') ? 'W' : env.windFrom, options: dirs, onChange: (v) => { env.windFrom = v; commit(); } });
+    // weather through the run, and the sun
+    const wx = env.weather || (env.weather = { mode: 'steady', startHour: 8, swing: 5 }), daily = wx.mode === 'daily', recorded = wx.mode === 'recorded';
+    const modes = [['steady', 'Stays the same'], ['daily', 'Day and night']];
+    if (wx.series && wx.series.length) modes.push(['recorded', 'Recorded readings']);
+    selectField(body, { label: 'Weather', wide: true, value: wx.mode, options: modes, onChange: (v) => { wx.mode = v; commit(); resetSim(); } });
+    if (daily || recorded) numField(body, { label: 'Clock at the start', unit: 'h', step: 1, digits: 0, value: wx.startHour, min: 0, max: 23, onChange: (v) => { wx.startHour = Math.round(v); commit(); resetSim(); } });
+    if (daily) numField(body, { label: 'Warmer and colder by', conv: CONV.swing(), value: wx.swing, min: 0, max: 25, onChange: (v) => { wx.swing = v; commit(); } });
+    if (recorded) body.append(el('p', 'hintline', wx.series.length + ' recorded readings over ' + fmt.time(wx.series[wx.series.length - 1].t) + '. The outdoor temperature above is not used.'));
+    else if (daily) body.append(el('p', 'hintline', 'The outdoor temperature above is the day\'s average: coldest at 3 am, warmest at 3 pm. The sun rises at 6 and sets at 6.'));
+    numField(body, { label: daily || recorded ? 'Sun at noon' : 'Sun', conv: CONV.sun(), value: env.sun || 0, min: 0, max: 1200, slider: true, sliderStep: 25, onChange: (v, final) => { env.sun = v; if (final) commit(); else markDirty(); } });
+    if (section) {
+      if (!daily && !recorded) numField(body, { label: 'Sun across the sky', unit: '°', step: 5, digits: 0, value: env.sunAngle, min: 0, max: 180, slider: true, sliderStep: 5, onChange: (v, final) => { env.sunAngle = v; if (final) commit(); else markDirty(); } });
+      checkField(body, 'Clear sky (roofs lose heat to it)', !!env.clearSky, (v) => { env.clearSky = v; commit(); });
+    } else {
+      if (!daily && !recorded) selectField(body, { label: 'Sun from the', wide: true, value: env.sunFrom, options: [['N', 'north (top)'], ['NE', 'north-east'], ['E', 'east (right)'], ['SE', 'south-east'], ['S', 'south (bottom)'], ['SW', 'south-west'], ['W', 'west (left)'], ['NW', 'north-west']], onChange: (v) => { env.sunFrom = v; commit(); } });
+      numField(body, { label: daily || recorded ? 'Sun height at noon' : 'Sun height', unit: '°', step: 5, digits: 0, value: env.sunHeight, min: 3, max: 87, onChange: (v) => { env.sunHeight = v; commit(); } });
+    }
+    selectField(body, { label: 'Rooms hold heat like', wide: true, value: env.mass || 'medium', options: Object.entries(S.MASS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.mass = v; commit(); } });
+    numField(body, { label: section ? 'Room depth' : 'Ceiling height', conv: CONV.height(), value: sc.depth, min: 0.5, max: 20, onChange: (v) => { sc.depth = v; commit(); } });
+    if (section) {
+      // weather on a roof drawn in the slice (a building drawn from above has these with its roof settings)
+      numField(body, { label: 'Snow on the roof at start', conv: CONV.snow(), value: env.snowStart || 0, min: 0, max: 2, onChange: (v) => { env.snowStart = v; commit(); toast('The starting snow applies when you press Restart.'); } });
+      numField(body, { label: 'Snowfall', conv: CONV.snowRate(), value: env.snowfall || 0, min: 0, max: 0.3, onChange: (v) => { env.snowfall = v; commit(); } });
+      numField(body, { label: 'Rain', conv: CONV.rainRate(), value: env.rain || 0, min: 0, max: 200, onChange: (v) => { env.rain = v; commit(); } });
+    }
+    selectField(body, {
+      label: 'Detail', wide: true, value: S.isFine(sc) ? 'fine' : 'normal', options: [['normal', 'Normal (' + fmt.thick(S.unitOf(sc)) + ' cells)'], ['fine', 'Fine (' + fmt.thick(S.unitOf(sc) / 2) + ', slow)']],
+      onChange: (v) => { S.setDetail(sc, v === 'fine'); commit(); makeSim(); state.dirty = false; },
+    });
+  }
+
+  const HINTS = {
+    select: 'Click to select, drag to move, drag the round handle to turn. Click inside a room for its size and airflow. Right-drag moves the view; the wheel zooms.',
+    wall: 'Drag to draw a wall, or click point to point (Esc to stop). Hold Shift for any angle, Alt for fine steps.',
+    room: 'Drag a box to make four walls. Hold Alt for fine steps.',
+    window: 'Click a wall to place a window, or drag along the wall to set its width.',
+    door: 'Click a wall to place a door, or drag along the wall to set its width.',
+    vent: 'Click a wall or roof to place a vent, or drag along it to set its width. Double-click a vent later to open or shut it.',
+    erase: 'Click a wall, window, door, duct or device to remove it.',
+    duct: 'Click the front of an air handler (supply) or its back (return), then click point to point. Double-click or Esc to finish: a loose end gets a register. Click on a duct to branch off it.',
+    register: 'Click where a duct will end. Run a duct to it from an air handler: from the front it blows air in, from the back it draws air out. Press R first to turn its throw.',
+    sensor: 'Click where you want to measure. Its readings appear in the sensor chart at the bottom.',
+    measure: 'Drag between two points to see how far apart they are. It clicks to wall ends. Esc clears it.',
+  };
+  function refreshTool() {
+    for (const b of $('tools').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tool === state.tool);
+    $('hint').textContent = state.view3d ? 'Drag to turn the building, right-drag to slide it, roll the wheel to zoom. Click a thing for its settings. With a device picked on the left, click the floor to place it.'
+      : state.cutView ? 'The building cut along the dashed line of the floor plan. Drag a window, door or device up or down to set its height. Drag empty space to move the view, roll the wheel to zoom. With a device picked, click to place it at that height.'
+        : HINTS[state.tool] || ('Click to place the ' + S.DEVICES[state.tool].label.toLowerCase() + '. Press R first to turn it.');
+    renderToolOpts();
+  }
+  // What is on screen: the floor plan, the side view or the 3D view. All three show the same
+  // layout. A layout drawn from above has all three (its side view is an upright cut along the
+  // dashed line of the plan); one drawn as a side-view slice has the side view and 3D.
+  const mainView = () => (state.scene.mode === 'plan' ? 'plan' : 'side');
+  function setShow(v) {
+    if (v === 'plan' && state.scene.mode !== 'plan') { toast('This layout is a slice drawn from the side, so it has no floor plan. For a building drawn from above, load "Empty floor plan" or a floor-plan example.', 6500); v = state.show === 'plan' ? 'side' : state.show; }
+    if (v === '3d' && !window.THREE) { toast('The 3D view is still loading, or this page was opened straight from disk. Open it through "Start Airflow Lab" and try again.', 5000); v = mainView(); }
+    state.show = v;
+    state.view3d = v === '3d'; state.cutView = v === 'side' && state.scene.mode === 'plan';
+    const flat = !state.view3d && !state.cutView;
+    $('view').hidden = !flat; $('viewCut').hidden = !state.cutView; $('view3d').hidden = !state.view3d; $('view3dLabels').hidden = !state.view3d;
+    if (!flat) { app.editor.cancel(true); if (toolNeedsDrawing(state.tool)) setTool('select'); state.cursor = null; }
+    const r = stage.getBoundingClientRect();
+    if (state.view3d) { view3d.dirty = true; view3d.resize(r.width, r.height); }
+    if (state.cutView) cutView.resize(r.width, r.height);
+    if (flat) renderer.viewChanged();
+    refreshTop(); refreshTool(); renderSlice();
+  }
+  const set3d = (on) => setShow(on ? '3d' : mainView());
+  // Walls, openings and ducts are drawn in the drawing view; devices can be placed in any view.
+  const toolNeedsDrawing = (t) => !(t === 'select' || t === 'erase' || S.DEVICES[t]);
+  function toolPicked(t) {
+    if ((state.view3d || state.cutView) && toolNeedsDrawing(t)) {
+      setShow(mainView());
+      toast('Walls, windows, doors and ducts are drawn in the ' + (state.scene.mode === 'plan' ? 'floor plan' : 'side view') + ', so that is on screen now.', 4500);
+    }
+  }
+  function cutChanged() { if (view3d) view3d.dirty = true; }
+  function fitAny() { if (state.view3d) view3d.home(); else if (state.cutView) cutView.home(); else fitView(); }
+  function setTool(t) {
+    if (state.tool === t) return;
+    if (t === 'sensor' && !canAddSensor()) return;
+    state.tool = t;
+    app.editor.ghost = null; app.editor.hover = null;
+    canvas.style.cursor = t === 'select' || t === 'erase' ? 'default' : 'crosshair';
+    refreshTool();
+  }
+  function setPlaying(p) {
+    state.playing = p;
+    $('playText').textContent = p ? 'Pause' : 'Play';
+    $('btnPlay').classList.toggle('paused', !p);
+  }
+  const LAYER_HELP = {
+    temp: 'Blue is cold, red is hot.',
+    speed: 'Dark is still air, bright is fast air.',
+    smoke: 'The darker, the thicker the smoke.',
+    co2: 'Green is fresh air, red is stuffy.',
+    pressure: 'Air is pushed from red (high) toward blue (low). A sealed room is shown against its own average.',
+    rh: 'Brown is dry air, blue is damp. At 100% water comes out of the air: on surfaces it shows as blue (water) or white (frost).',
+  };
+  function refreshLegendHelp() {
+    const dark = state.layer === 'smoke' || state.layer === 'pressure' || state.layer === 'rh';
+    $('legendHelp').textContent = LAYER_HELP[state.layer] + (state.particles ? ' The ' + (dark ? 'dark' : 'white') + ' streaks are moving air: longer means faster.' : '');
+  }
+  function setLayer(l) {
+    state.layer = l;
+    setSeg($('layerChips'), 'layer', l);
+    $('rangeRow').style.display = l === 'temp' ? '' : 'none';
+    const bar = $('legendBar'), g = bar.getContext('2d'), img = g.createImageData(256, 1);
+    new Uint32Array(img.data.buffer).set(window.AirRender.LUT[l]);
+    g.putImageData(img, 0, 0);
+    $('legendTitle').textContent = 'Colours show: ' + LAYER_LABEL[l].toLowerCase().replace('co₂', 'CO₂');
+    refreshLegendHelp();
+    renderer.clearTrails();
+    savePrefs(); updateReadouts(true);
+  }
+  function cycleLayer() { setLayer(LAYERS[(LAYERS.indexOf(state.layer) + 1) % LAYERS.length]); }
+  function refreshRangeInputs() {
+    const k = CONV.temp(), lo = $('rangeLo'), hi = $('rangeHi');
+    $('chkAuto').checked = state.range.auto;
+    lo.disabled = hi.disabled = state.range.auto;
+    const r = state.range.auto ? renderer.range.temp : state.range;
+    if (document.activeElement !== lo) lo.value = Math.round(k.to(r.lo));
+    if (document.activeElement !== hi) hi.value = Math.round(k.to(r.hi));
+  }
+  function refreshTop() {
+    setSeg($('viewSeg'), 'show', state.show);
+    $('viewSeg').querySelector('[data-show="plan"]').disabled = state.scene.mode !== 'plan';
+    setSeg($('speedSeg'), 'speed', state.speed);
+    setSeg($('unitSeg'), 'units', state.units);
+    $('btnUndo').disabled = !undoStack.length; $('btnRedo').disabled = !redoStack.length;
+    document.title = state.scene.name + ' – Airflow Lab';
+  }
+  function refreshNote() {
+    const sc = state.scene, show = !!sc.note && !state.noteHidden;
+    $('note').hidden = !show;
+    if (show) { $('noteTitle').textContent = sc.name; $('noteText').textContent = sc.note; }
+  }
+  // Height of the slice of 3D air that the flat picture, the floor of the 3D view and the sensors show.
+  function renderSlice() {
+    const row = $('sliceRow'), s3 = state.sim3, sc = state.scene;
+    row.textContent = '';
+    if (s3) {
+      const top = s3.nzR * s3.h;
+      numField(row, { label: 'Slice height', conv: CONV.height(), value: Math.min(state.slice, top - 0.05), min: 0.05, max: top - 0.05, slider: true, sliderStep: s3.h / 2, onChange: (v) => { state.slice = v; S3.mirror(s3, state.sim, state.slice); } });
+      row.append(el('p', 'hintline', 'With 3D air, the floor plan shows the air at this height. The floor of the 3D view shows the air at the floor. Sensors read at their own height.'));
+    }
+    if (roofOf()) selectField(row, { label: 'Roof', wide: true, value: state.roofShow, options: [['ghost', 'See-through'], ['solid', 'Shown'], ['off', 'Hidden']], onChange: (v) => { state.roofShow = v; savePrefs(); if (view3d) view3d.dirty = true; } });
+    if (sc.mode === 'plan' && state.show !== 'plan') {
+      // where the Side view cuts the building
+      const c = S.cutOf(sc), span = c.dir === 'x' ? S.sceneH(sc) : S.sceneW(sc);
+      selectField(row, { label: 'Side view cut runs', wide: true, value: c.dir, options: [['x', 'Across the page (looking up the plan)'], ['y', 'Down the page (looking right)']], onChange: (v) => { sc.cut = S.defaultCut(sc, v); commit(); cutChanged(); renderSlice(); } });
+      numField(row, { label: c.dir === 'x' ? 'Cut, from the top' : 'Cut, from the left', conv: CONV.height(), value: c.at, min: sc.dx / 2, max: span - sc.dx / 2, slider: true, sliderStep: sc.dx, onChange: (v, final) => { sc.cut = { dir: c.dir, at: S.snapCut(sc, v) }; cutChanged(); if (final) commit(); } });
+    }
+  }
+  function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); }
+
+  // "Whole layout" numbers on the right
+  const READ_ROWS = [
+    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Attic', 'rdAttic'],
+    ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
+  ];
+  const readEl = {};
+  for (const [label, id] of READ_ROWS) { const dt = el('dt', null, label), dd = el('dd', null, '–'); readEl[id] = dd; readEl[id + 'L'] = dt; $('readings').append(dt, dd); }
+  const setRead = (id, text) => { if (readEl[id].textContent !== text) readEl[id].textContent = text; };
+  function updateTotals() {
+    const sim = state.sim, sc = state.scene;
+    let area = 0, vol = 0, surf = 0, sup = 0, n = 0, ceil = 0;
+    for (let r = 0; r < (sim.rooms || []).length; r++) {
+      if (sim.rooms[r].length < 40) continue;
+      const st = roomStats(r);
+      area += st.area; vol += st.volume; surf += st.surface - (st.ceilingLoss || 0); ceil += st.ceilingLoss || 0; sup += st.supply; n++;
+    }
+    const planR = roofOf(), showCeil = sc.mode === 'plan' && n > 0 && Math.abs(ceil) >= 1;
+    readEl.rdCeil.hidden = readEl.rdCeilL.hidden = !showCeil;
+    if (showCeil) setRead('rdCeil', (ceil < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ceil)));
+    const atticOn = !!(planR && planR.attic && planR.zones.length);
+    readEl.rdAttic.hidden = readEl.rdAtticL.hidden = !atticOn;
+    if (atticOn) { let tw = 0, a = 0, q = 0; for (let z = 0; z < planR.zones.length; z++) { tw += planR.zoneT[z] * planR.zones[z].area; a += planR.zones[z].area; q += planR.zones[z].flow; } setRead('rdAttic', fmt.temp(tw / a) + ' · vents ' + fmt.flow(q)); }
+    setRead('rdRooms', n ? n + (n === 1 ? ' room · ' : ' rooms · ') + fmt.area(area) + ' · ' + fmt.volume(vol) : 'none closed in yet');
+    setRead('rdSurf', !n || Math.abs(surf) < 1 ? '–' : (surf < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(surf)));
+    setRead('rdFresh', sup > 0 && vol > 0 ? fmt.flow(sup) + ' · ' + (sup * 3600 / vol).toFixed(1) + ' changes/h' : n ? 'none' : '–');
+    let w = 0;
+    for (const d of sc.devices) w += electric(d);
+    elecW = w;
+    setRead('rdElec', w > 0.5 ? fmt.power(w) + ' · ' + (w / 240).toFixed(1) + ' A at 240 V' : 'nothing drawing power');
+    setRead('rdKwh', (energyJ / 3.6e6).toFixed(energyJ > 3.6e7 ? 1 : 3) + ' kWh');
+    const sunW = (state.sim3 ? state.sim3.sunPower : (sim.sunPower || 0) * sim.depth) + (planR ? planR.sunW : 0);
+    readEl.rdSun.hidden = readEl.rdSunL.hidden = !(sunW > 1);
+    if (sunW > 1) setRead('rdSun', fmt.heat(sunW) + ' absorbed');
+    const onSurf = (state.sim3 || sim).totalWater().surface;
+    setRead('rdWet', onSurf > 0.0005 ? fmt.mass(onSurf) : 'none');
+    // the roof: only shown where there is a roof with weather on it
+    const pt = planR ? planR.totals() : null, env = sc.env;
+    const rt = pt ? Object.assign(pt, { columns: pt.cells }) : sim.roofTotals();
+    const roofOn = !!rt && rt.columns > 0 && (rt.snow + rt.ice + rt.water + rt.runoff > 0 || env.snowfall > 0 || env.rain > 0 || env.snowStart > 0);
+    for (const id of ['rdSnow', 'rdIce', 'rdMelt']) { readEl[id].hidden = !roofOn; readEl[id + 'L'].hidden = !roofOn; }
+    if (roofOn) {
+      setRead('rdSnow', rt.snowDepth > 0.0005 ? fmt.depth(rt.snowDepth) + ' deep' : 'none');
+      setRead('rdIce', rt.maxIce > 0.0002 ? 'up to ' + fmt.depth(rt.maxIce) + ' thick' : 'none');
+      setRead('rdMelt', rt.pooled > 0.0005 ? 'pooled ' + fmt.depth(rt.pooled) + ' deep' : rt.runoff > 0.01 ? fmt.mass(rt.runoff) + ' run off so far' : 'none yet');
+    }
+  }
+
+  // Pop-up beside the pointer: what is under it, what it does, what a click does.
+  function tipRows(c) {
+    const sim = state.sim, ed = app.editor, h = ed.hover, erase = state.tool === 'erase';
+    const cell = sim.cellAt(c.x, c.y);
+    if (ed.hoverHandle) return [['tip-title', 'Turn it'], ['tip-line', 'Drag around to point it another way. It clicks to every 15°; hold Shift for any angle.']];
+    if (h) {
+      const o = h.obj;
+      if (h.type === 'device') {
+        if (o.kind === 'register') {
+          const t = registerTerm(o), rows = [['tip-title', registerName(o) + (o.on ? '' : ' (shut)')]];
+          if (!t) rows.push(['tip-line', 'No duct reaches it yet. Pick Duct and draw a run from an air handler to it.']);
+          else rows.push(['tip-line', (t.tree.side === 'S' ? 'Blowing ' : 'Drawing in ') + fmt.flow(t.Q) + (t.rt && t.rt.temp === t.rt.temp ? ' at ' + fmt.temp(t.rt.temp) : '') + '.']);
+          rows.push(['tip-hint', erase ? 'Click to remove it' : 'Click to change it · double-click to ' + (o.on ? 'shut' : 'open') + ' it']);
+          return rows;
+        }
+        const def = S.DEVICES[o.kind], rows = [['tip-title', (o.kind === 'sensor' ? 'Sensor ' + o.name : def.label) + (o.on ? '' : ' (switched off)')], ['tip-line', def.what]];
+        if (o.kind === 'sensor') rows.push(['tip-line', QS.map((q) => fmt.q(q, sensorRead(o, q))).filter((t) => t !== '–').join(' · ')]);
+        else {
+          const u = o.on ? unitOf(o) : null, v = deviceValue(o);
+          if (u) rows.push(['tip-line', unitText(u) + (u.sense === u.sense ? ' · room at ' + fmt.temp(u.sense) : '') + '.']);
+          const sy = unitSys(o);
+          if (sy) rows.push(['tip-line', 'Moving ' + fmt.flow(sy.Q) + ' through its ducts against ' + fmt.press(sy.esp) + '.']);
+          else if (v) rows.push(['tip-line', 'Set to ' + v + '.']);
+          const w = electric(o);
+          if (w > 0.5) rows.push(['tip-line', 'Using about ' + fmt.power(w) + '.']);
+        }
+        rows.push(['tip-hint', erase ? 'Click to remove it' : o.kind === 'sensor' ? 'Click to rename it · drag to move it' : 'Click to change it · drag the round handle to turn it']);
+        return rows;
+      }
+      if (h.type === 'duct') {
+        const e = ductMain(o), kindName = (S.Ducts.DUCT_KINDS[o.kind] || S.Ducts.DUCT_KINDS.metal).label.toLowerCase();
+        if (!e) return [['tip-title', 'Duct, not joined to an air handler'], ['tip-line', 'Drag one of its ends onto the front or back of an air handler, or onto a duct that is joined.'], ['tip-hint', erase ? 'Click to remove it' : 'Click to change it · drag an end to move it']];
+        const rows = [['tip-title', (e.tree.side === 'S' ? 'Supply duct, ' : 'Return duct, ') + fmt.duct(e.D) + ' ' + kindName], ['tip-line', fmt.flow(e.Q) + ' at ' + fmt.speed(e.v || 0) + (o.damper < 100 ? ' · damper ' + o.damper + '% open' : '')]];
+        if (e.rt && e.rt.tin === e.rt.tin) rows.push(['tip-line', 'Air inside ' + fmt.temp(e.rt.tin) + (Math.abs(e.rt.heatW) >= 1 ? ' · ' + fmt.heat(Math.abs(e.rt.heatW)) + (e.rt.heatW > 0 ? ' lost through its skin' : ' picked up') : '')]);
+        rows.push(['tip-hint', erase ? 'Click to remove it' : 'Click to change it · drag an end to move it']);
+        return rows;
+      }
+      if (h.type === 'opening') {
+        const door = o.kind === 'door', vent = o.kind === 'vent', rows = [['tip-title', (S.OPENING_LABEL[o.kind] || 'Window') + (o.open ? ', open' : vent ? ', shut' : ', closed')]];
+        if (o.open) { const a = openingAir(o); rows.push(['tip-line', a ? a.a[0] + ' ' + fmt.flow(a.a[1]) + ' · ' + a.b[0].toLowerCase() + ' ' + fmt.flow(a.b[1]) : 'Air flows through it.']); }
+        else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + ').']);
+        rows.push(['tip-hint', erase ? 'Click to remove it' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
+        return rows;
+      }
+      return [['tip-title', (S.MATERIALS[o.mat] || S.MATERIALS.insulated).label + ', ' + fmt.thick(o.t)],
+        ['tip-line', 'Stops air. Insulation value ' + fmt.rvalue(S.wallRsi(o.mat, o.t)) + '.' + (cell >= 0 && sim.solid[cell] ? ' Inside the wall here: ' + fmt.temp(sim.T[cell]) + '.' + (sim.wet[cell] > 0.0005 ? (sim.T[cell] < 0 ? ' Frost has formed on it here.' : ' Water has condensed on it here.') : '') : '')],
+        ['tip-hint', erase ? 'Click to remove it' : 'Click to change it · drag to move it']];
+    }
+    if (cell < 0 || sim.solid[cell]) return null;
+    // snow, ice or water on the roof under the pointer
+    const R = sim.roof;
+    if (R) {
+      const i = Math.floor(c.x / sim.dx);
+      if (i >= 0 && i < sim.nx && R.top[i] >= 0 && R.swe[i] + R.ice[i] + R.water[i] > 0.01) {
+        const snowD = R.swe[i] / sim.snowDensity, iceD = R.ice[i] / 917, waterD = R.water[i] / 1000, f = R.top[i];
+        if (c.y < R.y[i] + 0.05 && c.y > R.y[i] - (snowD + iceD + waterD) - 0.12) {
+          const parts = [];
+          if (snowD > 0.0005) parts.push('snow ' + fmt.depth(snowD));
+          if (iceD > 0.0001) parts.push('ice ' + fmt.depth(iceD));
+          if (waterD > 0.0001) parts.push('water ' + fmt.depth(waterD));
+          const doing = sim.pin[f] ? (R.lastE[i] > 0 ? 'The roof under it is warm enough to melt it from below.' : 'Water is freezing onto the cold roof here.') : sim.T[f] < 0 ? 'The roof under it is below freezing (' + fmt.temp(sim.T[f]) + '): meltwater that reaches here freezes.' : 'The roof under it is at ' + fmt.temp(sim.T[f]) + '.';
+          return [['tip-title', 'On the roof here'], ['tip-line', parts.join(' · ')], ['tip-line', doing]];
+        }
+      }
+    }
+    const where = sim.roomOf ? sim.roomOf[cell] : -1, sp = sim.spd[cell];
+    const rows = [['tip-title', where >= 0 ? 'Room air' : where === -2 ? 'Outdoor air' : 'Air in the opening'],
+      ['tip-line', fmt.temp(sim.T[cell]) + ' · ' + (sp < 0.03 ? 'still' : 'moving at ' + fmt.speed(sp))]];
+    rows.push(['tip-line', 'Humidity ' + Math.round(100 * psy.rhOf(sim.T[cell], sim.hum[cell])) + ' % · dew point ' + fmt.temp(psy.dewPoint(sim.hum[cell]), 0)]);
+    if (sim.co2Active) rows.push(['tip-line', 'CO₂ ' + commas(420 + sim.co2[cell]) + ' ppm']);
+    if (sim.smokeActive && sim.smoke[cell] > 0.005) rows.push(['tip-line', 'Smoke ' + sim.smoke[cell].toFixed(2) + ' g/m³']);
+    if (where >= 0 && !erase) rows.push(['tip-hint', 'Click for this room’s size and airflow']);
+    return rows;
+  }
+  let tipKey = '';
+  function updateTip() {
+    const tip = $('tip'), ed = app.editor, c = state.cursor;
+    let rows = null;
+    if (c && ed.last && !ed.drag && !ed.pan && (state.tool === 'select' || state.tool === 'erase') && $('guide').hidden) rows = tipRows(c);
+    if (!rows) { if (!tip.hidden) { tip.hidden = true; tipKey = ''; } return; }
+    rows = rows.filter((r) => r && r[1]);
+    const key = rows.map((r) => r[1]).join('|');
+    if (key !== tipKey) {
+      tipKey = key; tip.textContent = '';
+      for (const [cls, text] of rows) tip.append(el('div', cls, text));
+    }
+    tip.hidden = false;
+    const p = ed.last.p, w = tip.offsetWidth, hgt = tip.offsetHeight;
+    let x = p.sx + 16, y = p.sy + 18;
+    if (x + w > renderer.cssW - 8) x = p.sx - 14 - w;
+    if (y + hgt > renderer.cssH - 8) y = p.sy - 12 - hgt;
+    tip.style.left = Math.max(4, x) + 'px'; tip.style.top = Math.max(4, y) + 'px';
+  }
+
+  function showGuide(show) {
+    $('guide').hidden = !show;
+    // (on a short window the guide scrolls: start it at the top, not at the button that takes the focus)
+    if (show) { $('guideClose').focus({ preventScroll: true }); $('guide').querySelector('.guide-card').scrollTop = 0; }
+    else { try { localStorage.setItem(GUIDE_KEY, '1'); } catch (e) { /* ignore */ } }
+  }
+
+  function updateReadouts(force) {
+    const sim = state.sim; if (!sim) return;
+    const now = performance.now();
+    if (!force && now - lastReadout < 250) return;
+    lastReadout = now;
+    $('clock').textContent = fmt.time(sim.time);
+    $('rate').textContent = state.playing ? (rateEma < 10 ? rateEma.toFixed(1) : commas(rateEma)) + '×' : 'paused';
+    const avg = roomAverage(sim);
+    readEl.rdAvgL.textContent = avg.enclosed ? 'Room air, average' : 'All air, average';
+    setRead('rdAvg', fmt.temp(avg.value));
+    setRead('rdPower', fmt.heat(sim.totalPower || 0));
+    setRead('rdMax', fmt.speed(sim.stats.maxSpeed));
+    const g3 = state.sim3 && state.sim3.gpu && !state.sim3.gpu.lost ? state.sim3.gpu : null;
+    setRead('rdSolver', state.ff ? 'jumping ' + fmt.time(ff.dt) + ' at a time' : stepMsEma.toFixed(1) + ' ms' + (g3 ? ' · graphics card, ' + g3.stats.sweeps + ' sweeps' : state.sim3 ? ' · processor' : ''));
+    readEl.rdSolverL.textContent = state.ff ? 'Fast-forward' : 'Time per step';
+    if (force || now - lastTotals > 600) { lastTotals = now; updateTotals(); }
+    if (liveSel) liveSel();
+    // legend
+    const r = renderer.legendRange(state.layer), l = state.layer;
+    const f = l === 'temp' ? (v) => fmt.temp(v) : l === 'speed' ? (v) => fmt.speed(v) : l === 'smoke' ? (v) => v.toFixed(2) + ' g/m³' : l === 'co2' ? (v) => Math.round(v) + ' ppm' : l === 'rh' ? (v) => Math.round(v) + ' %' : (v) => v.toFixed(2) + ' Pa';
+    // (outdoor air beyond a scale set by the rooms takes the end colour)
+    const offLo = l === 'temp' && state.range.auto && renderer.rangeIndoor && sim.tout < r.lo - 0.5, offHi = l === 'temp' && state.range.auto && renderer.rangeIndoor && sim.tout > r.hi + 0.5;
+    $('legendLo').textContent = (offLo ? '≤ ' : '') + f(r.lo); $('legendHi').textContent = (l === 'smoke' || l === 'co2' || offHi ? '≥ ' : '') + f(r.hi);
+    $('legendMid').textContent = l === 'smoke' ? '' : f((r.lo + r.hi) / 2);
+    if (state.range.auto && l === 'temp') refreshRangeInputs();
+    // under the cursor
+    const c = state.cursor, probe = $('probe');
+    const cell = c ? sim.cellAt(c.x, c.y) : -1;
+    if (cell < 0) probe.textContent = '';
+    else if (sim.solid[cell]) probe.textContent = S.TAGS[sim.tag[cell]] + ' · ' + fmt.temp(sim.T[cell]);
+    else {
+      let s = fmt.temp(sim.T[cell]) + ' · ' + fmt.speed(sim.spd[cell]) + ' · ' + Math.round(100 * psy.rhOf(sim.T[cell], sim.hum[cell])) + ' % RH';
+      if (sim.co2Active) s += ' · CO₂ ' + commas(420 + sim.co2[cell]) + ' ppm';
+      if (sim.smokeActive) s += ' · smoke ' + sim.smoke[cell].toFixed(2) + ' g/m³';
+      probe.textContent = fmt.len(c.x) + ', ' + fmt.len(c.y) + ' · ' + s;
+    }
+    if (!Number.isFinite(sim.stats.maxSpeed) || sim.stats.maxSpeed > 150) {
+      resetSim(); toast('The simulation ran away and was restarted. Try gentler settings.', 5000);
+    }
+  }
+
+  // --- files -----------------------------------------------------------------
+  function saveFile() { download(JSON.stringify(state.scene, null, 1), 'application/json', fileBase() + '.airflow.json'); }
+  function openFile(file) {
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const data = JSON.parse(String(rd.result));
+        if (!data || !Array.isArray(data.walls)) throw new Error('not a layout');
+        loadScene(data); toast('Opened ' + file.name);
+      } catch (e) { toast('That file is not an Airflow Lab layout.', 4000); }
+    };
+    rd.readAsText(file);
+  }
+
+  // --- main loop -------------------------------------------------------------
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dtFrame = Math.min(0.1, Math.max(0.001, (now - lastFrame) / 1000));
+    lastFrame = now;
+    const sim = state.sim;
+    if (!sim || renderer.cssW <= 1) return;
+    if (state.dirty) {
+      const rooms = sim.rooms.length;
+      S.rasterize(state.scene, sim); state.dirty = false;
+      if (state.sim3) {
+        // the 3D grid follows the ceiling height; anything else is taken up as it runs
+        if (S3.grid3(state.scene, state.sim).nz !== state.sim3.nz) make3();
+        else { S3.refresh3(state.scene, sim, state.sim3); S3.mirror(state.sim3, sim, state.slice); }
+      }
+      // a room that was just closed off still holds outdoor air
+      if (sim.rooms.length > rooms) toast('New room. Press Restart to fill it with air at the indoor start temperature.', 4500);
+      if (state.sel && state.sel.type === 'room') { if (getSelected()) renderSel(); else select(null); }
+      else if (selSignature() !== selShown) renderSel();
+    }
+    let simmed = 0;
+    if (state.playing) {
+      S.applyWeather(state.scene, sim);   // the weather for this moment of the run
+      const t0 = performance.now(), tStart = sim.time;
+      const sample = () => { if (sim.time + 1e-9 >= rec.next) { recSample(); rec.next = sim.time + rec.interval; } };
+      const s3 = state.sim3;
+      if (s3 && state.ff) {
+        // fast-forward in 3D air: the same cycle as the flat model's, with the 3D solver
+        while (performance.now() - t0 < BUDGET_MS) {
+          if (ff.spin < 0) { S3.ffBegin3(state.scene, sim, s3, ff.dt); ff.spin = S3.FF_SPIN3; }
+          if (ff.spin > 0) { sample(); s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; ff.spin--; }
+          else { ff.dt = S3.ffEnd3(s3, ff.dt); sim.time = s3.time; ff.spin = -1; sample(); break; }
+        }
+        S3.mirror(s3, sim, state.slice);
+      } else if (s3) {
+        // 3D air: its own, longer step; the slice is copied to the flat picture once per frame
+        S3.weather3(sim, s3);
+        acc += dtFrame * state.speed;
+        let n = 0;
+        while (acc >= S3.DT3) {
+          sample();
+          S.control(s3, S3.DT3);
+          s3.step(S3.DT3); sim.time = s3.time; acc -= S3.DT3; n++;
+          if (performance.now() - t0 > BUDGET_MS) break;
+        }
+        if (acc > 2 * S3.DT3) acc = 2 * S3.DT3;
+        if (n) { stepMsEma += ((performance.now() - t0) / n - stepMsEma) * 0.1; S3.mirror(s3, sim, state.slice); }
+      } else if (state.ff) {
+        // fast-forward: a short run of normal steps to gather the air flow, then one long
+        // step of heat and moisture with that flow, over and over
+        while (performance.now() - t0 < BUDGET_MS) {
+          if (ff.spin < 0) { S.ffBegin(sim, ff.dt, state.scene); ff.spin = S.FF_SPIN; }
+          if (ff.spin > 0) { sample(); sim.step(DT); sim.addMean(); ff.spin--; }
+          else { ff.dt = S.ffEnd(sim, ff.dt); ff.spin = -1; sample(); break; }
+        }
+      } else {
+        acc += dtFrame * state.speed;
+        let n = 0;
+        while (acc >= DT) {
+          sample();
+          S.control(sim, DT);
+          sim.step(DT); acc -= DT; n++;
+          if (performance.now() - t0 > BUDGET_MS) break;
+        }
+        if (acc > 2 * DT) acc = 2 * DT;   // cannot keep up: run as fast as the budget allows
+        if (n) stepMsEma += ((performance.now() - t0) / n - stepMsEma) * 0.1;
+      }
+      simmed = sim.time - tStart;
+      energyJ += elecW * simmed;
+      if (simmed > 0) chartRefresh(false);
+    }
+    rateEma += (simmed / dtFrame - rateEma) * 0.05;
+    const dtVis = state.playing ? Math.min(0.2, dtFrame * rateEma) : 0;
+    if (state.view3d) { renderer.prepare(state); view3d.frame(dtFrame, dtVis); }
+    else if (state.cutView) { renderer.prepare(state); cutView.frame(dtFrame, dtVis); }
+    else renderer.draw(app, dtFrame, dtVis);
+    updateReadouts(false);
+    updateTip();
+  }
+
+  // --- pop-ups for buttons -----------------------------------------------------
+  // data-tip="Name (K)|What it does": shown beside the button after a short pause.
+  let uiTimer = 0, uiFor = null;
+  function hideUiTip() { clearTimeout(uiTimer); uiFor = null; $('uitip').hidden = true; }
+  function showUiTip(target) {
+    const tip = $('uitip'), [head, text] = target.dataset.tip.split('|');
+    tip.textContent = '';
+    const m = /^(.*) \((.)\)$/.exec(head), title = el('div', 'tip-title', m ? m[1] : head);
+    if (m) title.append(el('span', 'tip-key', 'key ' + m[2]));
+    tip.append(title);
+    if (text) tip.append(el('div', 'tip-line', text));
+    tip.hidden = false;
+    const r = target.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    let x, y;
+    if (target.closest('#tools')) { x = r.right + 8; y = r.top + r.height / 2 - h / 2; }
+    else { x = r.left + r.width / 2 - w / 2; y = r.bottom + 8; if (y + h > innerHeight - 6) y = r.top - h - 8; }
+    tip.style.left = Math.max(6, Math.min(innerWidth - w - 6, x)) + 'px';
+    tip.style.top = Math.max(6, Math.min(innerHeight - h - 6, y)) + 'px';
+  }
+  document.addEventListener('pointerover', (e) => {
+    const t = e.target.closest && e.target.closest('[data-tip]');
+    if (t === uiFor) return;
+    hideUiTip();
+    if (t) { uiFor = t; uiTimer = setTimeout(() => { if (uiFor === t && document.contains(t)) showUiTip(t); }, 350); }
+  });
+  document.addEventListener('pointerdown', hideUiTip, true);
+  document.addEventListener('keydown', hideUiTip, true);
+
+  // --- wiring ----------------------------------------------------------------
+  const app = {
+    state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected,
+    removeItem, removeSelected, toggleSelected, duplicateSelected, nudgeSelected, rotateSelected, canAddSensor,
+    setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,
+    ductWidth, ductLook, ductLabel, registerLook, suppliesByDuct, set3d, fitAny, setShow, toolPicked, cutChanged,
+    roomStatsOf: (r) => roomStats(r), refreshSel: () => renderSel(),
+    humidWork: (d) => { const hu = hunitOf(d); return hu ? hu.frac : 0; },      // how hard a humidifier or dehumidifier is working, 0 to 1
+    selectedRoom: () => { const g = state.sel && state.sel.type === 'room' ? getSelected() : null; return g ? g.room : -1; },
+  };
+  app.onSensorPlaced = () => { setDock(true); };
+  app.editor = new window.AirEditor.Editor(app, canvas);
+  view3d = new window.AirView3D.View3D($('view3d'), $('view3dLabels'), app);
+  cutView = new window.AirCutView.CutView($('viewCut'), app);
+  app.view3d = view3d; app.cutView = cutView;
+  app.frame = frame;       // one turn of the main loop (for checking the page while it is not on screen)
+  window.Lab = app;
+
+  $('tools').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { app.editor.cancel(true); toolPicked(b.dataset.tool); setTool(b.dataset.tool); } });
+  $('viewSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b && !b.disabled) setShow(b.dataset.show); });
+  $('btnPlay').addEventListener('click', () => setPlaying(!state.playing));
+  $('btnReset').addEventListener('click', resetSim);
+  $('speedSeg').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    state.ff = b.dataset.speed === 'ff';
+    state.speed = state.ff ? 'ff' : parseFloat(b.dataset.speed);
+    ff.dt = 5; ff.spin = -1; acc = 0;
+    refreshTop(); updateReadouts(true);
+  });
+  $('unitSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setUnits(b.dataset.units); });
+  $('btnUndo').addEventListener('click', undo);
+  $('btnRedo').addEventListener('click', redo);
+  $('btnSave').addEventListener('click', saveFile);
+  $('btnOpen').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) openFile(f); e.target.value = ''; });
+  const exSel = $('examples');
+  { const o = el('option', null, 'Examples…'); o.value = ''; exSel.append(o); }
+  for (const ex of S.EXAMPLES) { if (ex.hidden) continue; const o = el('option', null, ex.label); o.value = ex.id; exSel.append(o); }
+  exSel.addEventListener('change', () => {
+    const ex = S.EXAMPLES.find((x) => x.id === exSel.value);
+    exSel.value = '';
+    if (ex) { loadScene(ex.build()); setPlaying(true); setLayer(ex.layer || 'temp'); if (ex.view) setShow(ex.view); }
+  });
+  $('layerChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setLayer(b.dataset.layer); });
+  $('chkParticles').addEventListener('change', (e) => { state.particles = e.target.checked; renderer.clearTrails(); savePrefs(); refreshLegendHelp(); });
+  $('chkLabels').addEventListener('change', (e) => { state.labels = e.target.checked; savePrefs(); });
+  $('chkDims').addEventListener('change', (e) => { state.dims = e.target.checked; savePrefs(); });
+  $('chkAuto').addEventListener('change', (e) => {
+    state.range.auto = e.target.checked;
+    if (!state.range.auto) { state.range.lo = renderer.range.temp.lo; state.range.hi = renderer.range.temp.hi; }
+    refreshRangeInputs();
+  });
+  for (const id of ['rangeLo', 'rangeHi']) {
+    $(id).addEventListener('change', () => {
+      const k = CONV.temp(), lo = k.from(parseFloat($('rangeLo').value)), hi = k.from(parseFloat($('rangeHi').value));
+      if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) { state.range.lo = lo; state.range.hi = hi; }
+      refreshRangeInputs();
+    });
+  }
+  $('zoomIn').addEventListener('click', () => { if (state.view3d) view3d.zoom(1 / 1.3); else if (state.cutView) cutView.zoom(1.3); else zoomAt(renderer.cssW / 2, renderer.cssH / 2, 1.3); });
+  $('zoomOut').addEventListener('click', () => { if (state.view3d) view3d.zoom(1.3); else if (state.cutView) cutView.zoom(1 / 1.3); else zoomAt(renderer.cssW / 2, renderer.cssH / 2, 1 / 1.3); });
+  $('zoomFit').addEventListener('click', fitAny);
+  $('dockToggle').addEventListener('click', () => setDock(!state.dockOpen));
+  $('chartChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setChartQ(b.dataset.q); });
+  $('btnAddSensor').addEventListener('click', () => { app.editor.cancel(true); setTool('sensor'); if (state.tool === 'sensor') setDock(true); });
+  $('btnCsv').addEventListener('click', saveCsv);
+  $('noteClose').addEventListener('click', () => { state.noteHidden = true; refreshNote(); });
+  $('btnHelp').addEventListener('click', () => showGuide(true));
+  $('guideClose').addEventListener('click', () => showGuide(false));
+  $('guide').addEventListener('pointerdown', (e) => { if (e.target === $('guide')) showGuide(false); });
+  // while the guide is open, Esc and Enter close it and nothing reaches the editor
+  window.addEventListener('keydown', (e) => {
+    if ($('guide').hidden) return;
+    e.stopImmediatePropagation();
+    if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showGuide(false); }
+  }, true);
+  {
+    // colour key in the guide, straight from the definitions so it cannot drift
+    const key = $('guideKey');
+    const add = (color, text) => { const row = el('div'); const sw = el('i'); sw.style.background = color; row.append(sw, el('span', null, text)); key.append(row); };
+    add(S.MATERIALS.insulated.color, 'Wall');
+    add('#8fc7f2', 'Window');
+    add('#b98b5c', 'Door');
+    add('#3a424c', 'Vent');
+    for (const k in S.DEVICES) add(k === 'sensor' ? PALETTE[0] : S.DEVICES[k].color, S.DEVICES[k].label);
+  }
+  // a list that was just used should not keep the keyboard either, or the tool keys stop working
+  document.addEventListener('change', (e) => { if (e.target && e.target.tagName === 'SELECT') e.target.blur(); });
+  // a clicked button should not keep the keyboard (Space is play / pause)
+  document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('button'); if (b) b.blur(); });
+
+  // --- start -----------------------------------------------------------------
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
+    if (p.units === 'us' || p.units === 'metric') state.units = p.units;
+    if (LAYERS.includes(p.layer)) state.layer = p.layer;
+    if (typeof p.particles === 'boolean') state.particles = p.particles;
+    if (typeof p.labels === 'boolean') state.labels = p.labels;
+    if (typeof p.dims === 'boolean') state.dims = p.dims;
+    if (QS.includes(p.chartQ)) state.chartQ = p.chartQ;
+    if (typeof p.dockOpen === 'boolean') state.dockOpen = p.dockOpen;
+    if (['ghost', 'solid', 'off'].includes(p.roofShow)) state.roofShow = p.roofShow;
+    if (typeof p.shadows === 'boolean') state.shadows = p.shadows;
+    if (typeof p.cloud === 'boolean') state.cloud = p.cloud;
+    if (typeof p.wallsFade === 'boolean') state.wallsFade = p.wallsFade;
+    if (typeof p.gpu3 === 'boolean') state.gpu3 = p.gpu3;
+    // (the 3D view always starts off: it is switched on with its button)
+  } catch (e) { /* ignore */ }
+  $('chkParticles').checked = state.particles;
+  $('chkShadows').checked = state.shadows;
+  $('chkShadows').addEventListener('change', (e) => { state.shadows = e.target.checked; savePrefs(); });
+  $('chkCloud').checked = state.cloud;
+  $('chkCloud').addEventListener('change', (e) => { state.cloud = e.target.checked; savePrefs(); });
+  $('chkFade').checked = state.wallsFade;
+  $('chkFade').addEventListener('change', (e) => { state.wallsFade = e.target.checked; savePrefs(); });
+  $('chkLabels').checked = state.labels;
+  $('chkDims').checked = state.dims;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); } catch (e) { saved = null; }
+  {
+    const r = stage.getBoundingClientRect();
+    if (r.width > 2 && r.height > 2) renderer.resize(r.width, r.height);
+  }
+  loadScene(saved && Array.isArray(saved.walls) ? saved : S.EXAMPLES[0].build());
+  setPlaying(true);
+  setLayer(state.layer);
+  setSeg($('chartChips'), 'q', state.chartQ);
+  refreshTool();
+  let seenGuide = false;
+  try { seenGuide = localStorage.getItem(GUIDE_KEY) === '1'; } catch (e) { /* ignore */ }
+  if (!seenGuide) showGuide(true);
+  requestAnimationFrame((t) => { lastFrame = t; requestAnimationFrame(frame); });
+})();

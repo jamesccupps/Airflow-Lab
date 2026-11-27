@@ -1,0 +1,174 @@
+# Airflow Lab
+
+[![Tests](https://github.com/jamesccupps/Airflow-Lab/actions/workflows/tests.yml/badge.svg)](https://github.com/jamesccupps/Airflow-Lab/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+**[▶ Open it in your browser](https://jamesccupps.github.io/Airflow-Lab/app/)**: nothing to install ·
+[Website](https://jamesccupps.github.io/Airflow-Lab/)
+
+A sandbox for the physics of a building. Draw rooms, put in the things that heat,
+cool and move air, pick the weather, and watch what happens: where the warm air
+goes, which room stays cold, why the attic is hot, where an ice dam forms.
+
+The picture is a live simulation in real units, not an animation. It runs
+entirely in the browser: no install, no account, no build step, and nothing you
+draw is sent anywhere.
+
+![A house under snow in 3D: warm rooms, the air in the attic, snow and ice on the roof](docs/house-3d.png)
+
+| The air through a room | Ducts sized and balanced |
+| --- | --- |
+| ![A radiator under a cold window: its warm plume rising to the ceiling, drawn through the room in 3D](docs/radiator-3d.png) | ![A ducted house in the floor plan, with the air handler's static pressure, CFM and supply temperature](docs/ducts-plan.png) |
+| **A cut through the building** | **Smoke, CO₂ and humidity** |
+| ![The Side view: an upright cut through the house, with the attic, the ceiling insulation and the snow to scale](docs/side-view.png) | ![Smoke from a range rising and leaving through a high opening](docs/kitchen-smoke.png) |
+
+## What you can do
+
+- **Draw a building.** Walls in twelve constructions and glass in four, each
+  with its real R-value; windows, doors and vents at their own heights. In feet
+  and inches or in metres. Select, move, turn, duplicate, undo.
+- **Put things in it.** Heater, air conditioner, heat pump, baseboard, heated
+  floor, wood stove, fans and a ceiling fan, supply and exhaust vents,
+  humidifier and dehumidifier, people, a range, a server rack, appliances.
+  Heating and cooling run on thermostats you set.
+- **Run ducts.** An air handler with supply and return runs, tees, registers
+  and return grilles, dampers and a filter. Round sizes are picked for you or
+  set by hand; the program works out the CFM, speed and pressure drop of every
+  run.
+- **Put a roof on it.** Gable, hip, shed or flat, with a pitch, eaves, attic
+  vents and ceiling insulation.
+- **Set the weather.** Outdoor temperature, wind, humidity and sun; a day and
+  night cycle; snowfall and rain; or recorded readings in a layout file,
+  followed point by point.
+- **See it three ways.** A floor plan, a side view (an upright cut you can drag
+  across the building) and 3D are three views of the same building. In 3D the
+  air is drawn through the rooms, so a plume is a plume.
+- **Measure.** Sensors with a live chart and a CSV file; each room's square
+  feet, CFM, air changes and heat loss; estimated watts and kWh; colours for
+  temperature, air speed, humidity, smoke, CO₂ and pressure.
+- **Skip ahead.** Fast-forward covers hours of building time in seconds.
+
+Ten example layouts are in the **Examples** list: a radiator under a cold
+window, a ducted house, a house under snow with ice dams, a summer attic, a
+smoky kitchen, a server room and more. Point at anything for what it is and its
+reading; the **Guide** button explains the rest.
+
+## What it models
+
+- **Air.** Incompressible flow on a staggered grid: the air is carried along
+  its own motion (semi-Lagrangian with a MacCormack correction), warm air is
+  lifted by buoyancy, a Smagorinsky model supplies the turbulence the grid
+  cannot resolve, and a pressure solve makes the flow add up. Flat (a floor
+  plan's worth of air, 4 in cells) or in **3D** (floor to ridge, 8 in cells, or
+  4 in on a fast graphics card).
+- **3D air on the graphics card.** The work done on every cell runs as WebGL2
+  shader passes, about four times faster than on the processor; walls, heat
+  stores, equipment and the roof stay in JavaScript. The two are checked
+  against each other, and the page falls back to the processor where the
+  browser cannot do it.
+- **Heat.** Conduction through walls, glass, ceilings and roofs by their
+  R-values; heat stored in walls, floors, ceilings and furnishings, so rooms
+  warm and cool at a realistic pace; coils, blowers, people and appliances.
+- **Moisture.** Humidity carried by the air, relative humidity and dew point,
+  condensation and frost on cold glass and walls, moisture from people and
+  cooking, humidifiers and dehumidifiers with their latent heat.
+- **Sun and sky.** Sun on each wall and roof slope by how squarely it faces
+  the sun, through glass onto the floor where the sun's height throws it, and
+  heat lost to a clear night sky.
+- **Roofs, attics and snow.** An attic whose air moves (it is part of the 3D
+  air) with real vent openings; snow that lies on the roof and insulates it,
+  melts from underneath where the deck is warm, runs down the slope and
+  refreezes into ice over the cold eaves.
+- **Ducts.** A pressure balance the way a duct designer does it: Darcy-Weisbach
+  friction with the Colebrook factor, fitting losses, the filter and the
+  blower's curve. Duct heat lost through the duct skin goes into the air the
+  duct runs through, so a bare duct in a cold attic warms the attic.
+- **Tracers.** Smoke and CO₂ ride with the air, through rooms and ducts.
+
+## How far to trust it
+
+Every piece is checked against a known answer before it counts as done:
+176 checks run on every change (`npm test`), among them the energy books of a
+sealed box, heat through a wall against the hand sum, the textbook two-way flow
+through an open doorway, an attic's temperature against a hand balance, and the
+roof's books of heat and water.
+
+It is still a model on a coarse grid, and best for seeing *why* and comparing
+*this against that*. Known limits:
+
+- **Rooms in 3D air come out 8 to 24% larger than drawn**, because walls there
+  have no thickness.
+- **Still rooms in the flat model lose about 12% too little heat** on the fine
+  grid; a room's heat loss otherwise comes within 5% of a hand sum.
+- **Fast-forward trades detail for speed.** It holds the air flow while heat
+  and moisture jump ahead: the balance is kept, fine detail in the air is lost,
+  and a room reads about 2 °F cooler during a fast warm-up.
+- **Attic vents are whole cell faces**, so a small attic is vented a little
+  too well. With flat air an attic is one temperature.
+- **Eaves do not shade the windows**, and one part of a roof does not shade
+  another.
+- **The floor loses nothing** to the ground or a crawl space.
+- **Electricity is an estimate** of watts and kWh per device. There are no
+  circuits yet.
+- **One storey**, and one roof shape over the whole building.
+
+It is a tool for learning and exploring. Verify independently before sizing
+equipment or changing a real building. The [roadmap](ROADMAP.md) lists what is
+built, what is next and every known limit.
+
+## Run it
+
+**Online:** [jamesccupps.github.io/Airflow-Lab/app/](https://jamesccupps.github.io/Airflow-Lab/app/).
+Layouts are kept in your browser and in the files you save with **Save**.
+
+**On your own computer:** download or clone this repository, then
+
+- Windows: double-click **Start Airflow Lab.cmd**, or
+- anywhere: `node serve.mjs` and open <http://localhost:5180/>.
+
+Both need [Node.js](https://nodejs.org/) 20 or newer, only to hand the files to
+the browser (a page opened straight from disk is not allowed to load its 3D
+drawing library). Any other static file server works too. Nothing is installed
+and there is no build step.
+
+**Browser:** made and tested in Chrome and Edge on a desktop; other current
+browsers should work. The 3D view and 3D air on the graphics card need WebGL2;
+without it the floor plan and Side view still work and 3D air runs on the
+processor. It is built for a mouse and a wide screen, not for a phone.
+
+## For developers
+
+```bash
+npm test          # the four check files below, one after another (a few minutes)
+npm run shots     # retake the pictures in docs/ from the real page (needs Chrome or Edge)
+```
+
+- `js/sim.js`, `js/sim3.js`: the air and heat solvers, flat and 3D. No DOM:
+  they run in Node for the checks.
+- `js/gpu3.js`: the 3D solver's per-cell work as WebGL2 passes.
+- `js/scene.js`, `js/scene3.js`: the layout (walls, openings, devices) and the
+  step that turns it into a grid; the example layouts.
+- `js/ducts.js`, `js/roof.js`: the duct network; the roof, attic, snow and ice.
+- `js/render.js`, `js/cutview.js`, `js/view3d.js`, `js/cloud3d.js`,
+  `js/models3d.js`, `js/elevation.js`: the floor plan, the Side view, the 3D
+  view, the air drawn through the rooms, and the equipment's shapes.
+- `js/editor.js`, `js/app.js`, `js/chart.js`: tools, panels and the chart.
+- `test/*.test.js`: the checks, run with plain `node`. `test/gpu.browser.js`
+  checks the graphics-card solver against the processor solver and runs in the
+  page's console.
+
+Everything is plain JavaScript loaded by `index.html`, in SI units inside and
+US or metric on screen. [CLAUDE.md](CLAUDE.md) has the notes for working on it.
+
+## Credits
+
+- [three.js](https://threejs.org/) (MIT) draws the 3D view. A copy is in
+  `lib/three` with its licence.
+- The methods are the standard ones: stable-fluids advection with a MacCormack
+  correction, the Smagorinsky eddy viscosity, incomplete-Cholesky conjugate
+  gradients for pressure, Darcy-Weisbach and Colebrook for ducts, and ASHRAE's
+  stack and wind formulas for attic vents.
+
+## License
+
+[MIT](LICENSE)

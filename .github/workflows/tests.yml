@@ -1,0 +1,37 @@
+# The physics checks: every file in test/ that runs in Node, on Linux and Windows, with the oldest Node the
+# project supports and the current one. Nothing is installed: the simulation has no dependencies.
+# (test/gpu.browser.js checks the graphics-card solver and needs a browser; it is run by hand, see CLAUDE.md.)
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["20", "24"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Things you can place
+        run: node test/devices.test.js
+      - name: Ceilings, roofs and attics
+        run: node test/roof.test.js
+      - name: Flat air and heat
+        run: node test/physics.test.js
+      - name: 3D air
+        run: node test/physics3d.test.js

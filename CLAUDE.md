@@ -1,0 +1,93 @@
+# Airflow Lab: notes for working on it
+
+A building-physics sandbox that runs in the browser: draw a building, put equipment in it, pick the weather, watch
+the air, heat, moisture, sun and snow. Plain JavaScript loaded by `index.html`, no build step, no packages. The
+README says what it does and how far to trust it; `ROADMAP.md` is the list of what is built, what is next and every
+known limit. This file is what to keep in mind when changing or publishing it.
+
+## The rules that come first
+
+- **Real equations, real units, and a check before it counts as done.** Every piece of physics gets a check against
+  a known answer (a hand sum, a textbook case, a balance of joules or grams) in `test/`. A feature without one is
+  not finished. Keep all four Node files passing after any change to a solver.
+- **Nothing leaves the browser.** No analytics, no web fonts, no CDN scripts, no requests at all beyond the page's
+  own files. three.js is a copy in `lib/three`.
+- **One building, three views.** Floor plan, Side view and 3D show the same thing from the same numbers. A feature
+  that shows in one view shows in all three, and things look like what they are.
+- **Read `ROADMAP.md` first**, add new work to it, and move items to "Built and checked" as they are finished,
+  with the limits that remain.
+
+## Commands
+
+- Run: `node serve.mjs` (http://localhost:5180/), or `Start Airflow Lab.cmd` on Windows (port 5190). The page needs
+  an http address: opened from disk, the browser will not load the three.js module.
+- Checks: `npm test`, or one file at a time: `node test/devices.test.js`, `node test/roof.test.js`,
+  `node test/physics.test.js`, `node test/physics3d.test.js`. They take minutes and use a whole core: run them in
+  the background, at low priority, never two at once.
+- The graphics-card solver cannot run in Node. Check it in the page: load `test/gpu.browser.js` with a script tag
+  from the console, then `await gpuCheck.all()`.
+- Pictures: `npm run shots` retakes `docs/*.png` and `site/images/social-preview.png` from the real page in a
+  browser without a window (`tools/shots.mjs`, `tools/social-card.html`).
+
+## How it is built
+
+- **Inside, everything is SI** (metres, seconds, kilograms, watts, degrees C). On screen, US units are the default
+  (°F, feet and inches, CFM, BTU/h) with a metric switch. A layout lives on the grid that matches its units: 4 in
+  cells in feet, 10 cm cells in metric, the same 128 × 80 cells, so switching units rescales it cell for cell.
+  Keep designed sizes whole grid units and defaults round US numbers.
+- `js/sim.js`: the flat solver. Staggered grid, semi-Lagrangian advection with a MacCormack correction,
+  Smagorinsky viscosity, MIC(0) conjugate gradients for pressure, conservative van Leer transport of heat,
+  moisture, smoke and CO2, conduction with film coefficients. No DOM: it runs in Node.
+- `js/sim3.js` + `js/scene3.js`: 3D air for a floor plan, on cells twice the flat size. Walls have no thickness:
+  a wall is a set of cell faces air cannot cross, each with the wall's resistance and a lump of its heat capacity.
+  The flat solver object stays alongside as the "slice": one height of the 3D air is copied into it every frame,
+  so the flat picture, the sensors and the panels keep working.
+- `js/gpu3.js`: the per-cell work of a 3D step as WebGL2 passes (advection, red-black SOR pressure, scalar
+  transport). `Sim3` stays the master and everything that touches a few cells stays in JavaScript. Single precision
+  puts a floor under the divergence: do not tighten its tolerance.
+- `js/scene.js`: the layout (walls, openings, devices, ducts, roof, weather), materials with R-values, thermostat
+  control, room readings and the example layouts. `rasterize` turns a layout into a grid.
+- `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice
+  and meltwater of a building drawn from above. The air solvers hand the roof joules and get temperatures back, so
+  the books balance.
+- With 3D air and a roof, the attic is part of the air: the grid goes on above the ceiling (`nzR` levels to the
+  ceiling, more above). Attics are numbered after the real rooms: anything that loops over `s3.rooms` and means
+  rooms people live in must stop at `s3.atticBase`.
+- Drawing: `js/render.js` (floor plan), `js/cutview.js` + `js/elevation.js` (Side view), `js/view3d.js` +
+  `js/models3d.js` + `js/cloud3d.js` (3D: the building, the equipment, the air through the rooms). Nothing in
+  these changes the simulation.
+- `js/editor.js` (tools), `js/app.js` (panels, the main loop, saving), `js/chart.js` (sensor chart).
+- Traps met so far: a sloped roof is stair-steps on the grid, so anything lying on it must cover the upright step
+  faces too; heat absorbed at a surface is split between the solid and the air at its face, never put at the
+  centre of an insulating cell; a wall test must classify cell centres by side of the wall line, or slanted walls
+  leak; never add non-object keys to `renderer.range`.
+
+## Looking at changes
+
+- Judge the page from full-size pictures of real states (`npm run shots`, or the same helpers pointed at the state
+  in question), in all three views, with flat air and 3D air.
+- Test the path a click takes: load examples through the Examples list, change settings through their controls,
+  and let the page's own loop run (the thermostats run there, not in `sim.step`). `window.Lab` is the app;
+  `Lab.frame(t)` is one turn of the main loop for a page whose own loop is not running.
+- After interface changes, load every example in every view and colour layer once and read the console.
+
+## Publishing
+
+- The site is `https://jamesccupps.github.io/Airflow-Lab/`: the project page from `site/`, the pictures from
+  `docs/`, and the app itself under `app/`, put together by `.github/workflows/pages.yml` on every push to main
+  that touches them. There is nothing to build.
+- The version is in two places: `package.json` and the Guide's last line in `index.html` (`#appVersion`). Bump
+  both, update the README and the roadmap, retake the pictures when the screens changed, commit, push, and wait
+  for the Tests workflow on all four jobs.
+- A release is an annotated tag `vX.Y.Z` and a GitHub release titled `Airflow Lab X.Y.Z` with
+  `Airflow-Lab.zip` attached (`git archive --format=zip --prefix=Airflow-Lab/ -o Airflow-Lab.zip vX.Y.Z`).
+- Keep the project page's SEO tags when editing it (title up to 60 characters, description up to 160, canonical,
+  `og:*`, theme-color, image sizes) and its "More tools" section.
+- three.js is updated by hand: replace the files in `lib/three` (with its LICENSE) from the same release, then
+  look at every example in 3D.
+
+## Style
+
+Plain words in the page, the README and messages: short sentences, say what a control does and what a number
+means, no jargon where a plain word will do. Commits are made as
+`James <148652101+jamesccupps@users.noreply.github.com>`.

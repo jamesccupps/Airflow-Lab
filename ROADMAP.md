@@ -1,0 +1,131 @@
+# Airflow Lab: the roadmap
+
+The goal is one complete building simulation: air, heat, weather, water, electricity, and the equipment that ties them together, with a clear interface and things that look like what they are.
+
+Every piece gets the same treatment as what is built so far: real equations, real units, and a check against a known answer before it counts as done.
+
+## Built and checked
+
+- Drawing: walls, rooms, windows, doors; select, move, turn, duplicate, undo; feet and inches or metres
+- Air and heat: wind, buoyancy, fans, vents, conduction through walls and glass, turbulence model
+- Construction: twelve wall types and four glass types with real R-values
+- Equipment: heater, cooler, fan, supply, exhaust, heat pump, air handler (single unit), thermostats
+- Measuring: sensors with a live chart, room square feet and cubic feet, CFM, air changes, heat loss
+- Electricity: estimated watts, amps and kWh per device and in total (estimates only, no circuits)
+- Two views: floor plan and side view
+- Fast-forward: hours of building time in seconds (air run briefly, then heat and moisture jump ahead with that air flow held)
+- Humidity: moisture carried by the air, relative humidity and dew point, condensation and frost on cold surfaces, moisture from people and cooking, supply-air humidity
+- Exhaust set in an outside wall pulls from the room and blows outdoors; a sealed room that is exhausted draws outdoor air in through its shell
+- Sizes on the picture (every wall's length) and a measure tool
+- Attic and roof weather (side view): snow that lies on the roof and insulates it, snowfall and rain, melting from underneath where the roof is warm, meltwater running down the true roof slope, refreezing into ice at cold eaves, water pooling behind the ice, runoff
+- Vents (soffit, ridge, attic) as their own kind of opening
+- Moving effects: warm and cool air leaving units, smoke, meltwater beads, drips, falling snow, rain with splashes
+- Sun: rays traced across the picture; walls and roofs absorb it, glass passes its share to the floor inside, snow reflects most of it; roofs can lose heat to a clear night sky
+- Weather that changes: a day-and-night cycle (temperature swing, sun crossing the sky) and recorded readings followed point by point
+- Heat stored by floors, ceilings and furnishings (light, medium, heavy), so rooms warm and cool at a realistic pace
+- Outdoor air that stays at the weather's temperature and humidity
+- Ducts: runs drawn point to point from an air handler's supply side and return side, tees, registers and return grilles; round sizes picked by the program (0.08 in. of water per 100 ft) or set by hand; sheet metal or flex; dampers; filter; blower speed
+- Duct air flow from a pressure balance: Darcy-Weisbach friction with the Colebrook factor, fitting losses, and the blower's curve; CFM, speed and pressure drop for every run, static pressure for the system
+- Duct heat: return air mixed by flow, coil and blower heat, heat lost through the duct skin by insulation level, into the air the duct passes through or to the outdoors; moisture, smoke and CO2 ride along
+- A return-side register placed outdoors works as a fresh-air intake; supply air sent to a room with no way back is pushed out through the walls and shown
+- Thermostats in fast-forward allow for the heat floors and furnishings are still soaking up, so rooms settle on the set point without overshooting; a ducted unit can read any sensor
+- A 3D view (the 3D button): a floor plan shown as rooms with standing walls, windows and doors cut in, equipment at its real height and ducts above the ceiling; a side view shown as the slice pushed back into the picture, with snow, ice and meltwater on the roof. Turn, slide and zoom it; click a thing for its settings. Drawn with three.js (in `lib/three`, MIT licence)
+- 3D air for floor plans (Conditions, "Air moves: In 3D"): air that also moves up and down, on cells twice the flat size (8 in), floor to ceiling. Walls are faces that stop air and pass heat at their R-value, with their heat capacity; windows, doors and vents sit at their own heights; devices, thermostats, ducts with ceiling registers, wind, smoke and CO2 carry over; the ceiling loses heat by its insulation. The flat picture, the sensors and the floor of the 3D view show a slice at a chosen height; rooms report floor and ceiling temperatures
+- One building, three views (layouts drawn from above): Floor plan, Side view and 3D show the same thing. The Side view is an upright cut along a dashed line in the floor plan (drag the line, or set it under Show); it shows the walls it crosses with their windows and doors at their heights, the far wall of each room, equipment, ducts above the ceiling, and the air in that plane (layered, with 3D air). Things can be picked there and dragged up and down
+- Heights: every window, door, vent and device has a bottom (and top) above the floor that can be typed in or dragged in the Side view; the 3D view and 3D air use the same numbers. Registers can be set in the ceiling or the floor
+- Sensors read the air where they are drawn: at their own height in 3D air, and from the cells they touch (not a wall beside them) in flat air
+- Controls: dragging empty space moves the view; a device picked on the left can be placed in the floor plan, the Side view (at the height clicked) or 3D (on the floor); Erase works in all three; keys 1, 2, 3 switch views
+- More things to place: baseboard heater, heated floor (its heat goes into the floor's store), wood stove (heat, and room air up the chimney that outdoor air replaces), ceiling fan (3D air and side view), dehumidifier and humidifier (on a humidity setting, with the water and its latent heat accounted for), and a general appliance
+- Review of 2026-11-26: every example run in every view and colour layer with flat and 3D air; Save, Open and CSV tested; a still room's heat loss checked against a hand sum (the flat model lost 20% too little and now comes within 5%, by giving still air the mixing real room air has); the colour scale is set by the rooms' air so differences between rooms show
+- Ceilings: every room of a floor plan loses heat up through its ceiling by its insulation (R-38, R-19, none, or a heated room above), with flat air as well as 3D air. With no roof drawn it goes to the outdoor temperature
+- Roofs and attics on the building drawn from above (Conditions, "Roof"): gable, hip, shed or flat, with pitch, ridge direction and eaves. The roof follows the outline of the rooms. Each closed-in part has an attic with its own air temperature: heat in through the ceiling and from ducts, out through the roof deck, the end walls and the vents (flow from wind and from the attic being warmer than outdoors). A flat roof sits on the ceiling's insulation with no attic
+- Weather on that roof: snow lying on it and insulating it, snowfall and rain, melting from underneath where the deck is warm and from above in sun or thaw, meltwater running down the slope, refreezing into ice over the cold eaves, pooling behind the ice, run-off; sun on each slope by how squarely it faces the sun; loss to a clear sky; a sun-baked bare roof sheds heat faster than the still-air film (more radiation, rising air)
+- The roof in every view: in 3D as a roof with snow and ice on it (see-through, shown or hidden, under Show); in the Side view as the roof line, the attic in the colour of its temperature, the ceiling insulation to scale and the snow, ice and water to scale; in the floor plan as a dashed outline with what lies on the eaves. Click it for attic temperature, vent flow, heat flows, snow, ice and meltwater
+- A sensor dragged above the ceiling in the Side view reads the attic; a duct can be set to run through the attic, which then gets the heat it loses
+- 3D air, second round: humidity carried by the air, condensation and frost on cold glass and walls (shown on the floor plan), humidifier and dehumidifier; sun through glass onto the floor where the sun's height throws it, and onto the outside walls that face it; fast-forward (the air run briefly, then one long step of heat, moisture and tracers with that flow held, walls and floor stores solved along with the air)
+- 3D air on the graphics card (`js/gpu3.js`, WebGL2): the work done on every cell (moving the velocity, the pressure solve, moving temperature, humidity, smoke and CO2) runs as shader passes; walls, stores, devices, ducts, condensation and the roof stay in JavaScript. Same equations as the processor solver, checked against it side by side: the same doorway flow, the same room temperature, flow within half a percent. About 4 times faster on the 8 in grid (6 ms a step against 25 to 45), and it makes a fine grid usable: 4 in cells, 246,000 of them, at about 32 ms a step. Chosen under Conditions ("Air moves: In 3D, fine" and "3D air runs on"); falls back to the processor where the browser cannot do it
+- Looks in 3D (`js/models3d.js`, 2026-11-27): every kind of equipment is drawn as what it is, filling the same box the simulation gives it: a finned radiator, an air conditioner on a stand, a pedestal fan and a ceiling fan with blades that turn, supply and exhaust grilles with their duct stubs, a range with burners that glow (the smoke source), a server cabinet, a heat pump head, an air handler cabinet, a slatted register, a baseboard heater, heated-floor tubing, a wood stove with a flue to the ceiling, a dehumidifier, a humidifier with mist while it works, a refrigerator; people are figures. Things glow while they heat or cool and are greyed when switched off. Walls show what they are made of (siding or stucco outdoors and paint indoors for framed walls; brick, block, concrete and timber on both faces), windows have frames, roofs have shingles. Shadows are thrown by a key light that stands where the sun is while the sun is out; "Shadows (3D)" under Show turns them off
+- Air in real 3D in the 3D view (`js/cloud3d.js`, 2026-11-27): with 3D air on, the air is drawn through the rooms as a see-through cloud, in the colours of the scale. It is clear where the air is like the rest of its room and shows where it is warmer or colder, smokier, damper, higher in CO2 or faster, so a plume over a radiator is a plume and the warm layer under a ceiling is a layer. "Air through the room" under Show turns it off. Seen from the side, the walls between the eye and the rooms turn to glass and clicks pass through them ("See through the near walls"). The 3D view says on screen when the air is flat (a slice layout, or "Air moves: Flat") and how to get 3D air. The radiator example is now a real room with 3D air and opens in the 3D view. With 3D air the floor of the 3D view shows the air at the floor (before, it was the air at the floor plan's slice height, painted on the ground)
+- The attic as part of the 3D air (2026-11-27): with 3D air on, a roof's attic is no longer one temperature. The grid goes on above the ceiling, up to the ridge and two levels of outdoor air over it; the cells under the roof are attic air, a room of its own, and the wind blows over the roof. The ceiling is a real layer between room and attic (its insulation, with its own heat store), the highest attic cell of each column trades heat with the roof deck over it (the deck, snow, ice, melt and sun stay in the roof model, fed with the joules the air gives it), the upright ends of the attic are end walls, and the vents are real openings: low ones at the eaves and high ones at the ridge, their free area rounded to whole cell faces. Ducts that run through the attic give their heat to its air, a sensor above the ceiling reads the air where it sits, and the Side view and the 3D view show the attic air. Checked in Node: the joules handed to the decks arrive, a sealed attic settles within about half a degree of the one-temperature model, and vents carry air and cool it. "Attic air" under the roof's settings puts it back to one temperature (fewer cells)
+- All the examples but one empty side view are now real buildings: the kitchen (smoke through a low and a high opening), sun through a window, the snow house and the bare attic duct all run with 3D air and open in the 3D view. The old slice ice dam is kept only for the physics checks
+- The Side view draws the same things standing up (`js/elevation.js`, 2026-11-27): each kind from the front, the back or side on, by which way it is turned to the cut, with blades that turn, fire that flickers, mist, the colour of heating or cooling, and flues, duct stubs, fan rods and stands reaching the ceiling or the floor. The floor plan already drew each kind from above
+- Twenty-five groups of physics checks for the flat model (`node test/physics.test.js`), nine for 3D air and heights (`node test/physics3d.test.js`), six for the things you can place (`node test/devices.test.js`) and ten for ceilings, roofs and attics (`node test/roof.test.js`): energy, heat through a wall, airtight slanted walls, the textbook two-way flow through an open doorway, an attic's temperature against a hand balance, the roof's heat and water books. The graphics-card solver is checked in the page, against the processor solver (`test/gpu.browser.js`, run from the browser console: it cannot run in Node)
+
+## To build
+
+### 0. Views and controls: what is left
+Done on 11-26 (see "Built and checked"): Floor plan, Side view and 3D are three views of one building for layouts drawn from above; heights can be set; sensors read where they are drawn; dragging empty space moves the view; devices can be placed in any view; roofs, attics, snow and sun are in the building drawn from above, so a house with a roof is an ordinary layout with all three views (examples "House under snow" and "Summer sun on the roof").
+- **Layouts drawn as a side-view slice** can still be drawn (the empty "Side view" example) and still have no floor plan; in 3D their air is one flat sheet. No example uses one any more (2026-11-27). With flat air they show air moving inside an attic, which the building drawn from above shows only with 3D air.
+- **Side view:** let window and door tops and bottoms be dragged separately.
+- **Controls:** walls, windows and ducts still cannot be drawn in 3D or in the Side view.
+- **Sensors:** more than eight on the chart; a clearer mark of which sensor is which across the views.
+
+### 1. Engine work the rest depends on
+- **Sun, the rest:** shade from the eaves on the windows below them, one part of a roof shading another, trees and neighbours, sun position from date and latitude, cloud cover
+- **Loading recorded weather from a file** in the app (today it is read from the layout file)
+- **Cooling coils that dry the air:** air conditioners and heat pumps removing moisture; humidifier and dehumidifier
+
+### 1b. Check it against a real home
+- Draw a real home (rooms, walls, windows, equipment)
+- Feed it outdoor readings recorded there
+- Compare what it predicts for each room with what the room sensors recorded
+- Use the differences to find what is really going on (leaks, weak insulation, sun, equipment) and what the model is missing
+
+### 2. Roof, attic and weather: what is left
+- The attic's air, further (it moves and is part of the 3D air since 2026-11-27): air leaks from the house into the attic and frost on the underside of the deck; vents of their true free area (today whole cell faces, so a small attic is vented a little too well); the roof's slope as a real slanted surface (today steps, with the deck's heat through the top of each column); with flat air the attic is still one temperature
+- Roofs drawn by hand: dormers, valleys between wings at different heights, a different roof on each part of a building, cathedral ceilings (insulation along the roof line), more than one storey
+- Roofing other than dark shingles (metal, light colours), and snow sliding off steep or metal roofs
+- Wind moving snow around: drifts, bare patches
+- Gutters and downspouts: where the meltwater goes, and ice in them; icicles
+- Water that gets under the shingles behind an ice dam and into the ceiling
+- Heat loss through the floor to the ground or a crawl space (today the floor loses nothing)
+
+### 3. Ducts and air systems: what is left
+- Duct leakage (supply leaks lost to the attic, return leaks drawing attic air in; ducts can already run through the attic and lose heat to it)
+- Shut doors that still pass some air (door undercuts), and room pressure pushing back on the registers
+- Zones: dampers that open and close on their own thermostats
+- Energy recovery ventilator; an outdoor intake hood drawn as one
+- Rectangular ducts; a blower that cycles on and off, or changes speed by itself
+- Bath fan, range hood and dryer ducted to outdoors (with item 4)
+
+### 4. More things to place: what is left
+- Range hood, bath fan and dryer as their own things (today: the Exhaust vent set in an outside wall)
+- Fireplace; water heater (with item 5)
+- Furniture, counters and beds that block air and hold heat
+- A ceiling fan's stirring in the flat model
+- A layout drawn as a side-view slice still draws its things with the floor plan's top-down icons (the Side view of a building and 3D draw them as the real objects since 2026-11-27)
+
+### 5. Water
+- Weather water on the building (part of item 2)
+- Hydronic heating and plumbing: pipes, pumps, radiators, flow and pressure
+- Free water: tanks, leaks, flooding
+
+### 6. Electrical simulation
+- Panel, circuits and breakers
+- Wire sizes, voltage drop, loads and overloads
+- Tied to the equipment already in the layout
+
+### 7. 3D: what is left
+- More than one storey; walls, windows and ducts drawn in the 3D view itself
+- In 3D air: condensation on the ceiling and floor (today walls, windows and doors), cooling coils that dry the air, shut-door undercuts, wind that changes direction during a run
+- The graphics-card solver, further: the long steps of fast-forward still run on the processor (about half a second each on the fine grid); cells of 2 in; a bigger field than 128 by 80 units; the flat model on the graphics card; a pressure solve that needs fewer sweeps (multigrid)
+- The pressure solve on the graphics card works harder for an attic that is vented through a few small openings (it reaches its sweep limit in the first seconds of a run, then settles): another reason for a multigrid solve
+- The cloud, further: its sheets can show as faint layers at glancing angles (a ray-marched volume would not); it does not show for flat air; a control for how thick it is
+- Better looks, further: furniture (it does not exist as a thing to place yet); floor and ceiling finishes; finer models made in Blender and loaded; an appliance that can be a television, a computer or lights and not only a refrigerator; equipment in a slice layout that knows which way is up when it is turned; a cut-away slice you can drag through the building; snow with thickness at the eaves, icicles; shade from the eaves and the real ceiling in the shadows (today the rooms are lit as if the roof were glass)
+
+### 8. Game
+- Challenges with a goal and a budget, scored on comfort, energy and cost
+- Built from the same pieces as the sandbox
+
+### Ongoing
+- More realistic graphics and a cleaner interface with every round
+- Known limits to keep in view: the flat model's fine grid (5 cm cells) can only use a quarter of the still-air mixing, so it under-counts heat loss from still rooms by about 12%; in 3D air a room comes out 8 to 24% larger than drawn because its walls have no thickness; tooltips and the guide have not been re-read line by line since 3D arrived; with flat air a building's attic is one temperature (no air moving inside it); eaves do not shade the windows; the graphics-card solver works in single precision, so its flow adds up to about 6e-5 m/s on a face and no better (the processor solver: 4e-5); in 3D air, fast-forward mixes the air a little more than ordinary steps (during a fast warm-up the room reads about 1 C cooler) and a thermostat's reading wobbles by about 0.3 C from one long step to the next; flat-air rooms lost nothing through their ceilings before 2026-11-26 and now do, so older layouts need a little more heat than they did
+
+## Suggested order
+
+0. Next: the check against a real home's recorded readings (item 1b): everything it needs is in place
+1. Done: fast-forward, humidity, attic, snow and ice dams, sun, changing weather, heat storage, ducts, the 3D view, 3D air (with humidity, sun and fast-forward), one building in three views, roofs and attics on it, 3D air on the graphics card with a fine grid
+2. More things to place, and the rest of the duct list (items 4 and 3)
+3. Hydronic water, then electrical (items 5 and 6)
+4. The rest of the roof and 3D lists (items 2 and 7)
+5. Challenges (item 8)

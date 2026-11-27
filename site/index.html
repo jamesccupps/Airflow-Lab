@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airflow Lab: a building physics sandbox in your browser</title>
+<meta name="description" content="Free, open source building physics sandbox. Draw rooms, add heating, cooling, fans and ducts, pick the weather, and watch the air, heat, humidity and snow.">
+<meta name="theme-color" content="#f4f6f9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jamesccupps.github.io/Airflow-Lab/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="James Cupps">
+<meta property="og:title" content="Airflow Lab: a building physics sandbox in your browser">
+<meta property="og:description" content="Free and open source. Draw a building, put in heating, cooling, fans and ducts, pick the weather, and watch a live simulation of the air, heat, humidity, sun and snow, in a floor plan, a side view and 3D.">
+<meta property="og:url" content="https://jamesccupps.github.io/Airflow-Lab/">
+<meta property="og:image" content="https://jamesccupps.github.io/Airflow-Lab/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="Airflow Lab: a building physics sandbox for the browser. Beside a house in 3D with the air inside it coloured by temperature">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%230e1116'/%3E%3Cpath d='M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8a2.5 2.5 0 1 1-2.5 2.5' fill='none' stroke='%234cc2ff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<meta name="color-scheme" content="light dark">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  "name": "Airflow Lab",
+  "alternateName": "Airflow Lab building physics sandbox",
+  "description": "A building physics sandbox that runs in the browser: draw rooms, add heating, cooling, fans and ducts, put a roof on, pick the weather, and watch a live simulation of the air, heat, humidity, sun and snow in a floor plan, a side view and 3D. Air flow in 3D runs on the graphics card.",
+  "url": "https://jamesccupps.github.io/Airflow-Lab/",
+  "sameAs": "https://jamesccupps.github.io/Airflow-Lab/app/",
+  "codeRepository": "https://github.com/jamesccupps/Airflow-Lab",
+  "isBasedOn": "https://github.com/jamesccupps/Airflow-Lab",
+  "applicationCategory": "EducationalApplication",
+  "operatingSystem": "Any (web browser)",
+  "browserRequirements": "Requires JavaScript. The 3D view needs WebGL2.",
+  "keywords": "building physics, air flow simulation, HVAC, CFD, heat loss, duct design, attic ventilation, ice dam, humidity, room air, simulator, sandbox",
+  "license": "https://opensource.org/licenses/MIT",
+  "screenshot": "https://jamesccupps.github.io/Airflow-Lab/images/house-3d.png",
+  "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+  "author": {"@type": "Person", "name": "James Cupps", "url": "https://jamesccupps.github.io/"}
+}
+</script>
+<style>
+:root { --bg: #f4f6f9; --card: #ffffff; --text: #17202b; --dim: #56626f; --line: #dbe1e8; --accent: #0a6aa1;
+        --accent-text: #ffffff; --shadow: 0 1px 2px rgba(0,0,0,.06), 0 8px 24px rgba(0,0,0,.07); }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e1116; --card: #151a21; --text: #dbe3ec; --dim: #94a0ae; --line: #262f3a; --accent: #4cc2ff;
+          --accent-text: #06202e; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 8px 24px rgba(0,0,0,.35); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; }
+a { color: var(--accent); }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+header.hero { padding: 64px 0 28px; text-align: center; }
+.logo { width: 56px; height: 56px; }
+h1 { font-size: 44px; line-height: 1.15; margin: 14px 0 10px; letter-spacing: -.5px; }
+.tagline { font-size: 20px; color: var(--dim); max-width: 780px; margin: 0 auto 26px; }
+.btns { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 12px 22px; border-radius: 10px; background: var(--accent); color: var(--accent-text);
+       text-decoration: none; font-weight: 600; }
+.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+.meta { color: var(--dim); font-size: 14px; margin-top: 12px; }
+.shot { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); }
+.caption { color: var(--dim); font-size: 14px; text-align: center; margin: 8px 0 0; }
+section { padding: 44px 0 8px; }
+h2 { font-size: 28px; margin: 0 0 18px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+.card h3 { margin: 0 0 6px; font-size: 17px; }
+.card p { margin: 0; color: var(--dim); font-size: 15px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 22px; }
+.gallery.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.gallery figure { margin: 0; }
+.gallery figcaption { color: var(--dim); font-size: 14px; margin-top: 8px; }
+ol li, ul li { margin: 6px 0; }
+code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; font-size: 14px; }
+footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: center; }
+@media (max-width: 520px) { h1 { font-size: 34px; } .gallery, .gallery.two { grid-template-columns: 1fr; } }
+
+  /* More tools from James Cupps */
+  .jc-more-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .jc-more-grid a { display: block; text-decoration: none; background: var(--panel, var(--card, transparent)); border: 1px solid var(--line, rgba(127,127,127,.3));
+                    border-radius: 10px; padding: 14px 16px; color: var(--text, inherit); }
+  .jc-more-grid a:hover { border-color: var(--accent, currentColor); }
+  .jc-more-grid b { display: block; color: var(--accent, inherit); }
+  .jc-more-grid span { color: var(--muted, var(--dim, inherit)); font-size: 14px; }
+</style>
+</head>
+<body>
+<header class="hero wrap">
+  <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" rx="5" fill="#0e1116"/><path d="M3 8h11a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h8a2.5 2.5 0 1 1-2.5 2.5" fill="none" stroke="#4cc2ff" stroke-width="2" stroke-linecap="round"/></svg>
+  <h1>Airflow Lab</h1>
+  <p class="tagline">Draw a building, put in heating, cooling, fans and ducts, pick the weather, and watch what the air does. <em>A live simulation, not an animation.</em></p>
+  <div class="btns">
+    <a class="btn" id="primary" href="app/">Open Airflow Lab</a>
+    <a class="btn ghost" href="https://github.com/jamesccupps/Airflow-Lab">Source on GitHub</a>
+  </div>
+  <p class="meta">Free and open source (MIT) · runs in your browser, nothing to install · nothing you draw is sent anywhere · best with a mouse and a wide screen</p>
+</header>
+
+<main class="wrap">
+  <img class="shot" src="images/house-3d.png" alt="A house under snow in 3D: warm rooms below, the air of the attic above the ceiling, snow and ice on the roof, and a chart of the room and attic temperatures" width="1500" height="900">
+  <p class="caption">A heated house under ten inches of snow. The attic warms, the snow melts from underneath, and the water freezes again over the cold eaves.</p>
+
+  <section>
+    <h2>See why a building does what it does</h2>
+    <p>Where does the warm air go? Which room stays cold, and why? Why is the attic hot in July, and where does an ice dam come from? Airflow Lab is a sandbox for questions like these. Everything in the picture is worked out from the physics, in real units, as you watch.</p>
+    <div class="grid">
+      <div class="card"><h3>Draw a building</h3><p>Walls in twelve constructions and glass in four, each with its real R-value. Windows, doors and vents at their own heights. In feet and inches, or in metres.</p></div>
+      <div class="card"><h3>Put things in it</h3><p>Heaters, an air conditioner, a heat pump, a wood stove, fans, vents, a humidifier, people, a range, a server rack. Heating and cooling run on thermostats.</p></div>
+      <div class="card"><h3>Air that really moves</h3><p>Warm air rises off a radiator, spreads under the ceiling and sinks along a cold window. In 3D the air is drawn through the room, and it runs on your graphics card.</p></div>
+      <div class="card"><h3>Ducts that balance</h3><p>Run supply and return ducts from an air handler. The program sizes them and works out the CFM, speed and pressure drop of every run, and the static pressure of the system.</p></div>
+      <div class="card"><h3>Roofs, attics and snow</h3><p>Put a roof on: the attic gets its own air, vents and insulation. Snow lies on the roof, melts where the deck is warm and freezes into ice at the eaves.</p></div>
+      <div class="card"><h3>Weather, sun and time</h3><p>Wind, humidity, a day and night cycle, sun through the windows and on the roof, snowfall and rain. Fast-forward covers hours in seconds.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>One building, three views</h2>
+    <div class="gallery">
+      <figure><img width="1500" height="900" class="shot" src="images/ducts-plan.png" alt="The floor plan of a small house: rooms coloured by temperature, ducts with their sizes, registers with their CFM, and the air handler's settings" loading="lazy"><figcaption><b>Floor plan:</b> where you draw. Rooms show their temperature and size, ducts their size, registers their CFM.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/side-view.png" alt="The Side view: an upright cut through the house, with the rooms, the ceiling insulation, the attic and the snow on the roof to scale" loading="lazy"><figcaption><b>Side view:</b> an upright cut you can drag across the building. Heights, layers of warm air, the attic and the roof.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/radiator-3d.png" alt="A room in 3D: a radiator under a cold window with its warm plume rising to the ceiling, a person, and two sensors with a chart" loading="lazy"><figcaption><b>3D:</b> the same building to look around in, with the air drawn through the rooms. Click anything for its settings.</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Measure what you see</h2>
+    <div class="gallery two">
+      <figure><img width="1500" height="900" class="shot" src="images/sensor-chart.png" alt="A room with a south window over a day and a night, with a chart of the room temperature and the temperature by the window" loading="lazy"><figcaption><b>Sensors and a chart:</b> place sensors anywhere, at any height, and follow temperature, humidity, CO₂, smoke or air speed over time. Save the readings as a CSV file.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/kitchen-smoke.png" alt="A kitchen in 3D with smoke rising from a range and leaving through a high opening" loading="lazy"><figcaption><b>Smoke, CO₂, humidity, pressure:</b> switch the colours to follow what the air carries. Each room reports its square feet, CFM, air changes and heat loss.</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Real equations, checked</h2>
+    <p>Every piece of the physics is checked against a known answer before it counts as done, and 176 checks run on every change:</p>
+    <ul>
+      <li>the energy books of a sealed box, and heat through a wall against the hand sum;</li>
+      <li>the textbook two-way flow of warm and cold air through an open doorway;</li>
+      <li>duct flow from Darcy-Weisbach friction, fitting losses and the blower's curve;</li>
+      <li>an attic's temperature against a hand balance, and the roof's books of heat and meltwater;</li>
+      <li>the graphics-card solver against the processor solver, side by side.</li>
+    </ul>
+    <p>It is still a model on a coarse grid: best for seeing <em>why</em>, and for comparing this against that. It is a tool for learning and exploring, not for sizing equipment. The <a href="https://github.com/jamesccupps/Airflow-Lab#how-far-to-trust-it">README</a> lists the known limits and the <a href="https://github.com/jamesccupps/Airflow-Lab/blob/main/ROADMAP.md">roadmap</a> what comes next.</p>
+  </section>
+
+  <section>
+    <h2>Run it</h2>
+    <ol>
+      <li><a href="app/">Open Airflow Lab</a> in Chrome or Edge on a desktop or laptop.</li>
+      <li>Pick a layout from <b>Examples</b> at the top, or draw a room with the <b>Room</b> tool and click a heater into it.</li>
+      <li>Point at anything to see what it is and its reading. The <b>Guide</b> button explains the rest.</li>
+    </ol>
+    <p>Layouts are kept in your browser and in the files you save. To run it from your own computer, download the <a href="https://github.com/jamesccupps/Airflow-Lab">source</a> and start <code>node serve.mjs</code>: there is nothing to install and no build step.</p>
+  </section>
+
+  <section aria-labelledby="jc-more">
+    <h2 id="jc-more">More tools from James Cupps</h2>
+    <div class="jc-more-grid">
+      <a href="https://jamesccupps.github.io/CoolingTowerSim/"><b>Cooling Tower Sim</b><span>A condenser-water loop to run in the browser</span></a>
+      <a href="https://jamesccupps.github.io/Wetbulb/"><b>Wet-Bulb</b><span>Wet-bulb temperature, live or by hand</span></a>
+      <a href="https://jamesccupps.github.io/HVACTrend/"><b>HVACTrend</b><span>BACnet trend logger and alarms, read-only</span></a>
+      <a href="https://jamesccupps.github.io/HVAC-Network-Scanner/"><b>HVAC Network Scanner</b><span>Finds the building-automation devices on a network</span></a>
+      <a href="https://jamesccupps.github.io/"><b>Everything else</b><span>Every project, on one page</span></a>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  Airflow Lab is MIT licensed, made by <a href="https://jamesccupps.github.io/">James Cupps</a> · <a href="https://github.com/jamesccupps/Airflow-Lab">GitHub</a> ·
+  <a href="https://github.com/jamesccupps/Airflow-Lab/blob/main/ROADMAP.md">Roadmap</a> ·
+  <a href="https://github.com/jamesccupps/Airflow-Lab/issues">Report a problem</a>
+</footer>
+</body>
+</html>
