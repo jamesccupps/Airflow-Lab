@@ -101,7 +101,7 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-176 checks run on every change (`npm test`), among them the energy books of a
+187 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
