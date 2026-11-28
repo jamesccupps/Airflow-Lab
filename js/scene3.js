@@ -263,7 +263,6 @@
         if (nAt[c] > 0) { s3.topCell[c] = c + sz * (nz + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
         else s3.topG[c] = inRoom && ceilRsi < Infinity ? h * h / (ceilRsi + 1 / FILM_STILL + DK.rsi / 2) : 0;
       }
-      s3.botG[c] = 0;                                   // the floor is taken as insulated from the ground
       const hm = inRoom && cls.c > 0 ? FILM_STILL / h : 0;
       if (hm > 0 && !(s3.massH[c] > 0)) s3.Tm[c] = s3.T[c];
       s3.massH[c] = hm; s3.massC[c] = hm > 0 ? cls.c / h : 0;
@@ -271,6 +270,51 @@
     }
     for (let c = nx * ny; c < s3.n; c++) { s3.massH[c] = 0; s3.massC[c] = 0; }
     s3.hasMass = any;
+
+    // ---- leaks in the shell, and the floor (as in the flat model: shellLosses in scene.js) -------------
+    {
+      const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, floor = S.FLOORS[scene.env.floor] || S.FLOORS.none, atBase = s3.atticBase;
+      const isIn = (c) => c >= 0 && roomOf[c] >= 0 && roomOf[c] < atBase, isOut = (c) => c < 0 || roomOf[c] === -2;
+      // the outside walls: faces with a room on one side and outdoor air on the other (windows and doors are such faces too)
+      const area = new Map();
+      let total = 0;
+      for (const f of list) {
+        if (f.kind) continue;                               // (not the ceiling under an attic, nor an attic's end wall)
+        const c = isIn(f.a) && isOut(f.b) ? f.a : isIn(f.b) && isOut(f.a) ? f.b : -1;
+        if (c < 0) continue;
+        area.set(c, (area.get(c) || 0) + f.area); total += f.area;
+      }
+      const indoor = [];
+      for (let c = 0; c < s3.n; c++) if (isIn(c)) indoor.push(c);
+      s3.indoorCells = Int32Array.from(indoor);
+      s3.vent.fill(0);
+      s3.windSpeed = sim2.windSpeed != null ? sim2.windSpeed : scene.env.wind || 0;
+      if (leak.ach50 > 0 && total > 0) {
+        s3.ventCells = Int32Array.from(area.keys()); s3.ventW = Float32Array.from(area.values(), (a) => a / total / cellVol);
+        s3.leakEla = S.leakArea(leak.ach50, indoor.length * cellVol);
+      } else { s3.ventCells = new Int32Array(0); s3.ventW = new Float32Array(0); s3.leakEla = 0; s3.leakQ = 0; }
+      S.updateLeak(s3);
+      // the floor: W/K from the bottom cell of each column to what is under it
+      s3.botG.fill(0);
+      const cols = [];
+      for (let q = 0; q < nx * ny; q++) if (colRoom[q] >= 0) cols.push(q);
+      if (floor.edge) {
+        // a slab: the strip of floor along the outside walls carries the edge loss
+        const dist = new Int16Array(nx * ny).fill(-1), reach = Math.max(1, Math.round(S.FLOOR_STRIP / h));
+        let front = [];
+        for (const c of area.keys()) { const q = c % sz; if (dist[q] < 0) { dist[q] = 1; front.push(q); } }
+        for (let d = 2; d <= reach && front.length; d++) {
+          const next = [];
+          for (const q of front) for (const p of [q - 1, q + 1, q - nx, q + nx]) if (p >= 0 && p < nx * ny && colRoom[p] >= 0 && dist[p] < 0) { dist[p] = d; next.push(p); }
+          front = next;
+        }
+        const strip = cols.filter((q) => dist[q] > 0), u = strip.length ? floor.edge * (total / depth) / (strip.length * h * h) : 0;
+        for (const q of strip) s3.botG[q] = u * h * h;
+      } else {
+        const u = S.floorU(floor);
+        if (u > 0) for (const q of cols) s3.botG[q] = u * h * h;
+      }
+    }
     if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
     // what the roof model is told about each attic that is part of this air: its temperature, the air
     // through its vents, and where its heat comes from and goes (for the readouts and the ducts in it)
@@ -614,7 +658,8 @@
   // The weather of the moment, taken from the flat solver object (which the layout code keeps up to date).
   function weather3(sim2, s3) {
     const w = sim2.weather || {};
-    s3.tout = sim2.tout; s3.tAbove = sim2.tout; s3.humOut = sim2.humOut; s3.weather = w;
+    s3.tout = sim2.tout; s3.tAbove = sim2.tout; s3.tBelow = sim2.tout; s3.humOut = sim2.humOut; s3.weather = w;
+    s3.windSpeed = w.wind != null ? w.wind : s3.windSpeed || 0;
     const key = Math.round((w.sun || 0) / 5) + '|' + Math.round(w.sunAz || 0) + '|' + Math.round(w.sunHeight || 0) + '|' + Math.round((w.wind || 0) * 2);
     if (key !== s3.sunKey) { s3.sunKey = key; sun3(s3); }
   }
@@ -650,6 +695,7 @@
     s3.u.fill(0); s3.v.fill(0); s3.w.fill(0); s3.p.fill(0); s3.smoke.fill(0); s3.co2.fill(0); s3.spd.fill(0);
     s3.smokeActive = !!s3.hasSmokeSrc; s3.co2Active = !!s3.hasCo2Src;
     s3.enforce();
+    S.updateLeak(s3);          // the leaks go by the indoor temperature just set
     s3.gpuDirty = true;
   }
   // Keep what the walls hold when the layout is edited while it runs.
@@ -734,8 +780,17 @@
       if (roomOf[a] === r) { const x = s3.wallGa[m] * (T[a] - s3.wallT[m]); if (ceil) up -= x; else surf -= x; }
       if (b >= 0 && roomOf[b] === r) surf -= s3.wallGb[m] * (T[b] - s3.wallT[m]);
     }
-    for (let m = 0; m < cells.length; m++) { const c = cells[m], col = c % sz; if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]); }
-    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, tempFloor: lay[0], tempCeil: lay[nz - 1], layers: lay });
+    // down through the floor, and out with the air that leaks
+    let down = 0, lk = 0, lf = 0;
+    for (let m = 0; m < cells.length; m++) {
+      const c = cells[m], col = c % sz;
+      if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]);
+      if (c < sz && s3.botG[c] > 0) down -= s3.botG[c] * (T[c] - s3.tBelow);
+      const vn = s3.vent[c];
+      if (vn > 0) { lk -= vn * (T[c] - s3.tout); lf += vn; }
+    }
+    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol,
+      tempFloor: lay[0], tempCeil: lay[nz - 1], layers: lay });
   }
 
   return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3 };

@@ -135,7 +135,9 @@ for (const ex of S.EXAMPLES) {
 console.log('8. the feet grid is the same layout, cell for cell');
 for (const ex of S.EXAMPLES) {
   const a = S.normalize(ex.build()), b = S.normalize(ex.build());
-  const k = S.convertGrid(b, 'ft');
+  // (to the other grid and back: most examples are drawn in metres, the apartment on the 4 inch grid)
+  const own = a.grid === 'ft' ? 'ft' : 'm', other = own === 'ft' ? 'm' : 'ft', grew = own === 'ft' ? 1 / 1.016 : 1.016;
+  const k = S.convertGrid(b, other);
   const sa = S.createSim(a), sb = S.createSim(b);
   let same = sa.n === sb.n && sa.rooms.length === sb.rooms.length;
   for (let c = 0; same && c < sa.n; c++) {
@@ -143,10 +145,10 @@ for (const ex of S.EXAMPLES) {
   }
   for (let s = 0; s < 60; s++) sb.step(DT);
   const back = S.normalize(JSON.parse(JSON.stringify(b)));
-  S.convertGrid(back, 'm');
+  S.convertGrid(back, own);
   const round = JSON.stringify([back.walls, back.openings, back.devices]) === JSON.stringify([a.walls, a.openings, a.devices]);
-  check(ex.id + ' in feet', same && Math.abs(k - 1.016) < 1e-9 && round && finite(sb.T) && finite(sb.u),
-    `same cells ${same}, back to metres unchanged ${round}, cell ${sb.dx} m`);
+  check(ex.id + (other === 'ft' ? ' in feet' : ' in metres'), same && Math.abs(k - grew) < 1e-9 && round && finite(sb.T) && finite(sb.u),
+    `same cells ${same}, back to ${own === 'ft' ? 'feet' : 'metres'} unchanged ${round}, cell ${sb.dx} m`);
 }
 
 console.log('9. channel flow settles into the exact parabola (viscosity and no-slip walls)');
@@ -593,6 +595,70 @@ console.log('25. a house with a ducted air handler');
   S.rasterize(scene, sim);
   const s2 = sim.ductNet.systems[0], u2 = sim.units[0];
   check('with the dampers nearly shut, the coil is held to what the air can carry', s2.Q < 0.3 * sys.Q && Math.abs(u2.capH - AIR.rhoCp * s2.Q * D.MAX_RISE) < 1e-9 && u2.capH < 5275, `${(s2.Q / CFM).toFixed(0)} CFM, at most ${u2.capH.toFixed(0)} W`);
+}
+
+console.log('35. air leaks through the shell, and heat through the floor');
+{
+  // a room held at 20 C by a heater, 0 C outdoors, still air, nothing through the ceiling
+  const mk = (over) => {
+    const sc = S.newScene('plan');
+    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none', rhOut: 50, rhIn: 50 }, over);
+    S.addRoom(sc, 3, 2, 9, 6, 'stud2x4', 0.2);
+    S.addDevice(sc, 'heater', 6, 4, 0, { power: 4000, tstat: true, setpoint: 20 });
+    return S.normalize(sc);
+  };
+  const settle = (over) => {
+    const sc = mk(over), sim = S.createSim(sc);
+    let Dt = 5; while (sim.time < 24 * 3600) Dt = S.fastForward(sim, Dt, sc);
+    return { sc, sim, out: sim.units[0].out, st: S.roomStats(sc, sim, 0) };
+  };
+  // the handbook numbers: 10 air changes at 50 Pa in a 160 m3 house is 333 cm2 of leaks, and on a night 17 K colder
+  // outdoors with a light wind those pass 16.8 L/s, 0.38 air changes an hour
+  const ela = S.leakArea(10, 160), q = S.leakFlow(ela, 17, 0.67);
+  check('the size of the leaks and the air they pass follow the blower-door number and the weather', Math.abs(ela - 333) < 2 && Math.abs(q * 1000 - 16.8) < 0.2 && S.leakFlow(ela, 0, 0) === 0 && S.leakFlow(ela, 17, 5) > 1.5 * q,
+    `${ela.toFixed(0)} cm2, ${(q * 1000).toFixed(1)} L/s = ${(q * 3600 / 160).toFixed(2)} air changes an hour; ${(S.leakFlow(ela, 17, 5) * 1000).toFixed(1)} L/s in an 11 mph wind`);
+  const base = settle({});
+  check('a layout that asks for neither has neither', base.sim.leakQ === 0 && base.sim.ventCells.length === 0 && base.sim.botCells.length === 0 && base.st.leakLoss === 0 && base.st.floorLoss === 0 && S.normalize({ walls: [] }).env.leak === 'none' && S.normalize({ walls: [] }).env.floor === 'none');
+  const vol = base.st.volume, area = base.st.area;
+  const leaky = settle({ leak: 'leaky' }), Q = S.leakFlow(S.leakArea(12, vol), 20, 0), hand = Q * AIR.rhoCp * 20;
+  check('a leaky room needs the heat its leaks carry off, on top of what its walls lose', Math.abs((leaky.out - base.out) / hand - 1) < 0.06 && Math.abs(leaky.st.leakLoss / -hand - 1) < 0.06 && Math.abs(leaky.st.leakFlow / Q - 1) < 0.01,
+    `${(leaky.out - base.out).toFixed(0)} W more than the tight room's ${base.out.toFixed(0)} W; by hand ${hand.toFixed(0)} W for ${(Q * 1000).toFixed(1)} L/s, ${(Q * 3600 / vol).toFixed(2)} air changes an hour`);
+  // the leaks are along the outside walls, and a room's air is traded for outdoor air at their rate
+  {
+    const sc = mk({ leak: 'leaky' }), sim = S.createSim(sc), cells = sim.rooms[0], nx = sim.nx;
+    const W = () => { let w = 0; for (const c of cells) w += sim.hum[c]; return w / cells.length; };
+    const w0 = W(), wo = sim.humOut, rate = sim.leakQ / vol;
+    const inner = Array.from(sim.ventCells).every((c) => sim.solid[c - 1] || sim.solid[c + 1] || sim.solid[c - nx] || sim.solid[c + nx]);
+    check('the leaks sit in the cells along the outside walls', inner && sim.ventCells.length > 100 && sim.ventCells.length < cells.length / 4, `${sim.ventCells.length} of ${cells.length} room cells`);
+    for (let k = 0; k < 600 / DT; k++) { S.control(sim, DT); sim.step(DT); }
+    const exp1 = wo + (w0 - wo) * Math.exp(-rate * sim.time);
+    check('the room dries toward the outdoor air at the rate of the leaks', Math.abs((W() - wo) / (exp1 - wo) - 1) < 0.02, `${(W() * 1000).toFixed(2)} g/kg after ten minutes, ${(exp1 * 1000).toFixed(2)} by hand; outdoors ${(wo * 1000).toFixed(2)}`);
+    let Dt = 5; while (sim.time < 6 * 3600) Dt = S.fastForward(sim, Dt, sc);
+    const exp2 = wo + (w0 - wo) * Math.exp(-rate * sim.time);
+    // (its long steps lag the true curve a little: what has left the air by now is compared, not the little that is still to go)
+    check('fast-forward dries it at the same rate', Math.abs((w0 - W()) / (w0 - exp2) - 1) < 0.02, `${(W() * 1000).toFixed(2)} g/kg after six hours, ${(exp2 * 1000).toFixed(2)} by hand`);
+  }
+  // someone in the room: the CO2 they breathe out builds up until the leaks carry it off as fast
+  {
+    const sc = mk({ leak: 'leaky' }); S.addDevice(sc, 'person', 7.5, 4.6, 0);
+    const sc2 = S.normalize(sc), sim = S.createSim(sc2);
+    let Dt = 5; while (sim.time < 24 * 3600) Dt = S.fastForward(sim, Dt, sc2);
+    const st = S.roomStats(sc2, sim, 0), rise = 5.2 / sim.leakQ;
+    check('CO2 from a person settles where the leaks carry it off as fast as it is made', Math.abs((st.co2 - 420) / rise - 1) < 0.05, `${st.co2.toFixed(0)} ppm in the room; by hand ${(420 + rise).toFixed(0)} ppm`);
+  }
+  // floors
+  const U = (k) => S.floorU(S.FLOORS[k]);
+  const crawl = settle({ floor: 'crawl' }), crawl19 = settle({ floor: 'crawl19' }), bsmt = settle({ floor: 'basement' });
+  check('a bare floor over a crawl space loses what its area and insulation value give', Math.abs((crawl.out - base.out) / (U('crawl') * area * 20) - 1) < 0.04 && Math.abs(crawl.st.floorLoss / -(U('crawl') * area * 20) - 1) < 0.04,
+    `${(crawl.out - base.out).toFixed(0)} W more; by hand ${(U('crawl') * area * 20).toFixed(0)} W for ${area.toFixed(1)} m2 at ${U('crawl').toFixed(2)} W/m2.K`);
+  check('insulated to R-19 it loses a fifth of that, and over a basement less than over a crawl space', Math.abs((crawl19.out - base.out) / (U('crawl19') * area * 20) - 1) < 0.04 && crawl19.out - base.out < 0.25 * (crawl.out - base.out) && bsmt.out < crawl.out && Math.abs((bsmt.out - base.out) / (U('basement') * area * 20) - 1) < 0.04,
+    `R-19: ${(crawl19.out - base.out).toFixed(0)} W; basement: ${(bsmt.out - base.out).toFixed(0)} W`);
+  const slab = settle({ floor: 'slab' }), slabIns = settle({ floor: 'slabIns' }), perim = 2 * (6 + 4);
+  const strip = slab.sim.botCells.length * slab.sim.dx ** 2;
+  check('a slab loses its heat around the edge: so much per foot of outside wall, from the floor along those walls', Math.abs((slab.out - base.out) / (1.26 * perim * 20) - 1) < 0.1 && strip < 0.75 * area && strip > 0.5 * perim * S.FLOOR_STRIP && slabIns.out - base.out < 0.72 * (slab.out - base.out),
+    `${(slab.out - base.out).toFixed(0)} W more for ${perim} m of outside wall (by hand ${(1.26 * perim * 20).toFixed(0)} W), taken from ${strip.toFixed(1)} of ${area.toFixed(1)} m2 of floor; with edge insulation ${(slabIns.out - base.out).toFixed(0)} W`);
+  const both = settle({ leak: 'leaky', floor: 'basement' });
+  check('leaks and a floor together add up', Math.abs((both.out - base.out) / (hand + U('basement') * area * 20) - 1) < 0.05, `${(both.out - base.out).toFixed(0)} W more; by hand ${(hand + U('basement') * area * 20).toFixed(0)} W`);
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

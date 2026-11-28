@@ -22,6 +22,8 @@ const SHOTS = [
     run: `shot.example('icehouse'); await shot.until(6 * 3600); shot.chart(false); shot.cam({ yaw: -0.62, pitch: 0.5, dist: 15.5 }); await shot.settle(6);` },
   { name: 'home-3d', what: 'A small home with the everyday things: range and hood, bathroom with shower and bath fan',
     run: `shot.example('home'); await shot.until(900, '30'); shot.chart(false); shot.cam({ yaw: -0.45, pitch: 0.62, dist: 15 }); await shot.settle(4);` },
+  { name: 'apartment-3d', what: 'A real apartment on a cold night: one heat pump head in the kitchen, the far rooms cooler',
+    run: `shot.example('apartment'); await shot.until(24 * 3600); shot.chart(false); shot.cam({ yaw: -0.35, pitch: 0.85, dist: 22 }); await shot.settle(5);` },
   { name: 'radiator-3d', what: 'A radiator under a cold window, the air drawn through the room',
     run: `shot.example('radiator'); await shot.until(1500, '30'); shot.cam({ yaw: -0.5, pitch: 0.46, dist: 10.8 }); await shot.settle(4);` },
   { name: 'ducts-plan', what: 'A ducted house in the floor plan, with the air handler picked',

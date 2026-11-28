@@ -140,6 +140,15 @@
       this.topT = new Float32Array(n);         // temperature there
       this.topJ = new Float64Array(n);         // J/m3 that has gone up since the roof model last took it
       this.topCells = new Int32Array(0);       // the cells that have such a ceiling
+      // Two more things the picture does not draw (set up by the layout, shellLosses in scene.js):
+      // air leaking through the shell of the building, and heat going down through the floor.
+      this.vent = new Float32Array(n);         // 1/s: how fast a cell's air is traded for outdoor air
+      this.ventCells = new Int32Array(0);      // the cells along the outside walls, where the leaks are
+      this.ventW = new Float32Array(0);        // for each of those, its rate when the leaks pass 1 m3/s
+      this.indoorCells = new Int32Array(0);    // every cell of indoor air (the leaks go by its temperature)
+      this.leakQ = 0; this.leakEla = 0;        // outdoor air coming in now, m3/s; the size of the leaks, cm2
+      this.botH = new Float32Array(n);         // W/m3.K between the air cell and what is under its floor
+      this.botCells = new Int32Array(0);       // the cells that lose heat through the floor
       this.planRoof = null;                    // the roof and attic of a floor plan (roof.js), stepped along with the air
       this.lin = null;
       this.gU = new Float32Array(nu); this.gV = new Float32Array(nv);
@@ -800,6 +809,45 @@
         const { topH, topT, topJ } = this;
         for (let k = 0; k < tc.length; k++) { const c = tc[k], q = topH[c] * (T[c] - topT[c]); T[c] -= dt * q / rhoCp[c]; topJ[c] += q * dt; }
       }
+      // down through the floor, to what is under it (taken at the outdoor temperature; see FLOORS in scene.js)
+      const bc = this.botCells;
+      if (bc.length) {
+        const botH = this.botH, tb = this.tout;
+        for (let k = 0; k < bc.length; k++) { const c = bc[k]; T[c] -= dt * botH[c] * (T[c] - tb) / rhoCp[c]; }
+      }
+    }
+
+    // The leaks let in this much outdoor air (m3/s), shared out over the cells along the outside walls.
+    setLeak(Q) {
+      const { vent, ventCells, ventW } = this;
+      for (let k = 0; k < ventCells.length; k++) vent[ventCells[k]] = Q * ventW[k];
+      this.leakQ = Q;
+    }
+    // Air traded with outdoors through the leaks: the air of each cell along an outside wall is
+    // replaced, bit by bit, with outdoor air (its temperature, its moisture, no CO2 or smoke).
+    ventStep(dt) {
+      const { vent, ventCells, T } = this, tout = this.tout, wo = this.humOut;
+      const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
+      for (let k = 0; k < ventCells.length; k++) {
+        const c = ventCells[k], f = 1 - Math.exp(-vent[c] * dt);
+        T[c] += (tout - T[c]) * f;
+        if (hum) hum[c] += (wo - hum[c]) * f;
+        if (co2) co2[c] -= co2[c] * f;
+        if (smoke) smoke[c] -= smoke[c] * f;
+      }
+    }
+    // Heat the leaks carry into a set of cells right now, W (negative: the rooms are losing it), and the same through the floor.
+    leakHeat(cells) {
+      const { vent, T } = this, vol = this.dx * this.dx * this.depth;
+      let w = 0;
+      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (vent[c] > 0) w += vent[c] * (this.tout - T[c]); }
+      return w * AIR.rhoCp * vol;
+    }
+    floorHeat(cells) {
+      const { botH, T } = this, vol = this.dx * this.dx * this.depth;
+      let w = 0;
+      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (botH[c] > 0) w += botH[c] * (this.tout - T[c]); }
+      return w * vol;
     }
 
     // Heat going up through the ceilings of a set of cells right now, W (negative: the rooms are losing it).
@@ -854,6 +902,7 @@
         for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c]; }
         this.surfaceMoisture(dt);
       }
+      if (this.leakQ > 0) this.ventStep(dt);
     }
 
     // Air moved from one place to another, such as an exhaust fan blowing outdoors:
@@ -1162,6 +1211,9 @@
             const lk = this.leak[c];
             b += adv * dx * ref * (res[c] - lk);
             if (lk < 0) ap -= adv * dx * lk; else b += adv * dx * lk * phiOut;
+            // leaks in the shell: this cell's air traded for outdoor air
+            const vn = this.vent[c];
+            if (vn > 0) { ap += adv * dx * vn; b += adv * dx * vn * phiOut; }
           }
           if (isHeat) {
             b += (heat[c] + this.solar[c]) * dx;
@@ -1174,6 +1226,8 @@
             }
             const th = this.topH[c];
             if (th > 0 && !sc) { ap += dx * th; b += dx * th * this.topT[c]; }
+            const bh = this.botH[c];
+            if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tout; }
           }
           else if (rate) b += dx * rate[c];
           if (isHum) {
@@ -1198,9 +1252,52 @@
     }
 
     // Solve the long-step equations by sweeping forward and back until nothing changes.
+    // Sweeping settles differences between neighbours quickly, but a whole room drifting together
+    // (its air traded for outdoor air through leaks, say, while it stays well mixed) only very slowly.
+    // So every few sweeps each room is shifted as one block by what its cells still lack in total:
+    // one unknown per room. (The 3D solver does the same.) Everything else, the walls and the outdoor
+    // air, is left to the sweeps: the outdoor air is held to the weather after the step, not inside
+    // these equations, and shifting it and the walls together as a block would warm them both.
+    blockCorrect(phi) {
+      const { nx, n, roomOf } = this, L = this.lin, { aW, aE, aN, aS, aP, bb } = L, nb = (this.rooms ? this.rooms.length : 0) + 1, out = nb - 1;
+      if (!roomOf || nb < 2) return;
+      if (!L.M || L.M.length !== nb * nb) { L.M = new Float64Array(nb * nb); L.r = new Float64Array(nb); }
+      const M = L.M, r = L.r, blk = (c) => (roomOf[c] >= 0 && roomOf[c] < out ? roomOf[c] : out);
+      M.fill(0); r.fill(0);
+      for (let c = 0; c < n; c++) {
+        if (aP[c] === 0) continue;
+        const B = blk(c), row = B * nb;
+        let res = bb[c] - aP[c] * phi[c], a;
+        M[row + B] += aP[c];
+        if ((a = aW[c]) !== 0) { res += a * phi[c - 1]; M[row + blk(c - 1)] -= a; }
+        if ((a = aE[c]) !== 0) { res += a * phi[c + 1]; M[row + blk(c + 1)] -= a; }
+        if ((a = aN[c]) !== 0) { res += a * phi[c - nx]; M[row + blk(c - nx)] -= a; }
+        if ((a = aS[c]) !== 0) { res += a * phi[c + nx]; M[row + blk(c + nx)] -= a; }
+        r[B] += res;
+      }
+      for (let k = 0; k < nb; k++) M[out * nb + k] = 0;       // everything that is not a room stays as it is
+      M[out * nb + out] = 1; r[out] = 0;
+      // solve M d = r by elimination (a handful of unknowns)
+      for (let i = 0; i < nb; i++) {
+        let piv = i;
+        for (let q = i + 1; q < nb; q++) if (Math.abs(M[q * nb + i]) > Math.abs(M[piv * nb + i])) piv = q;
+        if (!(Math.abs(M[piv * nb + i]) > 1e-30)) { r[i] = 0; M[i * nb + i] = 1; continue; }
+        if (piv !== i) { for (let q = 0; q < nb; q++) { const t = M[i * nb + q]; M[i * nb + q] = M[piv * nb + q]; M[piv * nb + q] = t; } const t = r[i]; r[i] = r[piv]; r[piv] = t; }
+        for (let q = i + 1; q < nb; q++) {
+          const f = M[q * nb + i] / M[i * nb + i];
+          if (f === 0) continue;
+          for (let k = i; k < nb; k++) M[q * nb + k] -= f * M[i * nb + k];
+          r[q] -= f * r[i];
+        }
+      }
+      for (let i = nb - 1; i >= 0; i--) { let v = r[i]; for (let k = i + 1; k < nb; k++) v -= M[i * nb + k] * r[k]; r[i] = v / M[i * nb + i]; }
+      for (let c = 0; c < n; c++) if (aP[c] !== 0 && roomOf[c] >= 0) phi[c] += r[blk(c)];
+    }
+
     sweep(phi, tol, maxSweeps) {
       const { nx, n } = this, { aW, aE, aN, aS, aP, bb } = this.lin;
       for (let it = 1; it <= maxSweeps; it++) {
+        if (it % 6 === 1) this.blockCorrect(phi);
         let worst = 0;
         for (let pass = 0; pass < 2; pass++) {
           for (let k = 0; k < n; k++) {

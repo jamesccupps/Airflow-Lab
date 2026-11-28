@@ -767,7 +767,7 @@
       const dl = el('dl', 'readings');
       dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
       body.append(dl);
-      const set = liveBox(body, 'Right now', [['Air temperature', 't']].concat(state.sim3 ? [['At the floor', 'tf'], ['At the ceiling', 'tc']] : []).concat([['Humidity', 'rh'], ['Dew point', 'dp'], ['CO₂', 'c'], ['Heat from devices', 'h'], ['Through walls and glass', 's'], ['Through the ceiling', 'ce'], ['Fresh air supplied', 'sup'], ['Air pulled out', 'exh'], ['Through the walls', 'lk'], ['Air changes per hour', 'ach'], [us() ? 'Supply per square foot' : 'Supply per m²', 'per']]));
+      const set = liveBox(body, 'Right now', [['Air temperature', 't']].concat(state.sim3 ? [['At the floor', 'tf'], ['At the ceiling', 'tc']] : []).concat([['Humidity', 'rh'], ['Dew point', 'dp'], ['CO₂', 'c'], ['Heat from devices', 'h'], ['Through walls and glass', 's'], ['Through the ceiling', 'ce'], ['Through the floor', 'fl'], ['Air leaks', 'lkh'], ['Fresh air supplied', 'sup'], ['Air pulled out', 'exh'], ['Through the walls', 'lk'], ['Air changes per hour', 'ach'], [us() ? 'Supply per square foot' : 'Supply per m²', 'per']]));
       liveSel = () => {
         const g = getSelected(); if (!g) return;
         const r = roomStats(g.room); if (!r) return;
@@ -778,6 +778,9 @@
         const ce = r.ceilingLoss || 0, wl = r.surface - ce;
         set('s', Math.abs(wl) < 1 ? 'none' : (wl < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(wl)));
         set('ce', Math.abs(ce) < 1 ? 'none' : (ce < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ce)));
+        const fl = r.floorLoss || 0, lh = r.leakLoss || 0;
+        set('fl', Math.abs(fl) < 1 ? 'none' : (fl < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(fl)));
+        set('lkh', !(r.leakFlow > 2e-5) ? 'none' : fmt.flow(r.leakFlow) + ' of outdoor air · ' + (lh < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(lh)));
         set('sup', fmt.flow(r.supply)); set('exh', fmt.flow(r.exhaust));
         // a sealed room that is given more air than is taken out (or the other way round) trades the rest through its walls
         const a3 = state.sim3, c3 = a3 && a3.rooms[g.room] && a3.rooms[g.room].length ? a3.rooms[g.room] : null;
@@ -1098,6 +1101,16 @@
       }
       roofFields(body);
       body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
+      selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; commit(); renderEnv(); } });
+      const fl = S.FLOORS[env.floor] || S.FLOORS.none;
+      if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
+      else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
+    }
+    selectField(body, { label: 'Air leaks', wide: true, value: env.leak || 'none', options: Object.entries(S.LEAKS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.leak = v; commit(); renderEnv(); } });
+    {
+      const lk = S.LEAKS[env.leak] || S.LEAKS.none;
+      body.append(el('p', 'hintline', lk.ach50 ? 'Outdoor air comes in, and room air goes out, through cracks along the outside walls: more when it is colder or windier outdoors. A blower-door test of this building would read about ' + lk.ach50 + ' air changes an hour at 50 Pa.'
+        : 'With no leaks, the only outdoor air is what open windows and fans bring in. Real buildings leak.'));
     }
     numField(body, { label: 'Outdoor temperature', conv: CONV.temp(), value: env.tout, min: -40, max: 50, onChange: (v) => { env.tout = v; commit(); } });
     numField(body, { label: 'Outdoor humidity', conv: CONV.pct(), value: env.rhOut, min: 1, max: 100, onChange: (v) => { env.rhOut = v; commit(); } });
@@ -1427,7 +1440,7 @@
 
   // "Whole layout" numbers on the right
   const READ_ROWS = [
-    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Attic', 'rdAttic'],
+    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'],
     ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
@@ -1435,12 +1448,19 @@
   const setRead = (id, text) => { if (readEl[id].textContent !== text) readEl[id].textContent = text; };
   function updateTotals() {
     const sim = state.sim, sc = state.scene;
-    let area = 0, vol = 0, surf = 0, sup = 0, n = 0, ceil = 0;
+    let area = 0, vol = 0, surf = 0, sup = 0, n = 0, ceil = 0, floorW = 0, leakW = 0, leakQ = 0;
     for (let r = 0; r < (sim.rooms || []).length; r++) {
       if (sim.rooms[r].length < 40) continue;
       const st = roomStats(r);
       area += st.area; vol += st.volume; surf += st.surface - (st.ceilingLoss || 0); ceil += st.ceilingLoss || 0; sup += st.supply; n++;
+      floorW += st.floorLoss || 0; leakW += st.leakLoss || 0; leakQ += st.leakFlow || 0;
     }
+    // through the floor, and the outdoor air that leaks in (shown when the layout has either)
+    const showFloor = n > 0 && sc.env.floor && sc.env.floor !== 'none' && sc.mode === 'plan', showLeak = n > 0 && sc.env.leak && sc.env.leak !== 'none';
+    readEl.rdFloor.hidden = readEl.rdFloorL.hidden = !showFloor;
+    if (showFloor) setRead('rdFloor', Math.abs(floorW) < 1 ? 'none' : (floorW < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(floorW)));
+    readEl.rdLeak.hidden = readEl.rdLeakL.hidden = !showLeak;
+    if (showLeak) setRead('rdLeak', !(leakQ > 2e-5) || !(vol > 0) ? 'none right now' : fmt.flow(leakQ) + ' · ' + (leakQ * 3600 / vol).toFixed(2) + ' changes/h · ' + (leakW < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(leakW)));
     const planR = roofOf(), showCeil = sc.mode === 'plan' && n > 0 && Math.abs(ceil) >= 1;
     readEl.rdCeil.hidden = readEl.rdCeilL.hidden = !showCeil;
     if (showCeil) setRead('rdCeil', (ceil < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ceil)));

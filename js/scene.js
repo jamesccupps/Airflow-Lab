@@ -9,7 +9,7 @@
   else root.AirScene = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (AirSim, Ducts, Roof) {
   'use strict';
-  const { Sim, AIR, BC_CLOSED, BC_OPEN, BC_INFLOW, psy } = AirSim;
+  const { Sim, AIR, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, psy } = AirSim;
 
   const SIM_DT = 0.05;   // s, one simulation step
   const EPS = 1e-6;      // m, keeps cells that sit exactly on a shape's edge out, every time
@@ -216,7 +216,7 @@
     return {
       version: 1, name: 'Untitled', note: '', mode: mode || 'plan',
       grid: 'm', dx: 0.1, nx: 128, ny: 80, depth: 2.5,
-      env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', weather: { mode: 'steady', startHour: 8, swing: 5 } },
+      env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', leak: 'none', floor: 'none', weather: { mode: 'steady', startHour: 8, swing: 5 } },
       walls: [], openings: [], devices: [], ducts: [], seq: 1,
       // the roof over a building drawn from above (roof.js): shape, pitch (rise in 12), which way the ridge runs, eaves, attic vents
       roof: Object.assign({}, Roof.DEFAULTS),
@@ -405,6 +405,36 @@
     bare: { label: 'No insulation (bare drywall)', rsi: 0.35 },
     none: { label: 'A heated room above (loses nothing)', rsi: Infinity },
   };
+  // How leaky the shell of the building is. Leaks are sized the way a blower-door test sizes them:
+  // the air changes an hour it takes to hold the building 50 Pa below outdoors (ACH50). That gives a
+  // leakage area (at 4 Pa, with the usual flow exponent of 0.65), and the air that really passes
+  // follows from the weather, by the LBL model for a one-storey house with some shelter around it:
+  //   L/s = area in cm2 x sqrt(0.000145 x |indoors - outdoors, K| + 0.000174 x (wind, m/s)^2)
+  // In ordinary winter weather that is about ACH50 / 20 air changes an hour.
+  const LEAKS = {
+    none: { label: 'Airtight: no leaks', ach50: 0 },
+    tight: { label: 'Tight: new and air-sealed', ach50: 3 },
+    average: { label: 'Average', ach50: 7 },
+    leaky: { label: 'Leaky: older, never sealed', ach50: 12 },
+    drafty: { label: 'Very leaky: old and drafty', ach50: 20 },
+  };
+  const leakArea = (ach50, volume) => ach50 * volume / 3600 * Math.pow(4 / 50, 0.65) / Math.sqrt(2 * 4 / AIR.rho) * 1e4;      // cm2
+  const leakFlow = (area, dT, wind) => area * Math.sqrt(0.000145 * Math.abs(dT) + 0.000174 * wind * wind) / 1000;           // m3/s
+  // What is under the floor of a floor plan, and the heat that goes down through it. The space below
+  // is not drawn: it is taken to sit part of the way (`share`) from the rooms to the outdoor
+  // temperature, which gives a loss per m2 of floor to outdoors. A slab on the ground loses its heat
+  // around its edge instead: so many watts per metre of outside wall and kelvin (the F-factor of the
+  // heat-loss handbooks), taken from the strip of floor along those walls.
+  const FLOORS = {
+    none: { label: 'A heated room below (loses nothing)' },
+    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9 },
+    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75 },
+    basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5 },
+    slabIns: { label: 'Slab on the ground, edge insulated', edge: 0.85 },
+    slab: { label: 'Slab on the ground, not insulated', edge: 1.26 },
+  };
+  const FLOOR_STRIP = 1.0;      // m of floor along the outside walls that a slab's edge loss is taken from
+  const floorU = (f) => (f && f.rsi != null ? f.share / (f.rsi + 2 / FILM_STILL) : 0);      // W/m2.K, to the outdoor temperature
   const wallById = (scene, id) => scene.walls.find((w) => w.id === id);
   const wallLen = (w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
 
@@ -642,6 +672,7 @@
       sim.topCells = Int32Array.from(list);
       R.publish(sim);
     } else { sim.planRoof = null; sim.topH.fill(0); sim.topCells = new Int32Array(0); }
+    shellLosses(scene, sim);
     const portals = [];
     const NU = nx + 1;
     const fu = [], fuv = [], fv = [], fvv = [];
@@ -947,7 +978,72 @@
   // is not in a room) and moves its output toward what holds the set temperature:
   // full output one degree C away, ramping over about five seconds.
   // In a long (fast-forward) step the output is nudged toward what holds the set point (see below).
+  // ---- leaks in the shell, and the floor ------------------------------------------------------
+  // Where the leaks are: the indoor cells along an outside wall (a window or door counts), each by
+  // how many of its sides are such a wall. Which floor cells lose heat downward, and how much.
+  function shellLosses(scene, sim) {
+    const { nx, ny, dx, solid, roomOf } = sim, plan = scene.mode === 'plan';
+    const leak = LEAKS[scene.env.leak] || LEAKS.none, floor = plan ? FLOORS[scene.env.floor] || FLOORS.none : FLOORS.none;
+    sim.vent.fill(0); sim.botH.fill(0);
+    // is the wall on this side of cell (i, j) an outside wall: solid, with outdoor air beyond it?
+    const outside = (i, j, di, dj) => {
+      for (let s = 1; s <= 12; s++) {
+        const a = i + di * s, b = j + dj * s;
+        if (a < 0 || b < 0 || a >= nx || b >= ny) return s > 1;       // a wall that runs to the edge of the field
+        const c = a + b * nx;
+        if (!solid[c]) return s > 1 && roomOf[c] === -2;
+      }
+      return false;
+    };
+    const indoor = [], edge = [], faces = [];
+    let total = 0;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const c = i + j * nx;
+      if (!(roomOf[c] >= 0)) continue;
+      indoor.push(c);
+      const f = (outside(i, j, 1, 0) ? 1 : 0) + (outside(i, j, -1, 0) ? 1 : 0) + (outside(i, j, 0, 1) ? 1 : 0) + (outside(i, j, 0, -1) ? 1 : 0);
+      if (f) { edge.push(c); faces.push(f); total += f; }
+    }
+    const cellVol = dx * dx * sim.depth;
+    sim.indoorCells = Int32Array.from(indoor);
+    if (leak.ach50 > 0 && total > 0) {
+      sim.ventCells = Int32Array.from(edge); sim.ventW = Float32Array.from(faces, (f) => f / total / cellVol);
+      sim.leakEla = leakArea(leak.ach50, indoor.length * cellVol);
+    } else { sim.ventCells = new Int32Array(0); sim.ventW = new Float32Array(0); sim.leakEla = 0; sim.leakQ = 0; }
+    updateLeak(sim);
+    // the floor
+    const list = [];
+    if (floor.edge) {
+      // a slab: the strip of floor within FLOOR_STRIP of an outside wall carries the edge loss
+      const dist = new Int16Array(nx * ny).fill(-1), reach = Math.max(1, Math.round(FLOOR_STRIP / dx));
+      let front = edge.slice();
+      for (const c of front) dist[c] = 1;
+      for (let d = 2; d <= reach && front.length; d++) {
+        const next = [];
+        for (const c of front) for (const q of [c - 1, c + 1, c - nx, c + nx]) if (q >= 0 && q < nx * ny && roomOf[q] >= 0 && dist[q] < 0) { dist[q] = d; next.push(q); }
+        front = next;
+      }
+      for (const c of indoor) if (dist[c] > 0) list.push(c);
+      const u = list.length ? floor.edge * (total * dx) / (list.length * dx * dx) : 0;
+      for (const c of list) sim.botH[c] = u / sim.depth;
+    } else {
+      const u = floorU(floor);
+      if (u > 0) for (const c of indoor) { sim.botH[c] = u / sim.depth; list.push(c); }
+    }
+    sim.botCells = Int32Array.from(list);
+  }
+  // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
+  // (works for the flat solver and for 3D air alike)
+  function updateLeak(sim) {
+    if (!(sim.leakEla > 0)) { if (sim.leakQ) sim.setLeak(0); return; }
+    const cells = sim.indoorCells, T = sim.T;
+    let s = 0;
+    for (let k = 0; k < cells.length; k++) s += T[cells[k]];
+    sim.setLeak(leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0));
+  }
+
   function control(sim, dt, long) {
+    updateLeak(sim);
     humidityControl(sim, dt, long);
     const units = sim.units;
     if (!units || !units.length) return;
@@ -1093,6 +1189,8 @@
       const sv = src[c]; if (sv > 0) sup += sv; else exh -= sv;
     }
     const volume = n * cellVol, ceil = sim.ceilingHeat(cells);
+    let lf = 0;
+    for (let k = 0; k < n; k++) lf += sim.vent[cells[k]];
     return {
       index: r, cells: n, volume,
       // seen from the side, the floor is the room's width times its depth into the picture
@@ -1100,6 +1198,8 @@
       box: [minI * dx, minJ * dx, (maxI + 1) * dx, (maxJ + 1) * dx],
       temp: t / n, hum: hw / n, co2: 420 + c2 / n, supply: sup * cellVol, exhaust: exh * cellVol, heat: q * cellVol,
       surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
+      // down through the floor and out with the air that leaks (W, negative: losing), and the outdoor air the leaks bring in (m3/s)
+      floorLoss: sim.floorHeat(cells), leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
     };
   }
 
@@ -1193,6 +1293,7 @@
       sim.snowStep(0);
     }
     applyWeather(scene, sim, true);
+    updateLeak(sim);
     if (sim.planRoof) { sim.planRoof.reset(env.snowStart || 0, env.tinit); sim.planRoof.publish(sim); sim.topJ.fill(0); }
     // the wind is already blowing outdoors; the first step bends it around the building
     if (env.wind > 0) {
@@ -1270,6 +1371,7 @@
       clearSky: !!(s.env && s.env.clearSky),
       mass: MASS[s.env && s.env.mass] ? s.env.mass : 'medium',
       ceiling: CEILINGS[s.env && s.env.ceiling] ? s.env.ceiling : 'r38',
+      leak: LEAKS[s.env && s.env.leak] ? s.env.leak : 'none', floor: FLOORS[s.env && s.env.floor] ? s.env.floor : 'none',
       weather: normWeather(s.env && s.env.weather),
     };
     let seq = 1;
@@ -1575,6 +1677,66 @@
       }
     },
     {
+      // A real one-bedroom apartment, drawn from its floor plan on the 4 inch grid, and set up as it was on a
+      // night its room sensors were read: 43 F outdoors, everyone asleep, the bath fan left running. The
+      // settings that are not known for sure (how leaky, how the head is controlled) were picked so that the
+      // model's heat pump draws about what the real one is estimated to have (it has no meter of its own); the room
+      // temperatures then follow by themselves.
+      id: 'apartment', label: 'A real apartment, checked against its sensors (3D air)', view: '3d',
+      build() {
+        const s = newScene('plan'); s.name = 'A real apartment';
+        s.grid = 'ft'; s.dx = GRID_UNIT.ft; s.depth = 7.5 * FT;
+        s.note = 'A one-bedroom apartment drawn from its real floor plan, on a 43 °F night. No doors inside, only openings. One heat pump head in the kitchen holds 78 °F there; the bath fan was left running; the walls are older and leaky, and the floor is bare over a crawl space. The rooms far from the head run cooler: the living room, two openings away, is the coldest. Press Fast and give it a day (about a minute): the six rooms then read within about 2 °F of what the real room sensors read on such a night (kitchen 78, living room 70), and the heat pump draws about what the real one is estimated to have used. Try the bath fan off, Tight under Air leaks, an insulated floor, or the head on another wall.';
+        s.env = Object.assign(s.env, { tout: 6.111, tinit: 22.778, wind: 0.67, windFrom: 'W', rhOut: 97, rhIn: 49, mass: 'medium', ceiling: 'r19', leak: 'leaky', floor: 'crawl' });
+        s.air3d = true;
+        const U = GRID_UNIT.ft, m = (cells) => r4(cells * U);
+        // wall lines, in cells from the corner of the field: left, the three partitions that run down the page, right; and top to bottom
+        const X = { left: 10, v1: 48, v2: 85, v3: 92, right: 117 }, Y = { top: 8, bath: 23, bed: 45, entry: 54, bottom: 72 };
+        const wall = (x1, y1, x2, y2, mat, t) => addWall(s, m(x1), m(y1), m(x2), m(y2), mat, m(t));
+        const open = (w, at, width, kind, isOpen, glazing) => addOpening(s, w, m(at), m(width), kind, isOpen, glazing);
+        wall(X.left, Y.top, X.right, Y.top, 'stud2x4', 2);
+        const right = wall(X.right, Y.top, X.right, Y.bottom, 'stud2x4', 2), bottom = wall(X.left, Y.bottom, X.right, Y.bottom, 'stud2x4', 2), left = wall(X.left, Y.top, X.left, Y.bottom, 'stud2x4', 2);
+        const v1 = wall(X.v1, Y.top, X.v1, Y.bottom, 'drywall', 1);              // living room and entry | bathroom and kitchen
+        const entry = wall(X.left, Y.entry, X.v1, Y.entry, 'drywall', 1);        // living room | entry
+        const bath = wall(X.v1, Y.bath, X.v2, Y.bath, 'drywall', 1);             // bathroom | kitchen
+        const v2 = wall(X.v2, Y.top, X.v2, Y.bed, 'drywall', 1);                 // bathroom and kitchen | bedroom
+        const bed = wall(X.v2, Y.bed, X.right, Y.bed, 'drywall', 1);             // bedroom | small bedroom
+        wall(X.v3, Y.bed, X.v3, Y.bottom, 'drywall', 1);                         // kitchen | small bedroom
+        // windows, 2 ft wide: single pane in the entry and the kitchen, double in the rest
+        open(left, 23, 6, 'window', false, 'double'); open(right, 15, 6, 'window', false, 'double'); open(right, 49, 6, 'window', false, 'double');
+        open(bottom, 15, 6, 'window', false, 'single'); open(bottom, 58, 6, 'window', false, 'single');
+        open(bottom, 30.5, 9, 'door', false);                                    // the front door, the only door there is
+        open(entry, 26, 16, 'door', true); open(v1, 52, 8, 'door', true); open(bath, 19, 8, 'door', true); open(v2, 22, 8, 'door', true); open(bed, 24, 8, 'door', true);
+        const dev = (kind, x, y, angle, over) => addDevice(s, kind, m(x), m(y), angle, over);
+        const onWall = (kind, x, y, over) => { const at = mountAt(s, kind, m(x), m(y)); return addDevice(s, kind, at.x, at.y, at.angle, over); };
+        const mid = (a, b) => (a + b) / 2;
+        // the kitchen: the heat pump head on the outside wall (18,000 BTU/h), range, refrigerator, a TV, the plugs
+        onWall('heatpump', X.v3 - 12, Y.bottom - 2, { capacity: 5275, setpoint: 25.556, mode: 'heat' });
+        onWall('range', X.v1 + 2, Y.bath + 10, { on: false });
+        onWall('fridge', X.v1 + 2, Y.bath + 20, { power: 60 });
+        onWall('tv', X.v3 - 2, Y.bed + 12, { on: false });
+        dev('appliance', X.v3 - 5, Y.bottom - 5, 180, { power: 150 });
+        // the bathroom: water heater, shower, the fan in the ceiling, a dehumidifier
+        dev('waterheater', X.v1 + 5, Y.top + 5, 0, { power: 60 });
+        dev('shower', X.v2 - 6, Y.top + 6, 180, { on: false });
+        dev('bathfan', mid(X.v1, X.v2), mid(Y.top, Y.bath), 0);
+        dev('dehum', X.v2 - 14, Y.bath - 4, 180, { hset: 55 });
+        // the bedroom: a desk with its computers, two people asleep, two dogs on the floor
+        onWall('computer', X.right - 2, Y.bed - 12, { power: 170 });
+        onWall('tv', X.v2 + 12, Y.top + 2, { on: false });
+        dev('person', mid(X.v2, X.right) - 3, Y.bed - 10, 270, { power: 70 }); dev('person', mid(X.v2, X.right) + 3, Y.bed - 10, 270, { power: 70 });
+        for (const dx of [-9, 9]) dev('person', mid(X.v2, X.right) + dx, Y.bed - 4, 270, { power: 40, co2: 0.002, moist: 0.8e-5, w: m(3), h: m(4), z: 0 });
+        // the small bedroom: a child asleep
+        dev('person', X.right - 8, Y.bottom - 8, 180, { power: 45, co2: 0.0025, moist: 0.8e-5 });
+        // a sensor in every room, as the real apartment has
+        const sensor = (name, x, y) => dev('sensor', x, y, 0, { name });
+        sensor('Living room', mid(X.left, X.v1), mid(Y.top, Y.entry)); sensor('Entry', mid(X.left, X.v1) - 4, mid(Y.entry, Y.bottom));
+        sensor('Kitchen', mid(X.v1, X.v2), mid(Y.bath, Y.bottom)); sensor('Bathroom', mid(X.v1, X.v2) + 8, mid(Y.top, Y.bath));
+        sensor('Bedroom', mid(X.v2, X.right), mid(Y.top, Y.bed) + 4); sensor('Small bedroom', mid(X.v3, X.right), mid(Y.bed, Y.bottom));
+        return s;
+      },
+    },
+    {
       id: 'breeze', layer: 'smoke', label: 'Cross-breeze through two rooms (floor plan)',
       build() {
         const s = newScene('plan'); s.name = 'Cross-breeze';
@@ -1611,7 +1773,7 @@
   return {
     SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS,
     newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
-    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, DOOR, cutOf, defaultCut, snapCut,
+    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,

@@ -305,5 +305,46 @@ console.log('34. fast-forward in 3D air');
   check('and the room is layered as real rooms are: warmer at the ceiling', lay[fast.nz - 1] > lay[0] + 0.3, `floor ${lay[0].toFixed(1)} C, ceiling ${lay[fast.nz - 1].toFixed(1)} C`);
 }
 
+console.log('36. air leaks and the floor in 3D air');
+{
+  const mk = (over) => {
+    const sc = S.newScene('plan');
+    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none', rhOut: 50, rhIn: 50 }, over); sc.air3d = true;
+    S.addRoom(sc, 3, 2, 9, 6, 'stud2x4', 0.2);
+    S.addDevice(sc, 'heater', 6, 4, 0, { power: 4000, tstat: true, setpoint: 20 });
+    return S.normalize(sc);
+  };
+  const settle = (over, hours) => {
+    const sc = mk(over), sim2 = S.createSim(sc), air = S3.create3(sc, sim2);
+    const W = () => { let w = 0; for (const c of air.indoorCells) w += air.hum[c]; return w / air.indoorCells.length; };
+    const w0 = W();
+    let Dt = 5; while (air.time < (hours || 24) * 3600) Dt = S3.fastForward3(sc, sim2, air, Dt);
+    return { sc, air, out: air.units[0].out, st: S3.roomStats3(sc, sim2, air, 0), w0, w1: W() };
+  };
+  const base = settle({}), air0 = base.air, vol = air0.indoorCells.length * air0.h ** 3, floorArea = vol / (air0.nzR * air0.h);
+  check('a layout that asks for neither has neither', air0.leakQ === 0 && air0.ventCells.length === 0 && base.st.leakLoss === 0 && base.st.floorLoss === 0);
+  const leaky = settle({ leak: 'leaky' }), Q = S.leakFlow(S.leakArea(12, vol), 20, 0), hand = Q * AIR.rhoCp * 20;
+  check('a leaky room needs the heat its leaks carry off', Math.abs((leaky.out - base.out) / hand - 1) < 0.06 && Math.abs(leaky.st.leakLoss / -hand - 1) < 0.08 && Math.abs(leaky.st.leakFlow / Q - 1) < 0.02,
+    `${(leaky.out - base.out).toFixed(0)} W more than the tight room's ${base.out.toFixed(0)} W; by hand ${hand.toFixed(0)} W for ${(Q * 1000).toFixed(1)} L/s, ${(Q * 3600 / vol).toFixed(2)} air changes an hour`);
+  check('with nothing wetting the air, the room ends up as dry as the outdoor air it trades with', Math.abs(leaky.w1 / leaky.air.humOut - 1) < 0.02 && Math.abs(base.w1 / base.w0 - 1) < 0.01,
+    `${(leaky.w0 * 1000).toFixed(2)} g/kg at the start, ${(leaky.w1 * 1000).toFixed(2)} after a day; outdoors ${(leaky.air.humOut * 1000).toFixed(2)}. The tight room kept ${(base.w1 * 1000).toFixed(2)}`);
+  // the leaks are in the cells against the outside walls, on every level
+  {
+    const a = leaky.air, levels = new Set(Array.from(a.ventCells, (c) => (c / a.sz) | 0));
+    let wsum = 0; for (let k = 0; k < a.ventW.length; k++) wsum += a.ventW[k];
+    check('the leaks are spread over the outside walls, floor to ceiling', levels.size === a.nzR && Math.abs(wsum * a.h ** 3 - 1) < 1e-4 && a.ventCells.length < a.indoorCells.length / 3, `${a.ventCells.length} of ${a.indoorCells.length} room cells, on ${levels.size} levels`);
+  }
+  // the floor: the air at the floor is cooler than the room, so the loss goes by that air
+  const U = (k) => S.floorU(S.FLOORS[k]);
+  const crawl = settle({ floor: 'crawl' });
+  const handFloor = U('crawl') * floorArea * crawl.st.tempFloor;
+  check('a bare floor over a crawl space: the heater makes up what goes down, and that follows the air at the floor', Math.abs((crawl.out - base.out) / -crawl.st.floorLoss - 1) < 0.06 && Math.abs(-crawl.st.floorLoss / handFloor - 1) < 0.05 && crawl.st.tempFloor < crawl.st.temp - 0.5,
+    `${(crawl.out - base.out).toFixed(0)} W more; ${(-crawl.st.floorLoss).toFixed(0)} W through the floor, by hand ${handFloor.toFixed(0)} W with the air at the floor at ${crawl.st.tempFloor.toFixed(1)} C (the room ${crawl.st.temp.toFixed(1)} C)`);
+  const slab = settle({ floor: 'slab' }), perim = 2 * (6 + 4);
+  let cold = 0; for (let q = 0; q < slab.air.nx * slab.air.ny; q++) if (slab.air.botG[q] > 0) cold++;
+  check('a slab loses its heat from the floor along the outside walls', cold * slab.air.h ** 2 < 0.8 * floorArea && cold > 0 && -slab.st.floorLoss > 0.6 * 1.26 * perim * slab.st.tempFloor && -slab.st.floorLoss < 1.15 * 1.26 * perim * 20,
+    `${(-slab.st.floorLoss).toFixed(0)} W from ${(cold * slab.air.h ** 2).toFixed(1)} of ${floorArea.toFixed(1)} m2 of floor; by hand ${(1.26 * perim * 20).toFixed(0)} W if the floor air were as warm as the room`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

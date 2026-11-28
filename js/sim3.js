@@ -48,6 +48,9 @@
       this.smokeSrc = F32(n); this.co2Src = F32(n); this.humSrc = F32(n);
       this.massH = F32(n); this.massC = F32(n); this.massS = F32(n); this.massQ = F32(n);     // heat stores, as in the flat solver
       this.topG = F32(nx * ny); this.botG = F32(nx * ny);                 // ceiling and floor: W/K from each column to what lies beyond
+      // air leaking through the shell (as in the flat solver; set up by rasterize3)
+      this.vent = F32(n); this.ventCells = new Int32Array(0); this.ventW = new Float32Array(0); this.indoorCells = new Int32Array(0);
+      this.leakQ = 0; this.leakEla = 0;
       this.topT = F32(nx * ny); this.topJ = F64(nx * ny);                 // what is above each column's ceiling (C), and the heat (J) that has gone up since the roof model took it
       this.planRoof = null;
       // The levels from the floor to the ceiling. With an attic that is part of this air (set up by the
@@ -73,7 +76,7 @@
       this.portals = []; this.ducts = []; this.units = []; this.hunits = [];
       this.smokeActive = false; this.co2Active = false; this.humOn = true; this.hasMass = false;
       this.totalPower = 0;
-      this.stats = { iters: 0, nsub: 1, maxSpeed: 0, wallLoss: 0, topLoss: 0, condense: 0, longChange: 0, sweeps: 0 };
+      this.stats = { iters: 0, nsub: 1, maxSpeed: 0, wallLoss: 0, topLoss: 0, botLoss: 0, leakLoss: 0, condense: 0, longChange: 0, sweeps: 0 };
       this.setBoundary();
     }
     // the flat solver's names, so code written for it (thermostats, duct heat) works on this one
@@ -451,15 +454,15 @@
         wallT[m] = tw + dt * (qa + qb + wallSun[m]) / wallC[m];
       }
       this.stats.wallLoss = loss;
-      let top = 0;
+      let top = 0, bot = 0;
       const lay = nx * ny;
       for (let q = 0; q < lay; q++) {
         const g = topG[q];
         if (g > 0) { const c = topCell[q], w = g * (T[c] - this.topT[q]); T[c] -= k * w; top += w; this.topJ[q] += w * dt; }
         const g2 = botG[q];
-        if (g2 > 0) { const w = g2 * (T[q] - this.tBelow); T[q] -= k * w; top += w; }
+        if (g2 > 0) { const w = g2 * (T[q] - this.tBelow); T[q] -= k * w; bot += w; }
       }
-      this.stats.topLoss = top;
+      this.stats.topLoss = top; this.stats.botLoss = bot;
       if (this.hasMass) {
         const { massH, massC, massS, Tm } = this;
         for (let c = 0; c < n; c++) {
@@ -473,6 +476,37 @@
       // outdoor air is held near the weather's temperature and humidity
       const a = 1 - Math.exp(-dt / 120), hum = this.hum, wo = this.humOut;
       for (let c = 0; c < n; c++) if (roomOf[c] === -2) { T[c] += (this.tout - T[c]) * a; hum[c] += (wo - hum[c]) * a; }
+      if (this.leakQ > 0) this.ventStep(dt);
+    }
+
+    // The leaks let in this much outdoor air (m3/s), shared out over the cells along the outside walls.
+    setLeak(Q) {
+      const { vent, ventCells, ventW } = this;
+      for (let k = 0; k < ventCells.length; k++) vent[ventCells[k]] = Q * ventW[k];
+      this.leakQ = Q;
+    }
+    // Air traded with outdoors through the leaks: the air of each cell along an outside wall is
+    // replaced, bit by bit, with outdoor air (its temperature, its moisture, no CO2 or smoke).
+    ventStep(dt) {
+      const { vent, ventCells, T, h } = this, tout = this.tout, wo = this.humOut;
+      const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
+      let loss = 0;
+      for (let k = 0; k < ventCells.length; k++) {
+        const c = ventCells[k], vn = vent[c], f = 1 - Math.exp(-vn * dt);
+        loss += vn * (T[c] - tout);
+        T[c] += (tout - T[c]) * f;
+        if (hum) hum[c] += (wo - hum[c]) * f;
+        if (co2) co2[c] -= co2[c] * f;
+        if (smoke) smoke[c] -= smoke[c] * f;
+      }
+      this.stats.leakLoss = loss * AIR.rhoCp * h * h * h;
+    }
+    // Heat the leaks carry out of the building right now, W.
+    leakHeat() {
+      const { vent, ventCells, T, h } = this;
+      let loss = 0;
+      for (let k = 0; k < ventCells.length; k++) { const c = ventCells[k]; loss += vent[c] * (T[c] - this.tout); }
+      return loss * AIR.rhoCp * h * h * h;
     }
 
     // Water vapour meets the surfaces of walls, windows and doors. Each side of a wall face has a
@@ -688,11 +722,15 @@
         if (sv > 0) b += adv * h * sv * (supply ? supply[c] : 0); else if (sv < 0) ap -= adv * h * sv;
         b += adv * h * ref * (res[c] - lk);
         if (lk < 0) ap -= adv * h * lk; else b += adv * h * lk * phiOut;
+        // leaks in the shell: this cell's air traded for outdoor air
+        const vn = this.vent[c];
+        if (vn > 0) { ap += adv * h * vn; b += adv * h * vn * phiOut; }
         if (isHeat) {
           b += (this.heat[c] + this.solar[c] + gain[c]) * h;
           const hm = this.massH[c];
           if (hm > 0) { const a = this.massC[c] / Dt; ap += h * hm * a / (a + hm); b += h * hm * (a * this.Tm[c] + this.massS[c] + this.massQ[c]) / (a + hm); }
           if (c === topCell[c - sz * k]) { const g = this.topG[c - sz * k]; if (g > 0) { ap += g / h2; b += g / h2 * this.topT[c - sz * k]; } }
+          if (k === 0) { const g = this.botG[c]; if (g > 0) { ap += g / h2; b += g / h2 * this.tBelow; } }
         } else if (rate) b += h * rate[c];
         aP[c] = ap; bb[c] = b;
       }

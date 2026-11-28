@@ -54,6 +54,14 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`render.js`), the height (`deviceSpanOf`) and the wall magnet (`MOUNT`) all go by the name, falling back to
   the plain kind. A new everyday thing is an entry in `NAMED`, a height, an icon and a place in `THINGS`
   (`app.js`), and a shape in each of the three drawing files.
+- What the picture does not draw is a setting under Conditions: the ceiling (`CEILINGS`), air leaks (`LEAKS`,
+  sized by a blower-door number; `leakFlow` is the LBL model) and what is under the floor (`FLOORS`).
+  `shellLosses` in `scene.js` and its twin in `rasterize3` find the cells along the outside walls and the floor
+  cells; the solvers carry `vent` (air traded with outdoors, 1/s per cell) and `botH` / `botG` (floor), in the
+  plain step and in both `assemble`s for fast-forward; `updateLeak`, called from `control`, sets the leak for the
+  weather of the moment. A new loss of this kind needs all of those, a room readout, and a hand-sum check.
+- Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room
+  as a block every few sweeps (`blockCorrect`). Keep it when changing the long step.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice
   and meltwater of a building drawn from above. The air solvers hand the roof joules and get temperatures back, so
   the books balance.

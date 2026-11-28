@@ -26,6 +26,8 @@ draw is sent anywhere.
 
 ![A small home in 3D: a range under its hood, a refrigerator, a bathroom with a shower and a bath fan in the ceiling, a radiator under the window, a ceiling fan](docs/home-3d.png)
 
+![A real one-bedroom apartment on a cold night, in 3D: one heat pump head in the kitchen, the living room two openings away the coldest room, as its real sensors showed](docs/apartment-3d.png)
+
 ## What you can do
 
 - **Draw a building.** Walls in twelve constructions and glass in four, each
@@ -60,10 +62,10 @@ draw is sent anywhere.
   temperature, air speed, humidity, smoke, CO₂ and pressure.
 - **Skip ahead.** Fast-forward covers hours of building time in seconds.
 
-Eleven example layouts are in the **Examples** list: a small home with the
-everyday things in it, a radiator under a cold window, a ducted house, a house
-under snow with ice dams, a summer attic, a smoky kitchen, a server room and
-more. Point at anything for what it is and its
+Twelve example layouts are in the **Examples** list: a real apartment that was
+checked against its own room sensors, a small home with the everyday things in
+it, a radiator under a cold window, a ducted house, a house under snow with ice
+dams, a summer attic, a smoky kitchen, a server room and more. Point at anything for what it is and its
 reading; the **Guide** button explains the rest.
 
 ## What it models
@@ -82,6 +84,13 @@ reading; the **Guide** button explains the rest.
 - **Heat.** Conduction through walls, glass, ceilings and roofs by their
   R-values; heat stored in walls, floors, ceilings and furnishings, so rooms
   warm and cool at a realistic pace; coils, blowers, people and appliances.
+- **Air leaks.** How leaky the building is, from airtight to very leaky, sized
+  the way a blower-door test sizes it. The outdoor air that leaks in follows
+  from the weather (more when it is colder or windier outdoors) and comes in
+  along the outside walls, taking heat, moisture and CO₂ with it.
+- **The floor.** Over a heated room, a crawl space (floor insulated or not),
+  an unheated basement, or a slab on the ground, which loses its heat around
+  its edge.
 - **Moisture.** Humidity carried by the air, relative humidity and dew point,
   condensation and frost on cold glass and walls, moisture from people and
   cooking, humidifiers and dehumidifiers with their latent heat.
@@ -101,10 +110,17 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-192 checks run on every change (`npm test`), among them the energy books of a
+209 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
+
+It has also been set against one real building: the apartment in the Examples
+list, which has a sensor in every room. With its leakiness and what its heat
+pump head really holds picked to fit, the model put all six rooms within about
+2 °F of a night's readings and drew about what the real heat pump is estimated
+to have used (it has no meter of its own). That is a fit to one night, not a proof; it is how the
+missing air leaks and floor loss were found, and a bug with them.
 
 It is still a model on a coarse grid, and best for seeing *why* and comparing
 *this against that*. Known limits:
@@ -120,10 +136,13 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   too well. With flat air an attic is one temperature.
 - **Eaves do not shade the windows**, and one part of a roof does not shade
   another.
-- **Buildings here do not leak air.** With the windows and doors shut, the
-  only outdoor air is what a fan brings in. Real buildings leak, so a real one
-  needs more heat than the same one drawn here, and its air stays drier.
-- **The floor loses nothing** to the ground or a crawl space.
+- **Air leaks are one number for the whole building**, spread evenly along
+  its outside walls: no draught in at the floor and out at the ceiling yet, no
+  windward and lee side. A new layout starts airtight until you pick how leaky
+  it is under Conditions.
+- **What is under the floor is not drawn.** A crawl space or basement is taken
+  to sit part of the way to the outdoor temperature, and a slab loses a
+  handbook amount per foot of outside wall; the ground does not store heat.
 - **Electricity is an estimate** of watts and kWh per device. There are no
   circuits yet.
 - **Hot-water heating has no boiler or pipes**: a radiator or a hot-water

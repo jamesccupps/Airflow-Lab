@@ -1,6 +1,6 @@
 # Airflow Lab: the roadmap
 
-The goal is one complete building simulation: air, heat, weather, water, electricity, and the equipment that ties them together, with a clear interface and things that look like what they are.
+The goal is one complete building simulation: air, heat, weather, water, electricity, and the equipment that ties them together, with a clear interface and things that look like what they are. And, from there, a tool people plan real buildings with, not only a lab to try things in (see "From a lab to a tool").
 
 Every piece gets the same treatment as what is built so far: real equations, real units, and a check against a known answer before it counts as done.
 
@@ -54,7 +54,8 @@ Every piece gets the same treatment as what is built so far: real equations, rea
 - Everyday things by name (2026-11-27): the list on the left is what a home or a shop has, by the names people use, in groups that fold: radiator, space heater, electric and hot-water baseboard, heated floor, wood stove, fireplace; heat pump, window and portable air conditioner; air handler, duct, register; ceiling fan, fan, bath fan, range hood, wall exhaust, supply; shower, humidifier, dehumidifier; person, range, refrigerator, dryer, television, computer, ceiling light, water heater, server rack. Each named thing is one of the plain kinds with its own size, settings, height and looks (`NAMED` in `js/scene.js`; the device keeps the plain kind and carries its name in `as`): a bath fan is an exhaust in the ceiling, a range hood an exhaust on the wall over the range, a shower a source of steam, a dryer a heat source that sends room air outdoors. Each has its shape in 3D, its drawing in the Side view and its picture in the floor plan, goes where a real one goes (on its wall, in the ceiling), and comes with real numbers (80 CFM, 300 CFM, 8,000 BTU/h, 550 BTU/h per foot). Example "A small home with the everyday things"
 - Fans set through a wall (2026-11-27): a window fan (600 CFM, in a window or an outside wall) and a through-wall fan between two rooms (150 CFM). Each has its own hole through the wall it sits in, at its own height, and moves its rated air through it in flat air and in 3D air alike (`throughOpenings` in `js/scene.js`); switched off, the hole stays a hole. Also by name: a whole-house fan, a washing machine, a dishwasher
 - A heat pump head hung flat on a wall (2026-11-28, fixed in 0.2.1): in 3D air its cells had the wall behind them and set air speeds in front and below, so they sent out air they never got; that air, with its heat and moisture, came from nowhere, the room dried out and the unit ran flat out. Cells boxed in like that now get a face back to draw through (above, as a head draws in at its top, or at the side). Found by the first check against a real home; check group D9
-- Twenty-five groups of physics checks for the flat model (`node test/physics.test.js`), nine for 3D air and heights (`node test/physics3d.test.js`), nine for the things you can place (`node test/devices.test.js`) and ten for ceilings, roofs and attics (`node test/roof.test.js`): energy, heat through a wall, airtight slanted walls, the textbook two-way flow through an open doorway, an attic's temperature against a hand balance, the roof's heat and water books. The graphics-card solver is checked in the page, against the processor solver (`test/gpu.browser.js`, run from the browser console: it cannot run in Node)
+- Air leaks and the floor (2026-11-28): **Air leaks** under Conditions, from airtight to very leaky, sized the way a blower-door test sizes a building (3, 7, 12 or 20 air changes an hour at 50 Pa). The outdoor air that really passes follows from the weather (the LBL model: more when it is colder or windier outdoors, about a twentieth of the blower-door number on a winter day), and it is traded with the room air in the cells along the outside walls, carrying heat, moisture, CO2 and smoke. **Under the floor**: a heated room (nothing lost, as before), a crawl space with or without floor insulation, an unheated basement, or a slab on the ground, which loses its heat around its edge (so much per foot of outside wall, from the floor within a metre of those walls). In flat air and 3D air, at any speed; a room's panel and the totals show what goes each way. Both off by default, so older layouts run as they did (`LEAKS`, `FLOORS`, `shellLosses` in `js/scene.js`; check groups 35 and 36). The same round gave fast-forward in flat air the per-room correction the 3D solver had: without it a whole room drifting together (drying out through its leaks, cooling back down) lagged far behind in long steps: the dehumidifier check's room read 22.4 C six hours on with 120 s steps and 20.8 C with 20 s steps, where it now reads 20.6 C with either
+- Twenty-six groups of physics checks for the flat model (`node test/physics.test.js`), ten for 3D air and heights (`node test/physics3d.test.js`), nine for the things you can place (`node test/devices.test.js`) and ten for ceilings, roofs and attics (`node test/roof.test.js`): energy, heat through a wall, airtight slanted walls, the textbook two-way flow through an open doorway, an attic's temperature against a hand balance, the roof's heat and water books. The graphics-card solver is checked in the page, against the processor solver (`test/gpu.browser.js`, run from the browser console: it cannot run in Node)
 
 ## To build
 
@@ -76,7 +77,8 @@ Done on 11-26 (see "Built and checked"): Floor plan, Side view and 3D are three 
 - Compare what it predicts for each room with what the room sensors recorded
 - Use the differences to find what is really going on (leaks, weak insulation, sun, equipment) and what the model is missing
 - First try (2026-11-28): a six-room home with one heat pump head and a sensor in every room, on a steady night. The model puts the rooms in the right order (the room with the head warmest, the room two openings away coldest) and within 2 to 3 °F of most sensors. It needs far less heat than the real heat pump gave, because two things the real building has are missing here: **air leaking in and out** (the home's own CO2 and humidity readings say about 0.5 to 0.9 air changes an hour) and **heat lost through the floor**. Those two come first now
-- **Air leakage**: a setting for how tight the building is (air changes an hour, or a blower-door number), outdoor air coming in and room air going out at the outside walls, more with wind and with the difference between indoors and outdoors (stack effect), carrying heat, moisture and CO2 with it
+- Built the same day: air leaks and what is under the floor (see "Built and checked"). With leaks, a crawl space and its bath fan running, the same home needs about what its heat pump is estimated to have given (its power is not metered by itself)
+- Air leaks, further: in at the bottom and out at the top in winter (the stack effect as moving air, with the cold draught along the floor), the windward side leaking in and the lee side out, leaks into the attic, and a blower-door number typed in
 - Recorded room readings beside the model's on the sensor chart (a CSV of time and temperature for each sensor), and the difference as a number
 
 ### 2. Roof, attic and weather: what is left
@@ -86,7 +88,7 @@ Done on 11-26 (see "Built and checked"): Floor plan, Side view and 3D are three 
 - Wind moving snow around: drifts, bare patches
 - Gutters and downspouts: where the meltwater goes, and ice in them; icicles
 - Water that gets under the shingles behind an ice dam and into the ceiling
-- Heat loss through the floor to the ground or a crawl space (today the floor loses nothing)
+- What is under the floor, drawn as what it is (asked 2026-11-28: "slab on grade, basements, crawl spaces, all that"): a basement or a crawl space as a space of its own with its walls in the ground, its vents, its own temperature and humidity, and the ground around and under it holding heat through the seasons; a slab with its edge and under-slab insulation chosen; today each is one setting that takes the space below to sit part of the way to the outdoor temperature
 
 ### 3. Ducts and air systems: what is left
 - Duct leakage (supply leaks lost to the attic, return leaks drawing attic air in; ducts can already run through the attic and lose heat to it)
@@ -141,15 +143,26 @@ Done on 11-26 (see "Built and checked"): Floor plan, Side view and 3D are three 
 - Challenges with a goal and a budget, scored on comfort, energy and cost
 - Built from the same pieces as the sandbox
 
+### 9. From a lab to a tool (asked 2026-11-28)
+The same engine, used to plan a real building instead of to try things out.
+- **Start from a blueprint:** put a floor plan (a picture or a PDF page) under the grid, set its scale by clicking two points a known distance apart, and trace walls, windows and doors over it; later, find the walls in the picture by itself. Read plans drawn elsewhere (DXF, SVG, Sweet Home 3D) straight in
+- **Draw a blueprint here:** type a wall's length and a room's size, name the rooms, dimension lines that stay with the walls, wall and window schedules, more than one storey, a field as large as the building needs (today 42 ft 8 in by 26 ft 8 in on the 4 in grid), and print or save the drawing to scale
+- **Use it for planning:** a heat-loss and heat-gain report room by room for a design day (what a Manual J gives), equipment sized from it, two versions of a building side by side (before and after insulation, this heat pump or that one, here or there), a year or a season from recorded weather with energy and cost, and a report to print or hand to someone
+- **Check a real building:** recorded room readings beside the model's on the sensor chart, and the settings that make the two agree found by the program (how leaky, how well insulated)
+- **Industrial and commercial buildings:** warehouses and shops with high ceilings, dock doors and big doors that open, unit heaters, make-up air units, destratification fans, dust collection and fume hoods, process heat and cooling loads, kitchens, server rooms with hot and cold aisles, clean rooms held at a pressure, rooftop units and VAV boxes with their controls
+- **A cleaner, quicker interface:** fewer panels at once, a start screen (new from a size, from a blueprint, from an example), settings where the thing is, undo for everything, touch and small screens
+- Projects saved with a name, notes and versions; files others can open
+
 ### Ongoing
 - More realistic graphics and a cleaner interface with every round
 - Known limits to keep in view: the flat model's fine grid (5 cm cells) can only use a quarter of the still-air mixing, so it under-counts heat loss from still rooms by about 12%; in 3D air a room comes out 8 to 24% larger than drawn because its walls have no thickness; tooltips and the guide have not been re-read line by line since 3D arrived; with flat air a building's attic is one temperature (no air moving inside it); eaves do not shade the windows; the graphics-card solver works in single precision, so its flow adds up to about 6e-5 m/s on a face and no better (the processor solver: 4e-5); in 3D air, fast-forward mixes the air a little more than ordinary steps (during a fast warm-up the room reads about 1 C cooler) and a thermostat's reading wobbles by about 0.3 C from one long step to the next; flat-air rooms lost nothing through their ceilings before 2026-11-26 and now do, so older layouts need a little more heat than they did
 
 ## Suggested order
 
-0. Next: the check against a real home's recorded readings (item 1b): everything it needs is in place
+0. Done 2026-11-28: the first check against a real home (item 1b), and what it called for: air leaks and the floor
 1. Done: fast-forward, humidity, attic, snow and ice dams, sun, changing weather, heat storage, ducts, the 3D view, 3D air (with humidity, sun and fast-forward), one building in three views, roofs and attics on it, 3D air on the graphics card with a fine grid
 2. More things to place, and the rest of the duct list (items 4 and 3)
 3. Hydronic water, then electrical (items 5 and 6)
 4. The rest of the roof and 3D lists (items 2 and 7)
 5. Challenges (item 8)
+6. From a lab to a tool (item 9), starting with a blueprint under the grid and typed sizes, then the room-by-room report

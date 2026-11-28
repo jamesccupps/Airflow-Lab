@@ -57,7 +57,10 @@ console.log('D3. dehumidifier in a damp room');
   run(scene, sim, 6 * 3600);
   const rh = roomRh(sim);
   check('it dries the room to its setting and then rests', rh0 > 70 && rh < 53 && rh > 47 && hu.frac < 0.6, `from ${rh0.toFixed(0)}% to ${rh.toFixed(1)}% (set to 50%), now running at ${(100 * hu.frac).toFixed(0)}%`);
-  check('the heat of that water and its electricity warm the room', sim.fluidMean(sim.T) > 20.2, `air at ${sim.fluidMean(sim.T).toFixed(2)} C, was 20 C`);
+  // (six hours on, most of that heat has gone into the walls and out through them: the room is still about half a degree up.
+  //  Fast-forward gives the same at any step length since its sweep corrects each room as a block: 20.6 C; before, 22.4 C with long steps.)
+  const tRoom = (() => { let t = 0; const cells = sim.rooms[0]; for (const c of cells) t += sim.T[c]; return t / cells.length; })();
+  check('the heat of that water and its electricity warm the room', tRoom > 20.4 && tRoom < 21, `the room at ${tRoom.toFixed(2)} C, was 20 C`);
 }
 
 console.log('D4. humidifier in a dry room');
