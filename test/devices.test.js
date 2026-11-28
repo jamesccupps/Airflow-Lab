@@ -172,5 +172,37 @@ console.log('D8. fans set through a wall');
   check('standing free, it has no hole', S.throughOpenings(free).length === 0);
 }
 
+console.log('D9. a heat pump head hung flat on a wall, in 3D air');
+{
+  // The head's cells have the wall behind them and set air speeds in front and below. Each must still
+  // be able to draw in the air it sends out, or air would come from nowhere, taking heat and water with it.
+  const room = (z) => {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: 5, tinit: 20, wind: 0, mass: 'none', ceiling: 'r19', rhOut: 90, rhIn: 50 }); s.air3d = true;
+    S.addRoom(s, 3, 2, 9, 6, 'stud2x4', 0.2);
+    const at = S.mountAt(s, 'heatpump', 3.3, 4.0);
+    S.addDevice(s, 'heatpump', at.x, at.y, at.angle, Object.assign({ mode: 'heat', setpoint: 22 }, z == null ? {} : { z }));
+    return { scene: S.normalize(s), at };
+  };
+  const settle = (scene) => {
+    const sim2 = S.createSim(scene), air = S3.create3(scene, sim2);
+    const water = () => { let w = 0, n = 0; for (let c = 0; c < air.n; c++) if (air.roomOf[c] >= 0) { w += air.hum[c]; n++; } return w / n; };
+    const w0 = water();
+    let Dt = 5; while (air.time < 4 * 3600) Dt = S3.fastForward3(scene, sim2, air, Dt);
+    let worst = 0; for (let c = 0; c < air.n; c++) if (air.roomOf[c] >= 0) worst = Math.max(worst, Math.abs(air.res[c]));
+    return { w0, w1: water(), u: air.units[0], lost: air.stats.wallLoss + air.stats.topLoss, worst };
+  };
+  const a = room(), r = settle(a.scene);
+  check('the magnet puts it flat on the wall, facing the room', a.at && a.at.how === 'on' && a.at.angle === 0 && Math.abs(a.at.x - 3.2) < 1e-6, a.at ? `at x = ${a.at.x} m, facing ${a.at.angle}` : 'no place found');
+  check('the room keeps its water', Math.abs(r.w1 / r.w0 - 1) < 0.01, `${(r.w0 * 1000).toFixed(2)} g/kg at the start, ${(r.w1 * 1000).toFixed(2)} g/kg after four hours`);
+  check('it holds the room at its setting with the heat the walls and ceiling lose', Math.abs(r.u.sense - 22) < 0.3 && Math.abs(r.u.out / r.lost - 1) < 0.1 && r.u.out < 0.5 * r.u.cap,
+    `${r.u.out.toFixed(0)} W in, ${r.lost.toFixed(0)} W out through walls and ceiling, the room at ${r.u.sense.toFixed(2)} C`);
+  check('no cell is left sending out air it does not get', r.worst < 0.02, `largest leftover ${r.worst.toExponential(1)} per second`);
+  // right under the ceiling there is no face above to draw through: it draws in at its sides
+  const top = settle(room(2.5 - 0.32).scene);
+  check('the same with the head right under the ceiling', Math.abs(top.w1 / top.w0 - 1) < 0.01 && Math.abs(top.u.out / top.lost - 1) < 0.1 && top.worst < 0.02,
+    `${(top.w1 * 1000).toFixed(2)} g/kg of water kept, ${top.u.out.toFixed(0)} W in, ${top.lost.toFixed(0)} W out`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

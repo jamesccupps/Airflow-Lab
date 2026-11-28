@@ -334,11 +334,48 @@
     // air pushed sideways through these cells at a set speed (fans and the outlets of units)
     // vz: also downward through the bottom of the cells (a heat pump aims its warm air at the floor)
     const blow = (cells, vx, vy, vz) => {
+      const mine = new Set();          // the faces set here: 'u' + index, 'v' + index, 'w' + index
       for (const c of cells) {
         const fu = s3.cu[c], fv = s3.cv[c];
-        for (const q of [fu, fu + 1]) if (s3.fu[q] === FREE) { s3.fu[q] = FIXED; s3.uSet[q] = vx; }
-        for (const q of [fv, fv + nx]) if (s3.fv[q] === FREE) { s3.fv[q] = FIXED; s3.vSet[q] = vy; }
-        if (vz && s3.fw[c] === FREE) { s3.fw[c] = FIXED; s3.wSet[c] = vz; }
+        for (const q of [fu, fu + 1]) if (s3.fu[q] === FREE) { s3.fu[q] = FIXED; s3.uSet[q] = vx; mine.add('u' + q); }
+        for (const q of [fv, fv + nx]) if (s3.fv[q] === FREE) { s3.fv[q] = FIXED; s3.vSet[q] = vy; mine.add('v' + q); }
+        if (vz && s3.fw[c] === FREE) { s3.fw[c] = FIXED; s3.wSet[c] = vz; mine.add('w' + c); }
+      }
+      // The cells must be able to take in the air they send out. A group of them boxed in by walls and
+      // set faces (a heat pump head hung flat on a wall: wall behind, set speeds in front and below)
+      // would send out air it never gets, and that air, with its heat and moisture, would come from
+      // nowhere. Such a group gets a face back to draw through: one above it (a head draws in at its
+      // top), or else one held still at its side, or else whatever it has.
+      const inSet = new Set(cells);
+      const facesOf = (c) => {
+        const fu = s3.cu[c], fv = s3.cv[c];      // kind, state, set speed, index, sign of "out of the cell", the cell on the other side
+        return [['u', s3.fu, s3.uSet, fu, -1, c - 1], ['u', s3.fu, s3.uSet, fu + 1, 1, c + 1], ['v', s3.fv, s3.vSet, fv, -1, c - nx], ['v', s3.fv, s3.vSet, fv + nx, 1, c + nx],
+          ['w', s3.fw, s3.wSet, c, -1, c - sz], ['w', s3.fw, s3.wSet, c + sz, 1, c + sz]];
+      };
+      const own = (f) => f[1][f[3]] === FIXED && mine.has(f[0] + f[3]);
+      for (let pass = 0; pass < 6 * cells.length; pass++) {
+        // groups of these cells joined by free faces; a group is fine if a free face leads out of it, or if its set faces balance
+        const seen = new Set();
+        let pick = null;
+        for (const c0 of cells) {
+          if (seen.has(c0)) continue;
+          const group = [c0]; seen.add(c0);
+          let exit = false, out = 0;
+          for (let n = 0; n < group.length; n++) for (const f of facesOf(group[n])) {
+            if (f[1][f[3]] !== FREE) continue;
+            if (!inSet.has(f[5])) exit = true;
+            else if (!seen.has(f[5])) { seen.add(f[5]); group.push(f[5]); }
+          }
+          if (exit) continue;
+          // (set faces between two cells of the group cancel: count the group's own border only)
+          for (const c of group) for (const f of facesOf(c)) if (f[1][f[3]] === FIXED && !group.includes(f[5])) out += f[4] * f[2][f[3]];
+          if (Math.abs(out) < 1e-9) continue;
+          const all = group.flatMap(facesOf).filter(own);
+          pick = all.find((f) => f[0] === 'w' && f[4] === 1) || all.find((f) => f[0] !== 'w' && f[2][f[3]] === 0 && !inSet.has(f[5])) || all.find((f) => f[0] !== 'w' && f[2][f[3]] === 0) || all.find((f) => f[0] === 'w') || all[0];
+          if (pick) break;
+        }
+        if (!pick) break;
+        pick[1][pick[3]] = FREE; mine.delete(pick[0] + pick[3]);
       }
     };
     const net = Ducts.build(scene);

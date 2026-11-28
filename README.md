@@ -101,7 +101,7 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-187 checks run on every change (`npm test`), among them the energy books of a
+192 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -120,6 +120,9 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   too well. With flat air an attic is one temperature.
 - **Eaves do not shade the windows**, and one part of a roof does not shade
   another.
+- **Buildings here do not leak air.** With the windows and doors shut, the
+  only outdoor air is what a fan brings in. Real buildings leak, so a real one
+  needs more heat than the same one drawn here, and its air stays drier.
 - **The floor loses nothing** to the ground or a crawl space.
 - **Electricity is an estimate** of watts and kWh per device. There are no
   circuits yet.
