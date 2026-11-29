@@ -265,21 +265,38 @@
       }
       if (inRoom && cls.c > 0) any = true;
     }
-    // The heat store of each room (see MASS and STORE_AREA in scene.js): the floor and furnishings sit in
-    // the air at the floor, the ceiling in the air under it, and the walls' linings at every level, each
-    // with its share of the surface, of the heat held and of the water vapour held.
+    // The heat store of each room (see MASS and STORE_AREA in scene.js). Its surface is where it really is: the
+    // floor and the furnishings on it in the air at the floor, the ceiling in the air under it, and each wall
+    // face in the air cell that touches it. Every m2 trades heat with its cell through a still-air film; the heat
+    // and the water vapour the room holds for its floor area are shared out over that surface.
     {
-      const sz2 = nx * ny, top = sz * (nz - 1), had = new Uint8Array(2 * sz2);     // which columns had a store before (at the floor; above it)
-      for (let c = 0; c < sz2; c++) { had[c] = s3.massH[c] > 0 ? 1 : 0; had[sz2 + c] = s3.massH[c + top] > 0 ? 1 : 0; }
+      const sz2 = nx * ny, SA = S.STORE_AREA, h2 = h * h, h3 = h2 * h, nR = rooms2.length;
+      const had = new Uint8Array(s3.n);
+      for (let c = 0; c < s3.n; c++) had[c] = s3.massH[c] > 0 ? 1 : 0;
       for (const a of [s3.massH, s3.massC, s3.soakH, s3.soakC]) a.fill(0);
-      const SA = S.STORE_AREA, put = (c, share, was) => {
-        if (!was && !(s3.massH[c] > 0)) { s3.Tm[c] = s3.T[c]; s3.soak[c] = Math.min(1, s3.hum[c] / psy.wSat(s3.T[c])); }
-        s3.massH[c] += share * SA.all * FILM_STILL / h; s3.massC[c] += share * cls.c / h;
-        s3.soakH[c] += share * S.SOAK.g / (AIR.rho * h); s3.soakC[c] += share * S.SOAK.cap / h;
-      };
+      const floorA = new Float64Array(nR), wallA = new Float64Array(nR), wallAt = new Map();      // per room: floor and wall, m2; per cell: the wall it touches, m2
+      for (let c = 0; c < sz2; c++) if (colRoom[c] >= 0 && colRoom[c] < nR) floorA[colRoom[c]] += h2;
+      for (const f of list) {
+        if (f.kind) continue;                 // (ceilings and roof decks are not walls)
+        for (const c of [f.a, f.b]) {
+          if (!(c >= 0) || c >= sz * nz) continue;
+          const r = colRoom[c % sz];
+          if (r < 0 || r >= nR) continue;
+          wallA[r] += f.area; wallAt.set(c, (wallAt.get(c) || 0) + f.area);
+        }
+      }
+      s3.roomSurface = Array.from(floorA, (a, r) => (a > 0 ? SA.floor + SA.ceiling + wallA[r] / a : 0));      // m2 of surface for every m2 of floor
       if (cls.c > 0) for (let c = 0; c < sz2; c++) {
-        if (colRoom[c] < 0) continue;
-        for (let k = 0; k < nz; k++) put(c + sz * k, ((k === 0 ? SA.floor : 0) + (k === nz - 1 ? SA.ceiling : 0) + SA.walls / nz) / SA.all, had[k === 0 ? c : sz2 + c]);
+        const r = colRoom[c];
+        if (r < 0 || r >= nR) continue;
+        const per = floorA[r] / ((SA.floor + SA.ceiling) * floorA[r] + wallA[r]);      // m2 of floor that each m2 of surface stands for
+        for (let k = 0; k < nz; k++) {
+          const q = c + sz * k, area = (k === 0 ? SA.floor * h2 : 0) + (k === nz - 1 ? SA.ceiling * h2 : 0) + (wallAt.get(q) || 0);
+          if (!(area > 0)) continue;
+          if (!had[q]) { s3.Tm[q] = s3.T[q]; s3.soak[q] = Math.min(1, s3.hum[q] / psy.wSat(s3.T[q])); }
+          s3.massH[q] = area * FILM_STILL / h3; s3.massC[q] = area * per * cls.c / h3;
+          s3.soakH[q] = area * per * S.SOAK.g / (AIR.rho * h3); s3.soakC[q] = area * per * S.SOAK.cap / h3;
+        }
       }
     }
     s3.hasMass = any; s3.hasSoak = any;
@@ -288,6 +305,7 @@
     {
       const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, floor = S.FLOORS[scene.env.floor] || S.FLOORS.none, atBase = s3.atticBase;
       s3.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
+      s3.leakAir = floor.air ? { air: floor.air, share: floor.share } : null;
       const isIn = (c) => c >= 0 && roomOf[c] >= 0 && roomOf[c] < atBase, isOut = (c) => c < 0 || roomOf[c] === -2;
       // the outside walls: faces with a room on one side and outdoor air on the other (windows and doors are such faces too)
       const area = new Map();
@@ -437,7 +455,7 @@
       }
       return mine;
     };
-    const blown = [];                // the faces each fan and outlet holds, by device: to see afterwards which of them had to be stilled
+    const blown = [], airFlows = []; // the faces each fan and outlet holds, and the air each fan adds or takes, by device: for the pressures (S.settleAir)
     const net = Ducts.build(scene);
     const prevOut = new Map((s3.units || []).map((u) => [u.id, u]));
     const units = [], hunits = [];
@@ -499,13 +517,14 @@
       for (const c of cells) {
         if (power) s3.heat[c] += power / vol;
         if (flow) {
-          s3.src[c] += flow / vol;
+          // (how much air: S.settleAir puts it in, once the pressures say what the fan really moves)
           if (flow > 0) { s3.srcT[c] = d.temp == null ? scene.env.tinit : d.temp; s3.srcW[c] = psy.wFromRh(s3.srcT[c], (d.rh == null ? 50 : d.rh) / 100); }
         }
         if (moist) s3.humSrc[c] += moist / (AIR.rho * vol);
         if (smoke) s3.smokeSrc[c] += smoke / vol;
         if (co2) s3.co2Src[c] += co2 * 1000 / vol;
       }
+      if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: S.fanPmax(d), outlet: null, perOut: 0 });
       if (speed) {
         // a heat pump or air handler that may heat throws its air down at about 35 degrees, as its vane does
         const tilt = def.thermostat && d.mode !== 'cool' ? 35 * Math.PI / 180 : 0;
@@ -612,8 +631,35 @@
     if (s3.hasCo2Src) s3.co2Active = true;
     s3.wallKeyT = null; s3.wallKeyW = null;
     s3.rebuild();
-    // fans whose air had no way round, and so move nothing (Sim3.deadHead)
-    s3.starved = new Set(blown.filter((x) => { for (const f of x.faces) if (s3.dead.has(f)) return true; return false; }).map((x) => x.id));
+    // what each fan really moves, and the pressure each shut room settles at (S.airNetwork)
+    {
+      const comp = s3.comp, NUX = nx + 1, held = [];
+      for (const x of blown) {
+        // A fan whose held faces lie between two bodies of air carries air from one to the other. (Its own cells can be
+        // little bodies of air of their own, with as much held coming in as going out: they are passed through, so what
+        // counts is which body ends up losing air and which gaining it. A heat pump head, which only stirs its room, has none.)
+        const net = new Map(), arr = [];
+        for (const name of x.faces) {
+          const kind = name[0], f = Number(name.slice(1));
+          let cHi, cLo, set;
+          if (kind === 'u') { const i = f % NUX; if (i === 0 || i === nx) continue; cHi = i + nx * ((f / NUX) | 0); cLo = cHi - 1; set = s3.uSet; }
+          else if (kind === 'v') { const r = (f / nx) | 0, j = r % (ny + 1), k = (r / (ny + 1)) | 0; if (j === 0 || j === ny) continue; cHi = (f % nx) + nx * j + sz * k; cLo = cHi - nx; set = s3.vSet; }
+          else { if (f < sz) continue; cHi = f; cLo = f - sz; set = s3.wSet; }
+          arr.push([set, f]);
+          if (comp[cLo] === comp[cHi] || set[f] === 0) continue;
+          const q = set[f] * h * h;
+          net.set(comp[cLo], (net.get(comp[cLo]) || 0) - q); net.set(comp[cHi], (net.get(comp[cHi]) || 0) + q);
+        }
+        let from = -1, to = -1, most = 1e-9, least = -1e-9;
+        for (const [k, q] of net) { if (q > most) { most = q; to = k; } if (q < least) { least = q; from = k; } }
+        if (from < 0 || to < 0) continue;
+        const d = scene.devices.find((q) => q.id === x.id);
+        held.push({ id: x.id, q: Math.min(most, -least), a: from, b: to, pmax: d ? S.fanPmax(d) : 100, scale: (k) => { for (const [set, f] of arr) set[f] *= k; } });
+      }
+      S.settleAir(s3, airFlows, held, cellVol);
+      s3.enforce(); s3.gpuDirty = true;
+      S.updateLeak(s3);
+    }
     s3.weather = sim2.weather || s3.weather; s3.sunKey = '';
     sun3(s3);
   }
@@ -804,10 +850,10 @@
       const c = cells[m], col = c % sz;
       if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]);
       if (c < sz && s3.botG[c] > 0) down -= s3.botG[c] * (T[c] - s3.tBelow);
-      const vn = s3.vent[c];
-      if (vn > 0) { lk -= vn * (T[c] - s3.tout); lf += vn; }
+      const vn = s3.vent[c] + s3.mk[c];
+      if (vn > 0) { lk -= vn * (T[c] - (s3.tLeak == null ? s3.tout : s3.tLeak)); lf += vn; }
     }
-    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol,
+    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol, pressure: S.pressureAt(s3, cells[0]), crack: (() => { let q = 0; for (let m = 0; m < cells.length; m++) q += s3.crk[cells[m]]; return q * vol; })(),
       tempFloor: lay[0], tempCeil: lay[nz - 1], layers: lay });
   }
 

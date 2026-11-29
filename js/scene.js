@@ -56,12 +56,13 @@
     medium: { label: 'Medium: wood floors, plaster', c: 165e3 },
     heavy: { label: 'Heavy: concrete, tile, masonry', c: 260e3 },
   };
-  // How much surface that store shows the room's air, m2 for every m2 of floor: the floor and the
-  // furnishings standing on it, the ceiling, and the linings of the walls (the same standard, ISO 13790,
-  // takes 4.5 m2 of room surface for every m2 of floor; furnishings add about one more). Each m2 trades
-  // heat with the air through a still-air film. That holds a room's air close to what is in the room:
-  // when the heating stops the air sags a degree or two at once and then follows the building down slowly.
-  const STORE_AREA = { floor: 2, ceiling: 1, walls: 2.5, all: 5.5 };
+  // How much surface that store shows the room's air. Each m2 of it trades heat with the air through a
+  // still-air film, which holds a room's air close to what is in the room: when the heating stops the air
+  // sags a degree or two at once and then follows the building down slowly. The surface is the room's own:
+  // its floor, its ceiling and its walls as drawn (their length round the room times the ceiling height),
+  // and the furnishings standing on the floor, taken as one more floor's worth (the one figure here that is
+  // not measured off the drawing). A small room has more wall for its floor than a large one, and is held tighter.
+  const STORE_AREA = { floor: 2, ceiling: 1 };          // m2 for every m2 of floor: floor + furnishings; ceiling. The walls come from the drawing.
   // The same things hold water vapour: wood, plaster, fabric and paper take it up when the air turns damp
   // and give it back when it dries, which is why a room's humidity moves over hours and days and not
   // minutes. For every m2 of floor: `cap` kg of water for each unit of relative humidity (0.6 is 6 g for
@@ -98,7 +99,7 @@
     cooler: { label: 'Portable air conditioner', short: 'Portable AC', key: 'C', color: '#4fb3ff', w: 2, h: 8, fields: ['cooling', 'tstat'], defaults: { power: -1758, tstat: false, setpoint: 23.889 }, what: 'A room air conditioner on a stand. It takes heat out of the air around it and sends that heat outdoors.' },
     fan: { label: 'Fan', key: 'F', color: '#c3ccd8', w: 2, h: 6, fields: ['speed', 'cfm'], directional: true, defaults: { speed: 3.048 }, what: 'Pushes air the way its arrow points.' },
     supply: { label: 'Supply vent', key: 'S', color: '#5fd4c4', w: 2, h: 6, fields: ['flow', 'temp', 'rh', 'throw'], directional: true, defaults: { flow: 0.09439, temp: 12.778, speed: 1.524, rh: 50 }, what: 'Blows fresh air into the room at a set temperature.' },
-    exhaust: { label: 'Wall exhaust fan', key: 'X', color: '#c78bff', w: 2, h: 6, fields: ['exflow'], defaults: { flow: -0.09439 }, what: 'A fan that pulls air out of the room. Set in an outside wall it blows outdoors, and outdoor air comes in elsewhere to replace it.' },
+    exhaust: { label: 'Wall exhaust fan', key: 'X', color: '#c78bff', w: 2, h: 6, fields: ['exflow'], defaults: { flow: -0.09439 }, what: 'A fan that pulls air out of the room. Set in an outside wall it blows outdoors. Outdoor air has to come in elsewhere to replace it: by an open window or vent, or through the cracks of a building that leaks. With no way in, it moves nothing.' },
     smoke: { label: 'Smoke source', key: 'M', color: '#a9b1bb', w: 4, h: 4, fields: ['smoke', 'power', 'moist'], defaults: { smoke: 0.2, power: 500, moist: 0 }, what: 'Gives off smoke and some heat, like a stove or a fire.' },
     person: { label: 'Person', key: 'P', color: '#ffd166', w: 4, h: 6, fields: ['power', 'co2', 'moist'], defaults: { power: 75, co2: 0.0052, moist: 1.4e-5 }, what: 'Gives off body heat, moisture and CO₂.' },
     rack: { label: 'Server rack', key: 'K', color: '#8d97ff', w: 10, h: 6, fields: ['power', 'speed', 'cfm'], directional: true, defaults: { power: 2000, speed: 1.524 }, what: 'Gives off heat and blows air through itself the way its arrow points.' },
@@ -747,6 +748,44 @@
         for (const f of [c, c + nx]) if (!vSeen[f]) { vSeen[f] = 1; fv.push(f); fvv.push(tv); }
       }
     };
+    // A fan set through a wall: one row of faces across its hole is held at the speed that carries its set flow
+    // (so it moves that flow whatever the hole's size on the grid), as 3D air holds the faces of its hole. Where
+    // its air has no way round, the pressures stall it (airNetwork). In a slanted wall the fan only pushes the air, as before.
+    const holes = new Map(throughOpenings(scene).map((o) => [-o.id, o])), heldFans = [], airFlows = [];
+    const holdThrough = (d, ang) => {
+      const o = holes.get(d.id), w = o && wallById(scene, o.wall);
+      if (!w || !(d.thru > 0)) return false;
+      const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+      const alongX = Math.abs(ux) > 0.999, alongY = Math.abs(uy) > 0.999;
+      if (!alongX && !alongY) return false;
+      const sgn = Math.sign(alongX ? Math.sin(ang) : Math.cos(ang));
+      if (!sgn || Math.abs(alongX ? Math.sin(ang) : Math.cos(ang)) < 0.5) return false;
+      const a = o.pos - o.w / 2, b = o.pos + o.w / 2, faces = [];
+      if (alongX) {
+        const x0 = Math.min(w.x1 + ux * a, w.x1 + ux * b), x1 = Math.max(w.x1 + ux * a, w.x1 + ux * b), j0 = Math.round(w.y1 / dx);
+        for (const j of [j0, j0 - 1, j0 + 1]) {
+          faces.length = 0;
+          if (j < 1 || j >= ny) continue;
+          for (let i = Math.round(x0 / dx); i < Math.round(x1 / dx); i++) if (i >= 0 && i < nx && !solid[i + (j - 1) * nx] && !solid[i + j * nx]) faces.push(i + j * nx);
+          if (faces.length) break;
+        }
+        if (!faces.length) return false;
+        for (const f of faces) sim.heldV.set(f, sgn * d.thru / (faces.length * dx * sim.depth));
+        heldFans.push({ id: d.id, q: d.thru, pmax: fanPmax(d), v: faces.slice(), sgn });
+      } else {
+        const y0 = Math.min(w.y1 + uy * a, w.y1 + uy * b), y1 = Math.max(w.y1 + uy * a, w.y1 + uy * b), i0 = Math.round(w.x1 / dx);
+        for (const i of [i0, i0 - 1, i0 + 1]) {
+          faces.length = 0;
+          if (i < 1 || i >= nx) continue;
+          for (let j = Math.round(y0 / dx); j < Math.round(y1 / dx); j++) if (j >= 0 && j < ny && !solid[i - 1 + j * nx] && !solid[i + j * nx]) faces.push(i + j * NU);
+          if (faces.length) break;
+        }
+        if (!faces.length) return false;
+        for (const f of faces) sim.heldU.set(f, sgn * d.thru / (faces.length * dx * sim.depth));
+        heldFans.push({ id: d.id, q: d.thru, pmax: fanPmax(d), u: faces.slice(), sgn });
+      }
+      return true;
+    };
     const net = Ducts.build(scene);
     for (const d of scene.devices) {
       const def = DEVICES[d.kind];
@@ -781,21 +820,22 @@
       for (const c of cells) {
         if (power && !def.store) sim.heat[c] += power / vol;
         if (flow) {
-          sim.src[c] += flow / vol;
+          // (how much air: settleAir puts it in, once the pressures say what the fan really moves)
           if (flow > 0) { sim.srcT[c] = d.temp == null ? scene.env.tinit : d.temp; sim.srcW[c] = psy.wFromRh(sim.srcT[c], (d.rh == null ? 50 : d.rh) / 100); }
         }
         if (moist) sim.humSrc[c] += moist / (AIR.rho * vol);
         if (smoke) sim.smokeSrc[c] += smoke / vol;
         if (co2) sim.co2Src[c] += co2 * 1000 / vol;   // L/s of CO2 -> ppm/s
       }
-      if (speed) blow(cells, speed * ca, speed * sa);
+      if (speed && !(defOf(d).through && holdThrough(d, ang))) blow(cells, speed * ca, speed * sa);
       if (smoke) sim.hasSmokeSrc = true;
       if (co2) sim.hasCo2Src = true;
-      if (outlet && flow < 0) {
-        const vo = outlet.length * dx * dx * sim.depth;
-        for (const c of outlet) { sim.src[c] -= flow / vo; sim.srcT[c] = scene.env.tinit; }
-        portals.push({ from: Int32Array.from(cells), to: Int32Array.from(outlet) });
+      const out = outlet && flow < 0 ? outlet : null, vo = out ? out.length * dx * dx * sim.depth : 0;
+      if (out) {
+        for (const c of out) sim.srcT[c] = scene.env.tinit;
+        portals.push({ from: Int32Array.from(cells), to: Int32Array.from(out) });
       }
+      if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: fanPmax(d), outlet: out, perOut: out ? -flow / vo : 0 });
     }
     sim.portals = portals;
 
@@ -890,6 +930,17 @@
     if (sim.hasCo2Src) sim.co2Active = true;
 
     sim.rebuild();
+    // what each fan really moves, and the pressure each shut room settles at (airNetwork, above)
+    {
+      const comp = sim.comp;
+      for (const h of heldFans) {
+        // the air goes from the cell behind the first held face to the cell ahead of it
+        if (h.v) { const f = h.v[0]; h.a = comp[h.sgn > 0 ? f - nx : f]; h.b = comp[h.sgn > 0 ? f : f - nx]; h.scale = (k) => { for (const q of h.v) { const val = sim.heldV.get(q) * k; sim.heldV.set(q, val); sim.vFixVal[q] = val; sim.v[q] = val; } }; }
+        else { const f = h.u[0], c = (f % NU) + ((f / NU) | 0) * nx; h.a = comp[h.sgn > 0 ? c - 1 : c]; h.b = comp[h.sgn > 0 ? c : c - 1]; h.scale = (k) => { for (const q of h.u) { const val = sim.heldU.get(q) * k; sim.heldU.set(q, val); sim.uFixVal[q] = val; sim.u[q] = val; } }; }
+      }
+      settleAir(sim, airFlows, heldFans, dx * dx * sim.depth);
+      updateLeak(sim);
+    }
     for (const u of units) {
       if (u.ducted) continue;
       const c = sim.cellAt(u.x, u.y); u.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1;
@@ -907,11 +958,18 @@
     {
       const cls = MASS[scene.env.mass] || MASS.medium, section = scene.mode === 'section';
       const { massH, massC, Tm, T, soakH, soakC, soak, hum } = sim;
+      // each room's wall, m2 for every m2 of its floor: the sides of its cells that are wall, floor to ceiling
+      const wallPer = (sim.rooms || []).map((cells) => {
+        let sides = 0;
+        for (let k = 0; k < cells.length; k++) { const c = cells[k], i = c % nx, j = (c / nx) | 0; if (i === 0 || solid[c - 1]) sides++; if (i === nx - 1 || solid[c + 1]) sides++; if (j === 0 || solid[c - nx]) sides++; if (j === ny - 1 || solid[c + nx]) sides++; }
+        return cells.length ? sides * sim.depth / (cells.length * dx) : 0;
+      });
+      sim.roomSurface = wallPer.map((w) => STORE_AREA.floor + STORE_AREA.ceiling + w);      // m2 of surface for every m2 of floor, room by room
       let any = false;
       for (let c = 0; c < n; c++) {
         let h = 0, cap = 0, sh = 0, sc = 0;
         if (cls.c > 0 && !solid[c] && roomOf[c] >= 0) {
-          if (!section) { h = STORE_AREA.all * FILM_STILL / sim.depth; cap = cls.c / sim.depth; sh = SOAK.g / (AIR.rho * sim.depth); sc = SOAK.cap / sim.depth; }
+          if (!section) { h = (sim.roomSurface[roomOf[c]] || STORE_AREA.floor + STORE_AREA.ceiling) * FILM_STILL / sim.depth; cap = cls.c / sim.depth; sh = SOAK.g / (AIR.rho * sim.depth); sc = SOAK.cap / sim.depth; }
           else if (c >= n - nx) { h = STORE_AREA.floor * FILM_STILL / dx; cap = 0.5 * cls.c / dx; sh = 0.5 * SOAK.g / (AIR.rho * dx); sc = 0.5 * SOAK.cap / dx; }
         }
         // a store that has just appeared starts at the air's temperature, and in balance with its humidity
@@ -1004,6 +1062,93 @@
   // full output one degree C away, ramping over about five seconds.
   // In a long (fast-forward) step the output is nudged toward what holds the set point (see below).
   // ---- leaks in the shell, and the floor ------------------------------------------------------
+  // ---- fans against a closed building -------------------------------------------------------------
+  // A fan does not move its rated air no matter what: it moves what the building lets through. Every body of air
+  // that is shut off from the outdoors (a region) sits at some pressure against the outdoors. A fan pushing air
+  // into it raises that pressure, one pulling air out lowers it; the pressure drives air through the cracks of
+  // the region's shell (the leakage of Air leaks, shared out by its length of outside wall):
+  //   crack flow = flow at 4 Pa x (pressure / 4 Pa)^0.65          (the blower-door law the leakage is sized by)
+  // and the pressure a fan works against cuts what it moves, in a straight line down to nothing at the most
+  // pressure it can make (PMAX: a window fan gives up at a few tens of pascals, a bath fan at about 125):
+  //   fan flow = free flow x (1 - pressure against it / its most), between 0 and its free flow
+  // Each region settles at the pressure where what its fans, registers and cracks bring in and take out add up
+  // to nothing. In an airtight region with nowhere for air to come from a fan therefore moves nothing; in a
+  // leaky house a bath fan loses a few percent. links: [{ a, b, q, pmax }], air from region a to region b
+  // (-1: the outdoors, or a region open to it); fixed[k]: other air given to region k, m3/s (duct registers).
+  const PMAX = { fan: 50, exhaust: 125, supply: 125, stove: 15, windowfan: 40, wallfan: 50, bathfan: 125, hood: 175, housefan: 60, fireplace: 8, dryer: 250 };
+  const fanPmax = (d) => PMAX[lookOf(d)] || PMAX[d.kind] || 100;
+  const CRACK_N = 0.65;
+  function airNetwork(nRegion, isOpen, leak4, links, fixed) {
+    const p = new Float64Array(nRegion);
+    const at = (k) => (k < 0 || isOpen[k] ? 0 : p[k]);
+    const fac = (L) => { const against = at(L.b) - at(L.a); return against <= 0 ? 1 : Math.max(0, 1 - against / L.pmax); };
+    const crack = (k) => (leak4[k] > 0 && p[k] !== 0 ? -Math.sign(p[k]) * leak4[k] * Math.pow(Math.abs(p[k]) / 4, CRACK_N) : 0);      // into the region
+    const net = (k) => { let s = crack(k) + (fixed ? fixed[k] : 0); for (const L of links) { if (L.a === k) s -= L.q * fac(L); if (L.b === k) s += L.q * fac(L); } return s; };
+    const busy = [];
+    for (let k = 0; k < nRegion; k++) if (!isOpen[k] && ((fixed && Math.abs(fixed[k]) > 1e-12) || links.some((L) => L.a === k || L.b === k))) busy.push(k);
+    const B = 8 * Math.max(50, ...links.map((L) => L.pmax)) * Math.max(1, busy.length);
+    for (let sweep = 0; sweep < 200 && busy.length; sweep++) {
+      let moved = 0;
+      for (const k of busy) {
+        const was = p[k];
+        // what comes into a region falls as its pressure rises: halve to the pressure where it is nothing. Where every
+        // fan is stalled, any pressure beyond its limit would do: take the one nearest to nothing, which is that limit.
+        let lo = -B, hi = B;
+        for (let it = 0; it < 60; it++) { p[k] = (lo + hi) / 2; if (net(k) >= -1e-13) lo = p[k]; else hi = p[k]; }
+        const up = (lo + hi) / 2;
+        lo = -B; hi = B;
+        for (let it = 0; it < 60; it++) { p[k] = (lo + hi) / 2; if (net(k) > 1e-13) lo = p[k]; else hi = p[k]; }
+        const down = (lo + hi) / 2;
+        p[k] = Math.abs(up) < Math.abs(down) ? up : down;
+        moved = Math.max(moved, Math.abs(p[k] - was));
+      }
+      if (moved < 1e-7) break;
+    }
+    // (a fan at its limit comes out a hair short of stopped: call that stopped)
+    // (left: what a region is still given with no way for it to go: a duct blowing into a shut airtight room. Its pressure then means nothing.)
+    return { p, factor: links.map((L) => { const f = fac(L); return f < 1e-7 ? 0 : f > 1 - 1e-7 ? 1 : f; }), crack: Array.from(p, (v, k) => (isOpen[k] ? 0 : crack(k))), left: Array.from(p, (v, k) => (isOpen[k] ? 0 : net(k))) };
+  }
+  // Put the network's answer into a solver (the flat one or the 3D one: the same fields). flows: the fans that add
+  // or take air in their cells ({ id, q, cells, per, pmax, outlet, perOut }); held: the fans that hold faces
+  // ({ id, q, a, b, pmax, scale(f) }: region a to region b). vol: the volume of a cell.
+  function settleAir(sim, flows, held, vol) {
+    const comp = sim.comp, open = sim.compOpen, nR = open.length, src = sim.src;
+    const share = new Float64Array(nR), vc = sim.ventCells, vw = sim.ventW;
+    for (let i = 0; i < vc.length; i++) if (comp[vc[i]] >= 0) share[comp[vc[i]]] += vw[i] * vol;
+    const q4 = (sim.leakEla || 0) * 1e-4 * Math.sqrt(8 / AIR.rho), leak4 = Array.from(share, (s) => s * q4);
+    const links = [];
+    for (const f of flows) { const k = comp[f.cells[0]]; f.link = links.length; links.push(f.q < 0 ? { a: k, b: -1, q: -f.q, pmax: f.pmax } : { a: -1, b: k, q: f.q, pmax: f.pmax }); }
+    for (const h of held) { h.link = links.length; links.push({ a: h.a, b: h.b, q: h.q, pmax: h.pmax }); }
+    // what else each shut region is given (duct registers): everything in its cells so far (the fans' own air is put in below)
+    const fixed = new Float64Array(nR);
+    for (const cells of sim.closedComps) { const k = comp[cells[0]]; let s = 0; for (let i = 0; i < cells.length; i++) s += src[cells[i]]; fixed[k] = s * vol; }
+    for (let k = 0; k < nR; k++) if (Math.abs(fixed[k]) < 1e-9) fixed[k] = 0;
+    const res = airNetwork(nR, open, leak4, links, fixed);
+    sim.flowFac = new Map(); sim.starved = new Set();
+    const note = (id, f) => { sim.flowFac.set(id, f); if (f < 0.4) sim.starved.add(id); };
+    for (const f of flows) {
+      const k = res.factor[f.link];
+      if (k > 0) { for (const c of f.cells) src[c] += k * f.per; if (f.outlet) for (const c of f.outlet) src[c] += k * f.perOut; }      // its air goes in here, at what it really moves
+      note(f.id, k);
+    }
+    for (const h of held) { const k = res.factor[h.link]; if (k !== 1) h.scale(k); note(h.id, k); }
+    // the cracks: the air each shut region draws in or pushes out through its shell, at the cells along its outside walls
+    const mk = sim.mk, crk = sim.crk; mk.fill(0); crk.fill(0);
+    let through = 0;
+    const list = [];
+    for (let i = 0; i < vc.length; i++) {
+      const c = vc[i], k = comp[c];
+      if (k < 0 || open[k] || !(share[k] > 0) || res.crack[k] === 0) continue;
+      const rate = res.crack[k] * vw[i] / share[k];          // 1/s of the cell's volume: in (positive) or out
+      src[c] += rate; crk[c] = rate;
+      if (rate > 0) { mk[c] = rate; list.push(c); }
+    }
+    for (let k = 0; k < nR; k++) through += Math.abs(res.crack[k]);
+    sim.makeupCells = Int32Array.from(list); sim.mechLeak = through; sim.compP = Float64Array.from(res.p, (v, k) => (Math.abs(res.left[k]) > 1e-6 ? NaN : v));
+  }
+  // Pressure of the air at a cell against the outdoors, Pa (nothing where it is open to the outdoors).
+  const pressureAt = (sim, c) => (sim.compP && c >= 0 && sim.comp[c] >= 0 && !sim.compOpen[sim.comp[c]] ? sim.compP[sim.comp[c]] : 0);
+
   // Where the leaks are: the indoor cells along an outside wall (a window or door counts), each by
   // how many of its sides are such a wall. Which floor cells lose heat downward, and how much.
   function shellLosses(scene, sim) {
@@ -1011,6 +1156,7 @@
     const leak = LEAKS[scene.env.leak] || LEAKS.none, floor = plan ? FLOORS[scene.env.floor] || FLOORS.none : FLOORS.none;
     sim.vent.fill(0); sim.botH.fill(0);
     sim.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
+    sim.leakAir = floor.air ? { air: floor.air, share: floor.share } : null;      // (the air that comes up through the floor, and how cold the space under it is)
     // is the wall on this side of cell (i, j) an outside wall: solid, with outdoor air beyond it?
     const outside = (i, j, di, dj) => {
       for (let s = 1; s <= 12; s++) {
@@ -1062,11 +1208,27 @@
   // (works for the flat solver and for 3D air alike)
   function updateLeak(sim) {
     sim.humLeak = leakHumidity(sim.humOut, sim.leakGround);
+    {
+      // Half of the air that leaks into a building over a crawl space or basement comes up through the floor (leakAir),
+      // and that half arrives at the temperature of the space under the floor, which sits part of the way between
+      // indoors and outdoors (the same share the floor's own heat loss goes by). The rest comes in at the outdoor temperature.
+      const ic = sim.indoorCells, la = sim.leakAir;
+      let tin = sim.tout;
+      if (la && ic && ic.length) { let s = 0; for (let k = 0; k < ic.length; k++) s += sim.T[ic[k]]; tin = s / ic.length; }
+      sim.tLeak = la ? sim.tout + la.air * (1 - la.share) * (tin - sim.tout) : sim.tout;
+    }
+    // the air the fans draw in through the cracks comes in as outdoor air is right now
+    const mc = sim.makeupCells;
+    if (mc && mc.length) { const t = sim.tLeak == null ? sim.tout : sim.tLeak; for (let i = 0; i < mc.length; i++) { sim.srcT[mc[i]] = t; sim.srcW[mc[i]] = sim.humLeak; } }
     if (!(sim.leakEla > 0)) { if (sim.leakQ) sim.setLeak(0); return; }
     const cells = sim.indoorCells, T = sim.T;
     let s = 0;
     for (let k = 0; k < cells.length; k++) s += T[cells[k]];
-    sim.setLeak(leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0));
+    // Wind and warmth move air through the cracks both ways; a fan that is not matched by another pushes air through
+    // them one way. The two do not add: together they come to the root of the sum of their squares (the usual rule
+    // for an unbalanced fan), so the two-way trade is what is left of that once the fan's own air is taken off.
+    const natural = leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0), fans = sim.mechLeak || 0;
+    sim.setLeak(Math.max(0, Math.sqrt(natural * natural + fans * fans) - fans));
   }
 
   function control(sim, dt, long) {
@@ -1225,11 +1387,11 @@
       const c = cells[k], i = c % nx, j = (c / nx) | 0;
       if (i < minI) minI = i; if (i > maxI) maxI = i; if (j < minJ) minJ = j; if (j > maxJ) maxJ = j;
       t += T[c]; c2 += co2[c]; q += heat[c]; hw += sim.hum[c];
-      const sv = src[c]; if (sv > 0) sup += sv; else exh -= sv;
+      const sv = src[c] - sim.crk[c]; if (sv > 0) sup += sv; else exh -= sv;      // (what fans and vents give and take; the air through the cracks has its own line)
     }
     const volume = n * cellVol, ceil = sim.ceilingHeat(cells);
     let lf = 0;
-    for (let k = 0; k < n; k++) lf += sim.vent[cells[k]];
+    for (let k = 0; k < n; k++) lf += sim.vent[cells[k]] + sim.mk[cells[k]];
     return {
       index: r, cells: n, volume,
       // seen from the side, the floor is the room's width times its depth into the picture
@@ -1239,6 +1401,8 @@
       surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
       // down through the floor and out with the air that leaks (W, negative: losing), and the outdoor air the leaks bring in (m3/s)
       floorLoss: sim.floorHeat(cells), leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
+      // how far the room's air sits above (or below) the outdoor air's pressure, Pa: what its fans and its cracks settle at
+      pressure: pressureAt(sim, cells[0]), crack: (() => { let s = 0; for (let k = 0; k < n; k++) s += sim.crk[cells[k]]; return s * cellVol; })(),
     };
   }
 
@@ -1686,7 +1850,7 @@
       build() {
         const s = newScene('plan'); s.name = 'A small home';
         s.note = 'A kitchen and living room with a bathroom in the corner, on a cold day, with the things a home usually has. Someone is cooking and the shower is running. The range hood takes the heat and steam off the range; the bath fan in the ceiling carries the steam of the shower out, and house air comes in through the open bathroom door to replace it. Switch the fan off and press Fast, and the steam spreads through the house instead; shut the bathroom door as well and the bathroom fogs up (Show, Humidity). A radiator under the window and a hot-water baseboard hold the rooms at 70 °F, and the ceiling fan pushes the warm air under the ceiling back down. Whatever the two exhaust fans send out, outdoor air replaces: the house runs a little cooler and drier for it.';
-        s.env = { tout: -2, tinit: 20, wind: 1, windFrom: 'W', ceiling: 'r38' };
+        s.env = { tout: -2, tinit: 20, wind: 1, windFrom: 'W', ceiling: 'r38', leak: 'average' };      // (an ordinary house leaks: that is where the air its fans send out comes back in)
         s.air3d = true;
         const w = addRoom(s, 2.6, 1.6, 10.2, 6.4, 'insulated', 0.2);         // top, right, bottom, left
         addOpening(s, w[0], 4.0, 1.2, 'window', false, 'double');
@@ -1727,7 +1891,7 @@
       build() {
         const s = newScene('plan'); s.name = 'A real apartment';
         s.grid = 'ft'; s.dx = GRID_UNIT.ft; s.depth = 7.5 * FT;
-        s.note = 'A one-bedroom apartment drawn from its real floor plan, on a 43 °F night. No doors inside, only openings. One heat pump head in the kitchen holds 78 °F there; the bath fan was left running; the walls are older and leaky, and the floor is bare over a crawl space. The rooms far from the head run cooler: the living room, two openings away, is the coldest. Press Fast and give it a day (about a minute): the six rooms then read within about 2 °F of what the real room sensors read on such a night (kitchen 78, living room 70), and the heat pump draws about what the real one is estimated to have used. Try the bath fan off, Tight under Air leaks, an insulated floor, or the head on another wall.';
+        s.note = 'A one-bedroom apartment drawn from its real floor plan, on a 43 °F night. No doors inside, only openings. One heat pump head in the kitchen holds 78 °F there; the bath fan was left running; the walls are older and leaky, and the floor is bare over a crawl space. The rooms far from the head run cooler: the living room, two openings away, is the coldest. Press Fast and give it a day (about a minute): the six rooms then read within 1 to 3 °F of what the real room sensors read on such a night (kitchen 78, living room 70), and the heat pump draws about a seventh less than the real one is estimated to have used. Try the bath fan off, Tight under Air leaks, an insulated floor, or the head on another wall.';
         s.env = Object.assign(s.env, { tout: 6.111, tinit: 22.778, wind: 0.67, windFrom: 'W', rhOut: 97, rhIn: 49, mass: 'medium', ceiling: 'r19', leak: 'leaky', floor: 'crawl' });
         s.air3d = true;
         const U = GRID_UNIT.ft, m = (cells) => r4(cells * U);
@@ -1814,7 +1978,7 @@
   ];
 
   return {
-    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity,
+    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
     newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,

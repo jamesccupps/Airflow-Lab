@@ -186,6 +186,11 @@
       this.comp = new Int32Array(n);
       this.compOpen = [];
       this.closedComps = [];
+      // faces inside the air held at a set speed (a fan set through a wall holds the faces across its hole), and
+      // (what such a fan really moves is settled with the room pressures: settleAir in the layout model)
+      this.heldU = new Map(); this.heldV = new Map();
+      this.mk = new Float32Array(n);           // 1/s: outdoor air drawn into a cell through the cracks by fans (settleAir in the layout model)
+      this.crk = new Float32Array(n);          // 1/s: the same with its sign: in (positive) or pushed out through the cracks
       this.stack = new Int32Array(n);
 
       this.stats = { iters: 0, nsub: 1, maxSpeed: 0, condense: 0, longChange: 0, sweeps: 0 };
@@ -204,6 +209,7 @@
       this.portals = []; this.ducts = []; this.massQ.fill(0);
       this.fanUIdx = new Int32Array(0); this.fanUVal = new Float32Array(0);
       this.fanVIdx = new Int32Array(0); this.fanVVal = new Float32Array(0);
+      this.heldU.clear(); this.heldV.clear();
       this.hasSmokeSrc = false; this.hasCo2Src = false;
     }
 
@@ -224,6 +230,7 @@
             if (solid[nx - 1 + j * nx] || bc.r === BC_CLOSED) fix = 1;
             else if (bc.r === BC_INFLOW) { fix = 1; val = bc.ur; }
           } else if (solid[i - 1 + j * nx] || solid[i + j * nx]) fix = 1;
+          else if (this.heldU.size && this.heldU.has(f)) { fix = 1; val = this.heldU.get(f); }
           uFix[f] = fix; uFixVal[f] = val;
           if (fix) u[f] = val;
         }
@@ -239,6 +246,7 @@
             if (solid[i + (ny - 1) * nx] || bc.b === BC_CLOSED) fix = 1;
             else if (bc.b === BC_INFLOW) { fix = 1; val = bc.vb; }
           } else if (solid[f - nx] || solid[f]) fix = 1;
+          else if (this.heldV.size && this.heldV.has(f)) { fix = 1; val = this.heldV.get(f); }
           vFix[f] = fix; vFixVal[f] = val;
           if (fix) v[f] = val;
         }
@@ -832,7 +840,7 @@
     // Air traded with outdoors through the leaks: the air of each cell along an outside wall is
     // replaced, bit by bit, with outdoor air (its temperature, its moisture, no CO2 or smoke).
     ventStep(dt) {
-      const { vent, ventCells, T } = this, tout = this.tout, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
+      const { vent, ventCells, T } = this, tout = this.tLeak == null ? this.tout : this.tLeak, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
       const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
       for (let k = 0; k < ventCells.length; k++) {
         const c = ventCells[k], f = 1 - Math.exp(-vent[c] * dt);
@@ -846,7 +854,8 @@
     leakHeat(cells) {
       const { vent, T } = this, vol = this.dx * this.dx * this.depth;
       let w = 0;
-      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (vent[c] > 0) w += vent[c] * (this.tout - T[c]); }
+      const tl = this.tLeak == null ? this.tout : this.tLeak, mk = this.mk;      // (the air the cracks let in: the two-way trade, and what fans draw in)
+      for (let k = 0; k < cells.length; k++) { const c = cells[k], vn = vent[c] + mk[c]; if (vn > 0) w += vn * (tl - T[c]); }
       return w * AIR.rhoCp * vol;
     }
     floorHeat(cells) {
@@ -1158,14 +1167,22 @@
       // How far the air temperature moved in this step, judged by the average of each room (of all
       // the air when nothing is walled in). Churning air that is not warming or cooling overall
       // does not count, so a room with a strong plume can still be stepped a long way.
+      // (A small room whose air comes now from one side and now from the other can flicker a few tenths of a degree
+      // from one long step to the next without going anywhere. Chasing that with shorter steps gains nothing, so
+      // each room is judged by where it is heading: its change averaged with its recent changes, sign and all.)
       let ch = 0;
       const rooms = this.rooms;
       if (rooms && rooms.length) {
-        for (const cells of rooms) {
+        if (!this.trend || this.trend.length !== rooms.length) this.trend = new Float64Array(rooms.length).fill(NaN);
+        for (let r = 0; r < rooms.length; r++) {
+          const cells = rooms[r];
           if (cells.length < 20) continue;
           let d = 0;
           for (let k = 0; k < cells.length; k++) d += T[cells[k]] - old[cells[k]];
-          ch = Math.max(ch, Math.abs(d / cells.length));
+          d /= cells.length;
+          const tr = this.trend[r] === this.trend[r] ? 0.5 * this.trend[r] + 0.5 * d : d;
+          this.trend[r] = tr;
+          ch = Math.max(ch, Math.abs(tr));
         }
       } else {
         let d = 0;
@@ -1253,7 +1270,7 @@
             if (lk < 0) ap -= adv * dx * lk; else b += adv * dx * lk * phiOut;
             // leaks in the shell: this cell's air traded for outdoor air
             const vn = this.vent[c];
-            if (vn > 0) { ap += adv * dx * vn; b += adv * dx * vn * (isHum && this.humLeak != null ? this.humLeak : phiOut); }
+            if (vn > 0) { ap += adv * dx * vn; b += adv * dx * vn * (isHum && this.humLeak != null ? this.humLeak : isHeat && this.tLeak != null ? this.tLeak : phiOut); }
           }
           if (isHeat) {
             b += (heat[c] + this.solar[c]) * dx;

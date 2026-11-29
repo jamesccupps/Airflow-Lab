@@ -61,15 +61,27 @@ known limit. This file is what to keep in mind when changing or publishing it.
   plain step and in both `assemble`s for fast-forward; `updateLeak`, called from `control`, sets the leak for the
   weather of the moment. A new loss of this kind needs all of those, a room readout, and a hand-sum check.
 - What is in a room and not drawn (floor, ceiling, wall linings, furnishings) is a store tied to the room's air
-  cells: heat (`MASS`, `STORE_AREA`; `massH`, `massC`, `Tm`) and water vapour (`SOAK`; `soakH`, `soakC`, `soak`,
+  cells, with the room's own surface: floor and furnishings, ceiling, and its walls as drawn (`sim.roomSurface`):
+  heat (`MASS`, `STORE_AREA`; `massH`, `massC`, `Tm`) and water vapour (`SOAK`; `soakH`, `soakC`, `soak`,
   the relative humidity the materials are in balance with). Flat air: every room cell. 3D air: the floor and
   furnishings at the floor level, the ceiling under the ceiling, the wall linings at every level. Each store is
   in the plain step and is solved together with its cell in `assemble` for fast-forward; `totalWater().held` is
   the water in them. Checks: group 37 (flat), 38 (3D).
-- In 3D air a fan or outlet holds faces at a set speed (`blow` in `scene3.js`). Air cannot be made up: `blow` gives
-  a boxed-in group of cells a face back, and `Sim3.deadHead` stills held faces between regions that have no other
-  way round (`s3.dead`, `s3.starved`). In flat air fans only pull the air toward their speed, so they can be
-  starved by themselves.
+- **A fan moves what the building lets through, never made-up air.** Every body of air shut off from outdoors (a
+  region: `sim.comp`, `closedComps`) settles at a pressure where its fans, registers and cracks add up to nothing
+  (`airNetwork`, `settleAir` in `scene.js`, run at the end of both rasterizers): a fan's flow falls in a straight
+  line with the pressure against it down to nothing at its limit (`PMAX`), and the cracks pass the blower-door
+  law's flow (`leakEla`, shared out by `ventW`). The answer is put back into the solver: each fan's sources or
+  held faces are scaled (`sim.flowFac`, `sim.starved`), the air through the cracks becomes sources in the cells
+  along the outside walls (`sim.mk`, `sim.crk`), and `sim.compP` is the room pressure. `updateLeak` adds the
+  fan-driven and the weather-driven leak air by squares. The solver's own spreading of a leftover imbalance
+  (`leak` in `project`) should now only ever see a duct register in a shut airtight room. A new thing that adds or
+  takes air must go through `airFlows` (or hold faces through `blow` / `holdThrough`), with a limit in `PMAX`.
+- In 3D air a fan or outlet holds faces at a set speed (`blow` in `scene3.js`); a boxed-in group of cells gets a
+  face back to draw through. Flat air holds one row of faces across the hole of a fan set through a wall square to
+  the grid (`holdThrough`, `sim.heldU` / `heldV`); every other fan there only pulls the air toward its speed.
+- The air the leaks bring in has its own temperature and moisture (`sim.tLeak`, `sim.humLeak`, set in `updateLeak`):
+  over a crawl space or basement half of it comes up through the floor, at that space's temperature.
 - Picking: `state.sel` is the one thing picked (or a room, or the roof); with two or more, `state.multi` lists them all
   and `state.sel` is the last. Use `app.picked()` and `app.isPicked(type, id)` for anything that should work on
   several; `select()` ends a pick of several. Copy and paste are `grab` / `dropCopy` in `app.js`; a new kind of

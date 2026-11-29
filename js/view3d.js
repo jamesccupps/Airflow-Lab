@@ -690,7 +690,9 @@
       if (!this.section && e.button === 0 && (e.ctrlKey || e.metaKey) && tool === 'select') {
         // Ctrl+click adds a thing to what is picked or takes it out (a drag still turns the view; Shift here slides it)
         const h = this.pick(e);
-        this.orbitFrom(e, false).toggle = h && h.id != null && (h.type === 'device' || h.type === 'opening' || h.type === 'wall' || h.type === 'duct') ? h : null;
+        const o = this.orbitFrom(e, false), cr = this.canvas.getBoundingClientRect();
+        o.toggle = h && h.id != null && (h.type === 'device' || h.type === 'opening' || h.type === 'wall' || h.type === 'duct') ? h : null;
+        o.box = { x0: e.clientX - cr.left, y0: e.clientY - cr.top, x1: e.clientX - cr.left, y1: e.clientY - cr.top };      // a drag draws a box around more
         return;
       }
       if (this.section || e.button !== 0 || e.ctrlKey || e.metaKey) { this.orbitFrom(e, false); return; }
@@ -739,6 +741,7 @@
         const mx = e.clientX - d.x, my = e.clientY - d.y;
         if (!d.moved && Math.abs(mx) + Math.abs(my) < 4) return;
         d.moved = true; d.x = e.clientX; d.y = e.clientY;
+        if (d.box) { const cr = this.canvas.getBoundingClientRect(); d.box.x1 = e.clientX - cr.left; d.box.y1 = e.clientY - cr.top; this.boxSel = d.box; this.canvas.style.cursor = 'crosshair'; return; }
         const c = this.cam;
         if (d.pan) {
           // slide the point being looked at, in the plane of the screen
@@ -816,6 +819,7 @@
         return;
       }
       const d = this.drag; this.drag = null;
+      if (d && d.box && d.moved) { this.boxSel = null; this.pickInBox(d.box); this.canvas.style.cursor = 'default'; return; }
       if (!d || d.moved || e.button !== 0 || !this.ready) { this.canvas.style.cursor = 'default'; return; }
       if (this.section) { this.clickSlice(e); return; }
       if (d.toggle !== undefined) { if (d.toggle) app.togglePick({ type: d.toggle.type, id: d.toggle.id }); return; }
@@ -1177,12 +1181,32 @@
       return true;
     }
 
+    // Everything whose middle shows inside a box drawn on the screen (walls and ducts: their middle or either end),
+    // on top of what is picked already.
+    pickInBox(b) {
+      const app = this.app, sc = app.state.scene, T = this.T, v = new T.Vector3();
+      const x0 = Math.min(b.x0, b.x1), x1 = Math.max(b.x0, b.x1), y0 = Math.min(b.y0, b.y1), y1 = Math.max(b.y0, b.y1);
+      if (x1 - x0 + y1 - y0 < 6) return;
+      const inside = (x, y, z) => { v.copy(this.P(x, y, z)).project(this.camera); if (!(v.z < 1)) return false; const sx = (v.x + 1) / 2 * this.cssW, sy = (1 - v.y) / 2 * this.cssH; return sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1; };
+      const refs = app.state.multi ? app.state.multi.slice() : app.picked().map((x) => ({ type: x.type, id: x.obj.id })), mid = this.depth / 2;
+      for (const w of sc.walls) if (inside((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, mid) || inside(w.x1, w.y1, mid) || inside(w.x2, w.y2, mid)) refs.push({ type: 'wall', id: w.id });
+      for (const k of sc.ducts || []) if (inside((k.x1 + k.x2) / 2, (k.y1 + k.y2) / 2, this.depth) || inside(k.x1, k.y1, this.depth) || inside(k.x2, k.y2, this.depth)) refs.push({ type: 'duct', id: k.id });
+      for (const d of sc.devices) { const sp = this.span(d); if (inside(d.x, d.y, (sp[0] + sp[1]) / 2)) refs.push({ type: 'device', id: d.id }); }
+      app.pickMany(refs);
+    }
+
     // Names over the picture, placed where their objects are on screen.
     drawLabels() {
       const app = this.app, state = app.state, scene = state.scene, ctx = this.lctx, T = this.T, R2 = app.renderer;
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, this.cssW, this.cssH);
+      if (this.boxSel) {
+        // the box being dragged around several things
+        const b = this.boxSel, bx = Math.min(b.x0, b.x1), by = Math.min(b.y0, b.y1);
+        ctx.save(); ctx.fillStyle = 'rgba(76,194,255,0.10)'; ctx.strokeStyle = '#4cc2ff'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+        ctx.fillRect(bx, by, Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); ctx.strokeRect(bx + 0.5, by + 0.5, Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); ctx.restore();
+      }
       R2.drawWind(ctx, app, 10, 10);
       // say why the air is flat when it is
       if (this.section) R2.label(ctx, 'This layout is a slice drawn from the side: its air is one flat sheet, the same all the way back. For air in real 3D, use a layout drawn from above.', 12, 46, 'left');

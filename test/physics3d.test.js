@@ -365,10 +365,14 @@ console.log('38. what is in a room, in 3D air: heat and water vapour held at the
       if (k === 0) { gFloor += air.massH[c] * v; cols++; } else if (k === nz - 1) gTop += air.massH[c] * v;
     }
     const A = cols * air.h * air.h, per = (x) => x / A / FILM_STILL;
-    check('the same 5.5 m2 of surface for every m2 of floor as the flat model, holding the same heat and water', Math.abs(per(g) / SA.all - 1) < 1e-5 && Math.abs(cap / A / 165e3 - 1) < 1e-5 && Math.abs(wet / A / 0.6 - 1) < 1e-5,
-      `${(g / A).toFixed(2)} W/K, ${(cap / A / 1000).toFixed(0)} kJ/K and ${(wet / A * 10).toFixed(2)} g per %RH for every m2 of floor`);
-    check('the floor and furnishings in the air at the floor, the ceiling in the air under it, the wall linings at every level', Math.abs(per(gFloor) / (SA.floor + SA.walls / nz) - 1) < 1e-5 && Math.abs(per(gTop) / (SA.ceiling + SA.walls / nz) - 1) < 1e-5,
-      `${per(gFloor).toFixed(2)} m2 at the floor, ${per(gTop).toFixed(2)} m2 under the ceiling, ${(per(g - gFloor - gTop) / (nz - 2)).toFixed(2)} m2 on each of the ${nz - 2} levels between`);
+    // by hand, from the room as it stands on this grid: so many cells one way and so many the other, walls all round, floor to ceiling
+    let i0 = air.nx, i1 = -1, j0 = air.ny, j1 = -1;
+    for (const c of air.rooms[0]) { if (c >= air.sz) continue; const i = c % air.nx, j = (c / air.nx) | 0; if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j; }
+    const nxr = i1 - i0 + 1, nyr = j1 - j0 + 1, wall = 2 * (nxr + nyr) / (nxr * nyr), all = SA.floor + SA.ceiling + nz * wall;      // m2 of wall on one level, and of everything, for every m2 of floor
+    check('a room shows its air its own floor, ceiling and walls, and a floor\'s worth of furnishings; it holds the same heat and water as in the flat model', Math.abs(per(g) / all - 1) < 1e-5 && Math.abs(air.roomSurface[0] / all - 1) < 1e-9 && Math.abs(cap / A / 165e3 - 1) < 1e-5 && Math.abs(wet / A / 0.6 - 1) < 1e-5,
+      `${(g / A).toFixed(2)} W/K for every m2 of floor (${all.toFixed(2)} m2 of surface), ${(cap / A / 1000).toFixed(0)} kJ/K and ${(wet / A * 10).toFixed(2)} g per %RH`);
+    check('the floor and furnishings in the air at the floor, the ceiling in the air under it, each wall in the air that touches it', Math.abs(per(gFloor) / (SA.floor + wall) - 1) < 1e-5 && Math.abs(per(gTop) / (SA.ceiling + wall) - 1) < 1e-5 && Math.abs(per(g - gFloor - gTop) / ((nz - 2) * wall) - 1) < 1e-5,
+      `${per(gFloor).toFixed(2)} m2 at the floor, ${per(gTop).toFixed(2)} m2 under the ceiling, ${(per(g - gFloor - gTop) / (nz - 2)).toFixed(2)} m2 of wall on each of the ${nz - 2} levels between`);
   }
   // the heating stops
   {
@@ -445,33 +449,43 @@ console.log('40. an opening with no door in it, in 3D air');
   check('with its bottom and top set it is a pass-through: only that band is free', high === Math.round(1.0 / h) * (Math.round(1.6 / h) - Math.round(0.8 / h)) && high < faces, `${high} faces free, from 0.8 to 1.6 m`);
 }
 
-console.log('41. a fan through a wall between two shut rooms moves nothing');
+console.log('41. fans against a closed building, in 3D air');
 {
-  // two rooms side by side, a fan set through the wall between them, cold outdoors
-  const mk = (wayBack) => {
+  const mk = (how, env) => {
     const sc = S.newScene();
     S.addWall(sc, 2, 2, 10, 2); S.addWall(sc, 10, 2, 10, 6); S.addWall(sc, 10, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
-    const mid = S.addWall(sc, 6, 2, 6, 6);
-    if (wayBack) S.addOpening(sc, mid, 3.2, 1.0, 'gap');
-    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none' }); sc.air3d = true;
-    const at = S.mountAt(sc, 'wallfan', 6, 3, () => true), fan = S.addDevice(sc, 'wallfan', at.x, at.y, at.angle, { thru: 0.2 });
-    const n = S.normalize(sc), sim2 = S.createSim(n), air = S3.create3(n, sim2);
-    const id = n.devices.find((d) => d.as === 'wallfan').id;
+    const one = how === 'window' || how === 'bath';
+    const mid = one ? null : S.addWall(sc, 6, 2, 6, 6);
+    if (how === 'way back') S.addOpening(sc, mid, 3.2, 1.0, 'gap');
+    sc.env = Object.assign(sc.env, { tout: 20, tinit: 20, wind: 0, mass: 'none', ceiling: 'none' }, env); sc.air3d = true;
+    if (how === 'bath') S.addDevice(sc, 'bathfan', 6, 4, 0);
+    else { const kind = how === 'window' ? 'windowfan' : 'wallfan', at = how === 'window' ? S.mountAt(sc, kind, 2, 4, () => true) : S.mountAt(sc, kind, 6, 3, () => true); S.addDevice(sc, kind, at.x, at.y, how === 'window' ? 0 : at.angle, { thru: 0.2 }); }
+    const n = S.normalize(sc), sim2 = S.createSim(n), air = S3.create3(n, sim2), d = n.devices[n.devices.length - 1], v = air.h ** 3;
     for (let k = 0; k < 600; k++) { S.control(air, S3.DT3); air.step(S3.DT3); }
-    let made = 0; for (let c = 0; c < air.n; c++) made += Math.abs(air.leak[c]) * air.h ** 3;
+    let made = 0, cracks = 0; for (let c = 0; c < air.n; c++) { made += Math.abs(air.leak[c]) * v; cracks += air.crk[c] * v; }
     const temps = air.rooms.slice(0, 2).map((cells) => cells.reduce((t, c) => t + air.T[c], 0) / cells.length);
-    // the air crossing the wall's plane (x = 6 m) each way, m3/s
-    const i0 = Math.round(6 / air.h); let fwd = 0, back = 0;
-    for (let k = 0; k < air.nzR; k++) for (let j = 0; j < air.ny; j++) { const c = i0 + air.sy * j + air.sz * k, q = air.u[air.cu[c]] * air.h * air.h; if (air.roomOf[c] >= 0 && air.roomOf[c - 1] >= 0) { if (q > 0) fwd += q; else back -= q; } }
-    return { air, id, made, temps, fwd, back };
+    // the air crossing a plane across the page, each way, m3/s (x = 6 m: the wall between the two rooms; x = 2 m: the left outside wall)
+    const cross = (x) => { const i0 = Math.round(x / air.h); let fwd = 0, back = 0; for (let k = 0; k < air.nzR; k++) for (let j = 0; j < air.ny; j++) { const y = (j + 0.5) * air.h; if (y < 2 || y > 6) continue; const c = i0 + air.sy * j + air.sz * k, q = air.u[air.cu[c]] * air.h * air.h; if (q > 0) fwd += q; else back -= q; } return { fwd, back }; };      // (only where the building is: the outdoor air beside it moves too)
+    return { air, n, d, share: air.flowFac.has(d.id) ? air.flowFac.get(d.id) : 1, made, cracks, temps, cross, p: S.pressureAt(air, air.rooms[0][0]), at4: air.leakEla * 1e-4 * Math.sqrt(8 / AIR.rho) };
   };
-  const shut = mk(false), open = mk(true);
-  check('with no way round, the fan is stilled and no air is made up to feed it', shut.air.starved.has(shut.id) && shut.air.dead.size > 0 && shut.made < 1e-9 && shut.fwd + shut.back < 1e-6,
-    `${shut.air.dead.size} of its faces held still; ${(shut.made * 1000).toExponential(1)} L/s made up; ${((shut.fwd + shut.back) * 1000).toFixed(2)} L/s crossing the wall`);
+  // by hand: the fan's flow falls in a straight line with the pressure against it; the cracks pass (pressure / 4 Pa)^0.65 of their flow at 4 Pa
+  const byHand = (free, most, at4) => { let lo = 0, hi = most; for (let k = 0; k < 80; k++) { const p = (lo + hi) / 2; if (free * (1 - p / most) > at4 * Math.pow(p / 4, 0.65)) lo = p; else hi = p; } const p = (lo + hi) / 2; return { p, q: free * (1 - p / most) }; };
+  const shut = mk('shut', { tout: 0 }), open = mk('way back', { tout: 0 });
+  const sx = shut.cross(6), ox = open.cross(6);
+  check('between two shut airtight rooms a fan moves nothing, and no air is made up to feed it', shut.air.starved.has(shut.d.id) && shut.share === 0 && shut.made < 1e-9 && sx.fwd + sx.back < 1e-6,
+    `${((sx.fwd + sx.back) * 1000).toFixed(2)} L/s crossing the wall; ${(shut.made * 1000).toExponential(1)} L/s made up`);
   check('and the two rooms keep their air: no outdoor cold appears in them', Math.abs(shut.temps[0] - shut.temps[1]) < 0.2 && shut.temps[0] > 19, `rooms at ${shut.temps.map((t) => t.toFixed(2)).join(' and ')} C after a minute, outdoors 0 C`);
-  const net = Math.abs(open.fwd - open.back), big = Math.max(open.fwd, open.back);
-  check('with an opening in the same wall it moves its air, and the same air comes back through the opening', !open.air.starved.has(open.id) && open.air.dead.size === 0 && net < 0.03 * big && Math.abs(big / 0.2 - 1) < 0.25 && open.made < 1e-9,
-    `${(open.fwd * 1000).toFixed(0)} L/s one way and ${(open.back * 1000).toFixed(0)} L/s the other across the wall, for a fan set to 200 L/s`);
+  check('with an opening in the same wall it moves its air, and the same air comes back through the opening', !open.air.starved.has(open.d.id) && Math.abs(ox.fwd - ox.back) < 0.03 * Math.max(ox.fwd, ox.back) && Math.abs(Math.max(ox.fwd, ox.back) / 0.2 - 1) < 0.25 && open.made < 1e-9,
+    `${(ox.fwd * 1000).toFixed(0)} L/s one way and ${(ox.back * 1000).toFixed(0)} L/s the other across the wall, for a fan set to 200 L/s`);
+  const tight = mk('window', {}), leaky = mk('window', { leak: 'leaky' }), most = S.PMAX.windowfan, hand = byHand(0.2, most, leaky.at4);
+  const tx = tight.cross(2), lx = leaky.cross(2);
+  check('in an airtight room a window fan moves nothing: the room sits at the most pressure the fan can make', tight.share === 0 && tx.fwd + tx.back < 1e-6 && Math.abs(tight.p - most) < 1e-3 && tight.made < 1e-9,
+    `${((tx.fwd + tx.back) * 1000).toFixed(2)} L/s through the wall; the room ${tight.p.toFixed(1)} Pa above outdoors`);
+  check('in a leaky room it moves what its own limit and the cracks agree on, and that air leaves through the cracks', Math.abs(leaky.share * 0.2 / hand.q - 1) < 0.01 && Math.abs((lx.fwd - lx.back) / hand.q - 1) < 0.03 && Math.abs(leaky.p / hand.p - 1) < 0.01 && Math.abs(-leaky.cracks / hand.q - 1) < 0.01 && leaky.made < 1e-6,
+    `${((lx.fwd - lx.back) * 1000).toFixed(1)} L/s in through the fan of its 200, the room ${leaky.p.toFixed(1)} Pa above outdoors; by hand ${(hand.q * 1000).toFixed(1)} L/s at ${hand.p.toFixed(1)} Pa`);
+  const bath = mk('bath', { leak: 'leaky' }), q0 = -bath.d.flow, hb = byHand(q0, S.PMAX.bathfan, bath.at4);
+  check('a bath fan in a leaky room: nearly all of its air, drawn in through the cracks, the room a little below outdoors', Math.abs(bath.share * q0 / hb.q - 1) < 0.01 && bath.share > 0.9 && Math.abs(bath.p / -hb.p - 1) < 0.01 && Math.abs(bath.cracks / hb.q - 1) < 0.01 && bath.made < 1e-6,
+    `${(bath.share * q0 * 2118.88).toFixed(0)} of its ${(q0 * 2118.88).toFixed(0)} CFM, the room ${(-bath.p).toFixed(2)} Pa below outdoors`);
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

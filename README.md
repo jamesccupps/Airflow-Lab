@@ -89,6 +89,11 @@ reading; the **Guide** button explains the rest.
   hold heat and water vapour and trade both with the air. So rooms warm and
   cool at a realistic pace, the air sags only a degree or two when the heating
   stops, and humidity takes hours to follow a change, as in a lived-in room.
+- **Fans and room pressure.** A fan moves what the building lets through. Each
+  shut room settles at the pressure where its fans and the cracks of its shell
+  balance: a bath fan in a leaky house loses a few percent, a range hood pulls
+  a tight house well below outdoors, and a fan in an airtight room moves
+  nothing. Rooms show their pressure; fans show what they really move.
 - **Air leaks.** How leaky the building is, from airtight to very leaky, sized
   the way a blower-door test sizes it. The outdoor air that leaks in follows
   from the weather (more when it is colder or windier outdoors) and comes in
@@ -120,16 +125,16 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-240 checks run on every change (`npm test`), among them the energy books of a
+252 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
 
 It has also been set against one real building: the apartment in the Examples
 list, which has a sensor in every room. With its leakiness and what its heat
-pump head really holds picked to fit, the model put all six rooms within about
-2 °F of a night's readings and drew about what the real heat pump is estimated
-to have used (it has no meter of its own). The same home run hour by hour
+pump head really holds picked to fit, the model puts the six rooms within 1 to
+3 °F of a night's readings and draws about a seventh less than the real heat
+pump is estimated to have used (it has no meter of its own). The same home run hour by hour
 through a recorded winter day, with the real weather, kept five of the six rooms within about
 2 °F of their sensors and one room 5 °F too warm, with the bedroom's CO₂
 within about 140 ppm, and its air came out too dry. That is a fit to one
@@ -155,12 +160,18 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **Air leaks are one number for the whole building**, spread evenly along
   its outside walls: no draught in at the floor and out at the ceiling yet, no
   windward and lee side. A new layout starts airtight until you pick how leaky
-  it is under Conditions.
+  it is under Conditions, and in an airtight shut room a fan moves nothing.
+- **Fans and pressure go by typical figures.** Each kind of fan gives up at
+  one typical pressure, and its flow falls in a straight line toward it. Air
+  is pushed through the cracks between a room and the outdoors, not yet
+  between two rooms. A duct register blowing into a shut airtight room still
+  has its air spread through the room.
 - **What is in a room is not drawn.** Floors, wall linings and furnishings
-  are one store of heat and one of moisture for each bit of room, the same
-  for every building of a kind. Furniture does not block air, and a real
-  room's first minutes after the heating stops have not been checked against
-  a measured one yet.
+  are one store of heat and one of moisture for each bit of room. The walls'
+  share comes from the drawing; furnishings are taken as one more floor's
+  worth, and the moisture they hold is one figure for every building.
+  Furniture does not block air, and a real room's first minutes after the
+  heating stops have not been checked against a measured one yet.
 - **A heat pump running on and off** follows the rating standards' rule;
   field studies find ductless units doing worse than that in mild weather.
 - **What is under the floor is not drawn.** A crawl space or basement is taken
@@ -170,7 +181,7 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   circuits yet.
 - **Hot-water heating has no boiler or pipes**: a radiator or a hot-water
   baseboard is given its heat. A shut door passes no air, so a bath fan behind
-  one draws its air in through the outside walls.
+  one moves only what the cracks of that room's own outside walls let in.
 - **A fan in flat air** is counted over the whole height of the room, so a
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.

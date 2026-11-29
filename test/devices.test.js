@@ -38,11 +38,17 @@ console.log('D1. baseboard heater on its thermostat');
 
 console.log('D2. wood stove: heat in, and room air up the chimney');
 {
-  const scene = room({ tout: 0 }, (s) => S.addDevice(s, 'stove', 6, 4, 0));
+  // (a chimney draws what the room can replace: through the cracks of a leaky room; nothing in an airtight one)
+  const scene = room({ tout: 0, leak: 'leaky' }, (s) => S.addDevice(s, 'stove', 6, 4, 0));
   const sim = S.createSim(scene);
   for (let k = 0; k < 400; k++) { S.control(sim, DT); sim.step(DT); }
-  const cells = sim.rooms[0], vol = cells.length * sim.dx * sim.dx * sim.depth, drawn = sim.leak[cells[0]] * vol;
-  check('the air it sends up the chimney is drawn in through the walls', Math.abs(drawn / 0.01416 - 1) < 0.02, `${(drawn * 2118.88).toFixed(1)} CFM of outdoor air drawn in, ${(0.01416 * 2118.88).toFixed(1)} CFM up the chimney`);
+  const cells = sim.rooms[0], cellVol = sim.dx * sim.dx * sim.depth;
+  let drawn = 0; for (const c of cells) drawn += sim.crk[c] * cellVol;
+  const byHand = (free, most, at4) => { let lo = 0, hi = most; for (let k = 0; k < 80; k++) { const p = (lo + hi) / 2; if (free * (1 - p / most) > at4 * Math.pow(p / 4, 0.65)) lo = p; else hi = p; } const p = (lo + hi) / 2; return { p, q: free * (1 - p / most) }; };
+  const hand = byHand(0.01416, S.PMAX.stove, sim.leakEla * 1e-4 * Math.sqrt(8 / AIR.rho));
+  const tight = S.createSim(room({ tout: 0 }, (s) => S.addDevice(s, 'stove', 6, 4, 0)));
+  check('the air it sends up the chimney is drawn in through the cracks of the room; in an airtight room the chimney draws nothing', Math.abs(drawn / hand.q - 1) < 0.02 && hand.q > 0.9 * 0.01416 && tight.flowFac.get(tight.starved.values().next().value) === 0,
+    `${(drawn * 2118.88).toFixed(1)} CFM of outdoor air drawn in for ${(hand.q * 2118.88).toFixed(1)} CFM up the chimney (set to ${(0.01416 * 2118.88).toFixed(0)}); the room ${hand.p.toFixed(2)} Pa below outdoors`);
   let t = 0; for (const c of cells) t += sim.T[c];
   check('and the room warms', t / cells.length > 20.5 && Math.abs(sim.totalPower - 4000) < 1, `${(t / cells.length).toFixed(1)} C after ${sim.time.toFixed(0)} s on 4000 W`);
 }
@@ -110,7 +116,7 @@ console.log('D6. ceiling fan in 3D air');
 console.log('D7. everyday things by name');
 {
   // a bathroom with a shower and its fan, and a range with its hood, placed by their names
-  const scene = room({ tout: 0, tinit: 20 }, (s) => {
+  const scene = room({ tout: 0, tinit: 20, leak: 'leaky' }, (s) => {
     S.addDevice(s, 'bathfan', 6, 4, 0); S.addDevice(s, 'shower', 8.4, 2.6, 180);
     S.addDevice(s, 'range', 4, 2.4, 90, { on: false }); S.addDevice(s, 'hood', 4, 2.4, 90, { on: false });
     S.addDevice(s, 'radiator', 5, 5.7, 270, { on: false });
@@ -127,8 +133,9 @@ console.log('D7. everyday things by name');
   // the fan and the shower at work in the flat model
   const sim = S.createSim(scene);
   for (let k = 0; k < 400; k++) { S.control(sim, DT); sim.step(DT); }
-  const cells = sim.rooms[0], vol = cells.length * sim.dx * sim.dx * sim.depth, drawn = sim.leak[cells[0]] * vol;
-  check('what the bath fan takes out, outdoor air replaces', Math.abs(drawn / 0.03776 - 1) < 0.02, `${(drawn * 2118.88).toFixed(1)} CFM drawn in for 80 CFM out`);
+  const cells = sim.rooms[0], cellVol = sim.dx * sim.dx * sim.depth, share = sim.flowFac.get(by('bathfan').id);
+  let drawn = 0; for (const c of cells) drawn += sim.crk[c] * cellVol;
+  check('what the bath fan takes out, outdoor air replaces through the cracks of the room', Math.abs(drawn / (share * 0.03776) - 1) < 0.02 && share > 0.9 && share < 1, `${(drawn * 2118.88).toFixed(1)} CFM drawn in for ${(share * 80).toFixed(0)} of its 80 CFM out`);
   const w0 = roomWater(sim), t0 = sim.time;
   run(scene, sim, 120);
   check('the shower puts water into the air', roomWater(sim) > w0 + 0.01, `${((roomWater(sim) - w0) * 1000).toFixed(0)} g more in the air after ${(sim.time - t0).toFixed(0)} s, with the fan running`);
@@ -141,9 +148,9 @@ console.log('D7. everyday things by name');
 console.log('D8. fans set through a wall');
 {
   // two rooms side by side; a fan through the wall between them, and a vent in the same wall for the air to come back by
-  const two = (kind, x, y, air3d) => {
+  const two = (kind, x, y, air3d, leak) => {
     const s = S.newScene('plan');
-    s.env = Object.assign(s.env, { tout: 20, tinit: 20, wind: 0, mass: 'none' }); s.air3d = !!air3d;
+    s.env = Object.assign(s.env, { tout: 20, tinit: 20, wind: 0, mass: 'none', leak: leak || 'none' }); s.air3d = !!air3d;
     S.addRoom(s, 2, 2, 10, 6, 'insulated', 0.2);
     const mid = S.addWall(s, 6, 2, 6, 6, 'drywall', 0.2), back = S.addOpening(s, mid, 3.2, 0.8, 'vent', true); back.z0 = 0.2; back.z1 = 1.0;
     S.addDevice(s, kind, x, y, 0);
@@ -169,8 +176,9 @@ console.log('D8. fans set through a wall');
   };
   const a = across(two('wallfan', 6, 3, true));
   check('3D air: the same, through a hole the size of the fan', Math.abs(a.fwd / a.rated - 1) < 0.02 && Math.abs(a.bk / a.fwd - 1) < 0.02, `${(a.fwd * 2118.88).toFixed(0)} CFM one way, ${(a.bk * 2118.88).toFixed(0)} CFM back`);
-  const w = across(two('windowfan', 2, 4, true));
-  check('3D air: a window fan in an outside wall brings in its rated outdoor air', Math.abs(w.fwd / w.rated - 1) < 0.02, `${(w.fwd * 2118.88).toFixed(0)} CFM in for ${(w.rated * 2118.88).toFixed(0)} rated`);
+  // a window fan in an outside wall: in an airtight building it has nothing to move; in a leaky one it moves most of its air (hand sums in the physics files, group 41)
+  const w0 = across(two('windowfan', 2, 4, true)), w = across(two('windowfan', 2, 4, true, 'drafty'));
+  check('3D air: a window fan in an outside wall brings in nothing where the building is airtight, and most of its air where it leaks', w0.fwd < 1e-6 && w.fwd / w.rated > 0.5 && w.fwd / w.rated < 1, `${(w0.fwd * 2118.88).toFixed(0)} CFM airtight; ${(w.fwd * 2118.88).toFixed(0)} CFM of ${(w.rated * 2118.88).toFixed(0)} in a very leaky building`);
   const free = two('wallfan', 4, 4);
   check('standing free, it has no hole', S.throughOpenings(free).length === 0);
 }

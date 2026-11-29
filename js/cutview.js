@@ -285,6 +285,13 @@
         if (h && !isSel(h.type, h.obj.id)) { ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.5; ctx.strokeRect(h.x0 - 2, h.y0 - 2, h.x1 - h.x0 + 4, h.y1 - h.y0 + 4); }
       }
 
+      // the box being dragged around several things
+      if (this.drag && this.drag.kind === 'box') {
+        const b = this.drag, bx = Math.min(b.x0, b.x1), by = Math.min(b.y0, b.y1);
+        ctx.save(); ctx.fillStyle = 'rgba(76,194,255,0.10)'; ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+        ctx.fillRect(bx, by, Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); ctx.strokeRect(bx + 0.5, by + 0.5, Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); ctx.restore();
+      }
+
       // moving air in the plane of the cut (3D air only)
       const s3 = state.sim3;
       if (s3 && state.particles) this.streaks(g, s3, state.playing ? dtFrame : 0, dtVis);
@@ -445,8 +452,15 @@
       }
       const h = this.hitAt(p);
       if (tool === 'erase') { if (h) app.removeItem(h.type, h.obj.id); return; }
+      if (tool === 'select' && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+        // Shift or Ctrl: add a thing to what is picked or take it out; Shift over empty air drags a box around more
+        if (h) { app.togglePick({ type: h.type, id: h.obj.id }); this.drag = { kind: 'none' }; }
+        else if (e.shiftKey) this.drag = { kind: 'box', x0: p.sx, y0: p.sy, x1: p.sx, y1: p.sy };
+        else this.drag = { kind: 'pan', sx: p.sx, sy: p.sy, s0: this.cam.s0, zTop: this.cam.zTop, moved: false };
+        return;
+      }
       if (h) {
-        app.select({ type: h.type, id: h.obj.id });
+        if (!(app.state.multi && app.isPicked(h.type, h.obj.id))) app.select({ type: h.type, id: h.obj.id });
         if (h.drag === 'device') this.drag = { kind: 'device', obj: h.obj, start: w, x: h.obj.x, y: h.obj.y, z: S.deviceSpan(h.obj, g.depth)[0], ends: (h.obj.kind === 'ahu' || h.obj.kind === 'register') ? S.ductEndsOn(scene, h.obj) : [], moved: false };
         else if (h.drag === 'opening') { const sp = S.openingSpan(h.obj, g.depth); this.drag = { kind: 'opening', obj: h.obj, start: w, z0: sp[0], z1: sp[1], moved: false }; }
         else this.drag = { kind: 'none' };
@@ -463,6 +477,7 @@
         this.canvas.style.cursor = h ? (tool === 'erase' ? 'pointer' : h.drag ? 'move' : 'pointer') : 'default';
         return;
       }
+      if (dr.kind === 'box') { dr.x1 = p.sx; dr.y1 = p.sy; return; }
       if (dr.kind === 'pan') {
         const mx = p.sx - dr.sx, my = p.sy - dr.sy;
         if (!dr.moved && Math.abs(mx) + Math.abs(my) < 4) return;
@@ -493,6 +508,16 @@
       const dr = this.drag, app = this.app, g = this.geom(); this.drag = null;
       if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
       if (!dr) return;
+      if (dr.kind === 'box') {
+        // everything drawn in this view that the box touches, on top of what is picked already
+        const x0 = Math.min(dr.x0, dr.x1), x1 = Math.max(dr.x0, dr.x1), y0 = Math.min(dr.y0, dr.y1), y1 = Math.max(dr.y0, dr.y1);
+        if (x1 - x0 + y1 - y0 > 6) {
+          const cur = app.state.multi ? app.state.multi.slice() : app.picked().map((x) => ({ type: x.type, id: x.obj.id }));
+          for (const q of this.hits) if (q.x0 < x1 && q.x1 > x0 && q.y0 < y1 && q.y1 > y0) cur.push({ type: q.type, id: q.obj.id });
+          app.pickMany(cur);
+        }
+        return;
+      }
       if (dr.kind === 'pan' && !dr.moved && dr.click) {
         // a plain click on the air: the room it belongs to
         const pt = g.pt(dr.click.s);

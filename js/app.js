@@ -472,6 +472,39 @@
     return true;
   }
 
+  // Turn everything picked a quarter turn about the middle of the lot (the R key; Shift+R the other way). Walls keep
+  // their windows and doors; each thing turns to face its new way; the lot is slid back if it would leave the field.
+  function turnPicked(dir) {
+    const sc = state.scene, items = picked().filter((x) => x.type !== 'opening'), g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
+    if (!items.length) return false;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const { type, obj: o } of items) { if (type === 'device') see(o.x, o.y); else { see(o.x1, o.y1); see(o.x2, o.y2); } }
+    const cx = Math.round((x0 + x1) / 2 / g) * g, cy = Math.round((y0 + y1) / 2 / g) * g;
+    // (the picture's y runs down the page: clockwise on screen takes a step right to a step down)
+    const rot = (x, y) => (dir > 0 ? [cx - (y - cy), cy + (x - cx)] : [cx + (y - cy), cy - (x - cx)]);
+    const moving = new Set(items.filter((x) => x.type === 'duct').map((x) => x.obj)), pts = [], after = [];
+    for (const { type, obj: o } of items) {
+      if (type === 'device') {
+        const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
+        pts.push({ set: (x, y) => { o.x = x; o.y = y; }, at: rot(o.x, o.y) });
+        for (const en of ends) pts.push({ set: (x, y) => S.setDuctEnd(en, x, y), at: rot(en.x, en.y) });
+        after.push(() => { o.angle = (((o.angle + dir * 90) % 360) + 360) % 360; });
+      } else {
+        pts.push({ set: (x, y) => { o.x1 = x; o.y1 = y; }, at: rot(o.x1, o.y1) }, { set: (x, y) => { o.x2 = x; o.y2 = y; }, at: rot(o.x2, o.y2) });
+      }
+    }
+    // slide the lot back inside the field if the turn took it out
+    x0 = Infinity; x1 = -Infinity; y0 = Infinity; y1 = -Infinity;
+    for (const p of pts) see(p.at[0], p.at[1]);
+    if (x1 - x0 > W + 1e-9 || y1 - y0 > H + 1e-9) { toast('Turned, they would not fit in the field.', 3500); return true; }
+    const mx = x0 < 0 ? -x0 : x1 > W ? W - x1 : 0, my = y0 < 0 ? -y0 : y1 > H ? H - y1 : 0;
+    for (const p of pts) p.set(r4(p.at[0] + mx), r4(p.at[1] + my));
+    for (const f of after) f();
+    commit();
+    return true;
+  }
+
   // ---- copy, cut, paste ---------------------------------------------------------------------------
   // What is copied: the picked walls with their windows and doors, devices and ducts. The copy is kept in this
   // page and in the browser's own storage for it, so it can be pasted into another layout. Nothing leaves the browser.
@@ -479,21 +512,25 @@
   let clip = null, pasteN = 0;
   const bare = (o, drop) => { const c = JSON.parse(JSON.stringify(o)); delete c.id; for (const k of drop || []) delete c[k]; return c; };
   function grab(items) {
-    const sc = state.scene, data = { v: 1, dx: sc.dx, mode: sc.mode, walls: [], devices: [], ducts: [] };
+    const sc = state.scene, data = { v: 1, dx: sc.dx, mode: sc.mode, walls: [], devices: [], ducts: [], ops: [] };
+    const walls = new Set(items.filter((x) => x.type === 'wall').map((x) => x.obj.id));
     for (const { type, obj } of items) {
+      // (a window or door picked without its wall: kept with where it sits along that wall, to be put onto another)
+      if (type === 'opening') { if (!walls.has(obj.wall)) data.ops.push(Object.assign(bare(obj), { from: obj.id })); continue; }
       if (type === 'wall') data.walls.push({ w: bare(obj), ops: sc.openings.filter((o) => o.wall === obj.id).map((o) => bare(o, ['wall'])) });
       else if (type === 'device') data.devices.push(bare(obj, ['name', 'slot']));
       else if (type === 'duct') data.ducts.push(bare(obj));
     }
-    return data.walls.length + data.devices.length + data.ducts.length ? data : null;
+    return data.walls.length + data.devices.length + data.ducts.length + data.ops.length ? data : null;
   }
-  const countText = (d) => [[d.walls.length, 'wall'], [d.devices.length, 'thing'], [d.ducts.length, 'duct']].filter((x) => x[0]).map((x) => x[0] + ' ' + x[1] + (x[0] === 1 ? '' : 's')).join(', ');
+  const countText = (d) => [[d.walls.length, 'wall'], [d.devices.length, 'thing'], [d.ducts.length, 'duct'], [(d.ops || []).length, 'window or door', 'windows and doors']].filter((x) => x[0]).map((x) => x[0] + ' ' + (x[0] === 1 ? x[1] : x[2] || x[1] + 's')).join(', ');
   function copySelected(quiet) {
     const items = picked(), data = grab(items);
-    if (!data) { toast(items.length ? 'A window or door is copied along with its wall: pick the wall.' : 'Nothing is picked. Click a thing, Shift+click more, or Shift+drag a box around them.', 4500); return false; }
+    if (!data) { toast('Nothing is picked. Click a thing, Shift+click more, or Shift+drag a box around them.', 4500); return false; }
     clip = data; pasteN = 0;
     try { localStorage.setItem(CLIP_KEY, JSON.stringify(data)); } catch (e) { /* storage is off: it still pastes in this page */ }
-    if (!quiet) toast('Copied ' + countText(data) + '. Ctrl+V pastes ' + (state.show === 'plan' ? 'where the pointer is.' : 'beside where it came from.'), 3500);
+    const onlyOps = data.ops.length && !(data.walls.length + data.devices.length + data.ducts.length);
+    if (!quiet) toast('Copied ' + countText(data) + '. ' + (onlyOps ? 'Point at a wall on the floor plan and press Ctrl+V.' : 'Ctrl+V pastes ' + (state.show === 'plan' ? 'where the pointer is.' : 'beside where it came from.')), 3500);
     return true;
   }
   function cutSelected() {
@@ -504,9 +541,37 @@
   }
   // Put a copy down. at: where its middle goes (the pointer over the floor plan); without it, `step` down and to
   // the right of where it came from. What was put down is then picked, ready to be dragged.
+  // Windows and doors copied without their wall: onto the wall under the pointer, the first one where the pointer is and
+  // the rest as far along from it as they were (near: the wall and the place along it; without it, beside where each came from).
+  function dropOpenings(data, near) {
+    const sc = state.scene, k = sc.dx / data.dx, r4 = (v) => Math.round(v * 1e4) / 1e4, made = [];
+    let left = 0;
+    const first = data.ops[0];
+    for (const o of data.ops) {
+      const src = sc.openings.find((x) => x.id === o.from), home = src ? S.wallById(sc, src.wall) : null;
+      const wall = near ? near.wall : home;
+      if (!wall) { left++; continue; }
+      const wd = r4(o.w * k);
+      let fit = null;
+      if (near) fit = app.editor.openingAt(wall, near.s + (o.pos - first.pos) * k, wd, null);
+      else for (const side of [1, -1, 2, -2, 3, -3]) { const g = app.editor.openingAt(wall, src.pos + side * (wd + 2 * sc.dx), wd, null); if (g.valid && Math.abs(g.w - wd) < 1e-6) { fit = g; break; } }
+      if (!fit || !fit.valid || Math.abs(fit.w - wd) > 1e-6) { left++; continue; }
+      const no = S.addOpening(sc, wall, fit.pos, fit.w, o.kind, o.open, o.glazing);
+      if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; }
+      made.push({ type: 'opening', id: no.id });
+    }
+    if (made.length) { commit(); pickMany(made); }
+    if (left) toast(made.length ? left + ' did not fit on that wall.' : near ? 'It does not fit there: the wall is too short or something is in the way.' : 'There is no room beside it on its wall. Point at a wall on the floor plan and press Ctrl+V.', 4500);
+    return made.length > 0;
+  }
   function dropCopy(data, at, step) {
     const sc = state.scene;
     if (!data) return false;
+    if (data.ops && data.ops.length && !(data.walls.length + data.devices.length + data.ducts.length)) {
+      const near = at ? app.editor.nearestWall(at) : null;
+      if (at && !near) { toast('Point at a wall, then press Ctrl+V: a window or door needs a wall to sit in.', 4500); return false; }
+      return dropOpenings(data, near);
+    }
     if (data.mode !== sc.mode) { toast('That was copied from a layout drawn ' + (data.mode === 'plan' ? 'from above' : 'from the side') + ': it cannot go into this one.', 4500); return false; }
     // (copied on the other grid: cell for cell, as switching units does)
     const k = sc.dx / data.dx, g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
@@ -567,6 +632,7 @@
     return true;
   }
   function rotateSelected(dir) {
+    if (state.multi) return turnPicked(dir);
     const o = getSelected();
     if (!o || state.sel.type !== 'device' || o.kind === 'sensor') return false;
     if (o.kind === 'ahu') {
@@ -797,16 +863,11 @@
   // The air a fan set through a wall is really moving, m3/s (flat air; with 3D air the picture's one layer cannot say: null).
   // A fan pushes the air in its hole toward its rated speed, and the rest of the building has to let that air
   // come and go: with no vent, window or door open into the room it draws from, it moves next to nothing.
-  function throughFlow(d) {
-    if (state.sim3 || !d.on || !S.defOf(d).through) return null;
-    const hole = S.throughOpenings(state.scene).find((o) => o.id === -d.id);
-    const f = hole ? S.openingFlow(state.scene, state.sim, hole) : null;
-    return f ? Math.abs(f.fwd - f.back) : null;
-  }
-  const fanStarved = (d) => {
-    if (state.sim3) return !!(d.on && state.sim3.starved && state.sim3.starved.has(d.id));      // (3D air knows it from the layout itself)
-    const q = throughFlow(d); return q != null && state.sim.time > 15 && q < 0.4 * (d.thru || 0);
-  };
+  // (the share of its set flow comes from the pressures the building settles at: S.airNetwork)
+  const fanRated = (d) => (S.defOf(d).through ? d.thru || 0 : Math.abs(d.flow || 0));
+  const fanShare = (d) => { const X = state.sim3 || state.sim, f = X && X.flowFac ? X.flowFac.get(d.id) : null; return f == null ? 1 : f; };
+  const throughFlow = (d) => (d.on ? fanShare(d) * fanRated(d) : null);
+  const fanStarved = (d) => !!d.on && fanRated(d) > 0 && fanShare(d) < 0.4;
   // Main number of a device, and its name with that number (for labels on the picture).
   function deviceValue(d) {
     const set = () => 'set ' + fmt.temp(d.setpoint, 0);
@@ -822,9 +883,9 @@
       case 'ahu': return unitSys(d) ? set() + ' · ' + fmt.flow(unitSys(d).Q) : set();
       case 'register': { const t = registerTerm(d); return t ? fmt.flow(t.Q) : 'no duct'; }
       case 'rack': return fmt.power(d.power);
-      case 'fan': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(deviceFlow(d));
-      case 'supply': return fmt.flow(d.flow) + ' at ' + fmt.temp(d.temp, 0);
-      case 'exhaust': return fmt.flow(-d.flow);
+      case 'fan': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(S.defOf(d).through ? throughFlow(d) || 0 : deviceFlow(d));
+      case 'supply': return fanStarved(d) ? 'no way for air to leave' : fmt.flow(d.flow * fanShare(d)) + ' at ' + fmt.temp(d.temp, 0);
+      case 'exhaust': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(-d.flow * fanShare(d));
       case 'smoke': return d.as === 'range' ? fmt.power(d.power) : d.smoke > 0 ? d.smoke + ' g/s' : '';
       case 'sensor': return fmt.q(state.chartQ, sensorRead(d, state.chartQ));
       default: return '';
@@ -926,8 +987,8 @@
       const n = (t) => items.filter((x) => x.type === t).length;
       const parts = [[n('wall'), 'wall', 'walls'], [n('opening'), 'window or door', 'windows and doors'], [n('device'), 'thing', 'things'], [n('duct'), 'duct', 'ducts']].filter((p) => p[0]).map((p) => p[0] + ' ' + (p[0] === 1 ? p[1] : p[2]));
       title.textContent = items.length + ' things picked';
-      body.append(el('p', 'hintline', parts.join(', ') + '. Drag any of them to move them all, or use the arrow keys. Shift+click adds one or takes it out; Shift+drag draws a box around more.'));
-      body.append(el('p', 'hintline', 'Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes (into another layout too), Ctrl+D makes a copy beside them, Delete removes them, Ctrl+Z takes any of it back.'));
+      body.append(el('p', 'hintline', parts.join(', ') + '. Drag any of them to move them all, or use the arrow keys. Shift+click adds one or takes it out; Shift+drag draws a box around more (in 3D: Ctrl+click and Ctrl+drag).'));
+      body.append(el('p', 'hintline', 'R turns them a quarter turn (Shift+R the other way). Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes (into another layout too), Ctrl+D makes a copy beside them, Delete removes them, Ctrl+Z takes any of it back.'));
       actionRow(body, [['Copy', () => copySelected(), '', 'Copy|Ctrl+C'], ['Cut', cutSelected, '', 'Cut|Ctrl+X'], ['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
     }
@@ -946,7 +1007,7 @@
       const dl = el('dl', 'readings');
       dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
       body.append(dl);
-      const set = liveBox(body, 'Right now', [['Air temperature', 't']].concat(state.sim3 ? [['At the floor', 'tf'], ['At the ceiling', 'tc']] : []).concat([['Humidity', 'rh'], ['Dew point', 'dp'], ['CO₂', 'c'], ['Heat from devices', 'h'], ['Through walls and glass', 's'], ['Through the ceiling', 'ce'], ['Through the floor', 'fl'], ['Air leaks', 'lkh'], ['Fresh air supplied', 'sup'], ['Air pulled out', 'exh'], ['Through the walls', 'lk'], ['Air changes per hour', 'ach'], [us() ? 'Supply per square foot' : 'Supply per m²', 'per']]));
+      const set = liveBox(body, 'Right now', [['Air temperature', 't']].concat(state.sim3 ? [['At the floor', 'tf'], ['At the ceiling', 'tc']] : []).concat([['Humidity', 'rh'], ['Dew point', 'dp'], ['CO₂', 'c'], ['Heat from devices', 'h'], ['Through walls and glass', 's'], ['Through the ceiling', 'ce'], ['Through the floor', 'fl'], ['Air leaks', 'lkh'], ['Fresh air supplied', 'sup'], ['Air pulled out', 'exh'], ['Through the cracks', 'lk'], ['Pressure', 'prs'], ['Air changes per hour', 'ach'], [us() ? 'Supply per square foot' : 'Supply per m²', 'per']]));
       liveSel = () => {
         const g = getSelected(); if (!g) return;
         const r = roomStats(g.room); if (!r) return;
@@ -964,7 +1025,10 @@
         // a sealed room that is given more air than is taken out (or the other way round) trades the rest through its walls
         const a3 = state.sim3, c3 = a3 && a3.rooms[g.room] && a3.rooms[g.room].length ? a3.rooms[g.room] : null;
         const lk = c3 ? a3.leak[c3[0]] * c3.length * a3.h ** 3 : state.sim.leak[state.sim.rooms[g.room][0]] * r.volume;
-        set('lk', Math.abs(lk) < 2e-4 ? 'none' : fmt.flow(Math.abs(lk)) + (lk < 0 ? ' pushed out' : ' drawn in'));
+        // (the cracks: what its fans draw in or push out through the shell; lk is air a duct gave a shut airtight room, which has no real way out)
+        const ck = r.crack || 0, pr = r.pressure || 0;
+        set('lk', (Math.abs(ck) < 2e-4 ? 'none' : fmt.flow(Math.abs(ck)) + (ck < 0 ? ' pushed out by fans' : ' drawn in by fans')) + (Math.abs(lk) < 2e-4 ? '' : ' · ' + fmt.flow(Math.abs(lk)) + ' from ducts with no way back'));
+        set('prs', Math.abs(pr) < 0.05 ? 'the same as outdoors' : fmt.press(Math.abs(pr)) + (pr > 0 ? ' above outdoors' : ' below outdoors'));
         set('ach', r.supply > 0 ? r.ach.toFixed(1) : '0 (no supply vent)');
         set('per', us() ? (r.supply * 2118.88 / (r.area * 10.7639)).toFixed(2) + ' CFM' : (r.supply * 1000 / r.area).toFixed(1) + ' L/s');
       };
@@ -1057,7 +1121,7 @@
           liveSel();
         }
       }
-      actionRow(body, [['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D: another one beside it on the same wall'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
     }
 
@@ -1183,15 +1247,17 @@
       };
       liveSel();
     }
-    if (def.through && S.throughOpenings(sc).some((o) => o.id === -obj.id)) {
-      const set = liveBox(body, 'Right now', [['Moving', 'mv']]), warn = el('p', 'hintline warn', 'It is moving next to nothing: the air has no way to follow it. The room it draws from, and the room it blows into, each need a way for air to come or go: an open Vent, window, door or Opening. (Click a vent and tick Open, or double-click it.)');
+    if ((def.through && S.throughOpenings(sc).some((o) => o.id === -obj.id)) || ((obj.kind === 'exhaust' || obj.kind === 'supply' || obj.kind === 'stove') && obj.flow)) {
+      const set = liveBox(body, 'Right now', [['Moving', 'mv'], ['Working against', 'pa']]), warn = el('p', 'hintline warn', 'It is moving next to nothing: the air has no way to follow it. A room that air is taken from needs a way for air to come in, and a room it is blown into a way out: an open Vent, window, door or Opening, or a building that leaks (Air leaks, under Conditions). Click a vent and tick Open, or double-click it.');
       warn.hidden = true; body.append(warn);
       const also = liveSel;
       liveSel = () => {
         if (also) also();
         const g = getSelected(); if (!g) return;
         const q = throughFlow(g);
-        set('mv', !g.on ? 'Switched off' : state.sim3 ? (fanStarved(g) ? 'Nothing' : 'The ' + fmt.flow(g.thru || 0) + ' it is set to') : q == null ? '–' : fmt.flow(q) + ' of the ' + fmt.flow(g.thru || 0) + ' it is set to');
+        const share = fanShare(g), most = S.fanPmax(g);
+        set('mv', !g.on ? 'Switched off' : share > 0.995 ? 'The ' + fmt.flow(fanRated(g)) + ' it is set to' : fmt.flow(q || 0) + ' of the ' + fmt.flow(fanRated(g)) + ' it is set to');
+        set('pa', !g.on ? '–' : share > 0.995 ? 'next to nothing' : share <= 0 ? 'all it can make, ' + fmt.press(most) : fmt.press((1 - share) * most) + ' of the ' + fmt.press(most) + ' it can make');
         const bad = fanStarved(g); if (warn.hidden === bad) warn.hidden = !bad;
       };
       liveSel();
@@ -1312,7 +1378,7 @@
     {
       const lk = S.LEAKS[env.leak] || S.LEAKS.none;
       body.append(el('p', 'hintline', lk.ach50 ? 'Outdoor air comes in, and room air goes out, through cracks along the outside walls: more when it is colder or windier outdoors. A blower-door test of this building would read about ' + lk.ach50 + ' air changes an hour at 50 Pa.'
-        : 'With no leaks, the only outdoor air is what open windows and fans bring in. Real buildings leak.'));
+        : 'With no leaks, the only outdoor air is what open windows and fans bring in, and a fan in a shut room has nothing to move. Real buildings leak.'));
     }
     numField(body, { label: 'Outdoor temperature', conv: CONV.temp(), value: env.tout, min: -40, max: 50, onChange: (v) => { env.tout = v; commit(); } });
     numField(body, { label: 'Outdoor humidity', conv: CONV.pct(), value: env.rhOut, min: 1, max: 100, onChange: (v) => { env.rhOut = v; commit(); } });

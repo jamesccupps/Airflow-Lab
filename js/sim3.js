@@ -47,7 +47,7 @@
       this.smoke = F32(n); this.co2 = F32(n); this.hum = F64(n);
       this.smokeSrc = F32(n); this.co2Src = F32(n); this.humSrc = F32(n);
       this.massH = F32(n); this.massC = F32(n); this.massS = F32(n); this.massQ = F32(n);     // heat stores, as in the flat solver
-      this.dead = new Set();          // held faces that were stilled because their air had no way round (see deadHead)
+      this.mk = F32(n); this.crk = F32(n);      // 1/s: outdoor air drawn into a cell through the cracks by fans, and the same with its sign (settleAir in scene.js)
       this.soakH = F32(n); this.soakC = F32(n); this.soak = F64(n); this.hasSoak = false;     // vapour held by materials, as in the flat solver
       this.topG = F32(nx * ny); this.botG = F32(nx * ny);                 // ceiling and floor: W/K from each column to what lies beyond
       // air leaking through the shell (as in the flat solver; set up by rasterize3)
@@ -92,7 +92,7 @@
     // Every face free to the air again (then walls are put in), with the edges of the box set by this.bc.
     clearFaces() {
       this.fu.fill(FREE); this.fv.fill(FREE); this.fw.fill(FREE);
-      this.uSet.fill(0); this.vSet.fill(0); this.wSet.fill(0); this.dead.clear();
+      this.uSet.fill(0); this.vSet.fill(0); this.wSet.fill(0);
       this.setBoundary();
     }
     setBoundary() {
@@ -181,41 +181,8 @@
         if (e < sigma * Ad[c]) e = Ad[c];
         pre[c] = 1 / Math.sqrt(e);
       }
-      this.deadHead();
       this.enforce();
       this.gpuDirty = true;       // (the graphics-card solver must take the new faces and sources)
-    }
-
-    // A fan set through a wall holds the air on the faces of its hole at a speed. Between two bodies of air with
-    // no other way round (a shut room on one side or the other) that cannot be: nothing leaves a sealed room
-    // unless as much comes in. Left alone, the pressure solve would make up the missing air out of nowhere (the
-    // "leak" in project), at the outdoor temperature. So every sealed region whose held faces do not balance has
-    // the ones that lead to another sealed region held still instead: that fan pushes against a dead end and
-    // moves nothing. this.dead lists those faces. (A fan between a shut room and the outdoor air is left alone,
-    // as it always was: there the missing air is taken to come through the building's shell.)
-    deadHead() {
-      const { nx, ny, nz, sy, sz, fu, fv, fw, cu, cv, comp, uSet, vSet, wSet, compOpen } = this;
-      const faces = [];          // [its set speed's array, its index, region on its low side, region on its high side, its name]
-      for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-        const c = i + sy * j + sz * k;
-        if (i > 0 && fu[cu[c]] === FIXED && comp[c - 1] !== comp[c]) faces.push([uSet, cu[c], comp[c - 1], comp[c], 'u' + cu[c]]);
-        if (j > 0 && fv[cv[c]] === FIXED && comp[c - sy] !== comp[c]) faces.push([vSet, cv[c], comp[c - sy], comp[c], 'v' + cv[c]]);
-        if (k > 0 && fw[c] === FIXED && comp[c - sz] !== comp[c]) faces.push([wSet, c, comp[c - sz], comp[c], 'w' + c]);
-      }
-      if (!faces.length) return;
-      const net = new Float64Array(this.comps.length);
-      for (const f of faces) { const q = f[0][f[1]]; net[f[2]] -= q; net[f[3]] += q; }
-      for (let pass = 0, again = true; again && pass < 60; pass++) {
-        again = false;
-        for (let id = 0; id < net.length; id++) {
-          if (compOpen[id] || Math.abs(net[id]) < 1e-9) continue;
-          for (const f of faces) {
-            const q = f[0][f[1]];
-            if ((f[2] !== id && f[3] !== id) || q === 0 || compOpen[f[2]] || compOpen[f[3]]) continue;
-            net[f[2]] += q; net[f[3]] -= q; f[0][f[1]] = 0; this.dead.add(f[4]); again = true;
-          }
-        }
-      }
     }
 
     // Faces that are blocked or held keep their set speed.
@@ -523,12 +490,12 @@
     // Air traded with outdoors through the leaks: the air of each cell along an outside wall is
     // replaced, bit by bit, with outdoor air (its temperature, its moisture, no CO2 or smoke).
     ventStep(dt) {
-      const { vent, ventCells, T, h } = this, tout = this.tout, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
+      const { vent, ventCells, T, h } = this, tout = this.tLeak == null ? this.tout : this.tLeak, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
       const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
       let loss = 0;
       for (let k = 0; k < ventCells.length; k++) {
         const c = ventCells[k], vn = vent[c], f = 1 - Math.exp(-vn * dt);
-        loss += vn * (T[c] - tout);
+        loss += (vn + this.mk[c]) * (T[c] - tout);
         T[c] += (tout - T[c]) * f;
         if (hum) hum[c] += (wo - hum[c]) * f;
         if (co2) co2[c] -= co2[c] * f;
@@ -540,7 +507,8 @@
     leakHeat() {
       const { vent, ventCells, T, h } = this;
       let loss = 0;
-      for (let k = 0; k < ventCells.length; k++) { const c = ventCells[k]; loss += vent[c] * (T[c] - this.tout); }
+      const tl = this.tLeak == null ? this.tout : this.tLeak, mk = this.mk;
+      for (let k = 0; k < ventCells.length; k++) { const c = ventCells[k]; loss += (vent[c] + mk[c]) * (T[c] - tl); }
       return loss * AIR.rhoCp * h * h * h;
     }
 
@@ -727,12 +695,18 @@
       const topCell = this.topCell;
       for (let q = 0; q < sz; q++) if (topG[q] > 0) topJ[q] += topG[q] * (T[topCell[q]] - topT[q]) * Dt;
       // how far the rooms' air moved: sets the length of the next long step
+      // (judged by where each room is heading, not by its flicker from one step to the next: see the flat solver)
       let ch = 0;
-      for (const cells of this.rooms) {
+      if (!this.trend || this.trend.length !== this.rooms.length) this.trend = new Float64Array(this.rooms.length).fill(NaN);
+      for (let r = 0; r < this.rooms.length; r++) {
+        const cells = this.rooms[r];
         if (cells.length < 20) continue;
         let d = 0;
         for (let k = 0; k < cells.length; k++) d += T[cells[k]] - old[cells[k]];
-        ch = Math.max(ch, Math.abs(d / cells.length));
+        d /= cells.length;
+        const tr = this.trend[r] === this.trend[r] ? 0.5 * this.trend[r] + 0.5 * d : d;
+        this.trend[r] = tr;
+        ch = Math.max(ch, Math.abs(tr));
       }
       this.stats.longChange = ch;
       if (this.smokeActive) { this.assemble('tracer', this.smoke, Dt, U, V, W, 0, 0, this.srcS, this.smokeSrc); sweeps += this.sweep(this.smoke, 1e-9, 120); }
@@ -787,7 +761,7 @@
         if (lk < 0) ap -= adv * h * lk; else b += adv * h * lk * phiOut;
         // leaks in the shell: this cell's air traded for outdoor air
         const vn = this.vent[c];
-        if (vn > 0) { ap += adv * h * vn; b += adv * h * vn * (isHum && this.humLeak != null ? this.humLeak : phiOut); }
+        if (vn > 0) { ap += adv * h * vn; b += adv * h * vn * (isHum && this.humLeak != null ? this.humLeak : isHeat && this.tLeak != null ? this.tLeak : phiOut); }
         if (isHeat) {
           b += (this.heat[c] + this.solar[c] + gain[c]) * h;
           const hm = this.massH[c];
