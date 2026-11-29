@@ -556,7 +556,7 @@
         ctx.globalCompositeOperation = 'source-over';
         // the frame at each side of the opening
         const j = Math.max(1.5, Math.min(3, len * 0.06));
-        ctx.fillStyle = o.kind === 'door' ? '#d7c3a4' : '#eef3f7';
+        ctx.fillStyle = o.kind === 'door' || o.kind === 'gap' ? '#d7c3a4' : '#eef3f7';
         ctx.fillRect(a, -half, j, 2 * half); ctx.fillRect(a + len - j, -half, j, 2 * half);
         if (!o.open) {
           if (o.kind === 'door') {
@@ -651,9 +651,9 @@
         ctx.save();
         ctx.translate(X(w.x1), Y(w.y1)); ctx.rotate(Math.atan2(w.y2 - w.y1, w.x2 - w.x1));
         ctx.lineCap = 'round';
-        if (scene.mode === 'section' || o.kind === 'vent') {
-          // seen from the side an open opening is just a gap (as is an open vent): mark it with a dashed line
-          ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = o.kind === 'door' ? '#e0b98c' : '#bfe3ff';
+        if (scene.mode === 'section' || o.kind === 'vent' || o.kind === 'gap') {
+          // seen from the side an open opening is just a gap (as is an open vent, and an opening with no door): mark it with a dashed line
+          ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = o.kind === 'door' || o.kind === 'gap' ? '#e0b98c' : '#bfe3ff';
           ctx.beginPath(); ctx.moveTo(a, 0); ctx.lineTo(a + len, 0); ctx.stroke();
         } else if (o.kind === 'door') {
           // seen from above: the door stands open at its hinge, with the arc it swings through
@@ -702,11 +702,12 @@
 
       // hover and selection
       const hov = editor.hover;
-      if (hov && !(state.sel && state.sel.type === hov.type && state.sel.id === hov.obj.id)) {
+      if (hov && !app.isPicked(hov.type, hov.obj.id)) {
         this.outline(ctx, state, hov.type, hov.obj, state.tool === 'erase' ? '#ff6b6b' : 'rgba(255,255,255,0.75)', 1.5, false);
       }
       const selObj = app.getSelected();
-      if (selObj && state.sel.type === 'room') {
+      if (state.multi) { for (const it of app.picked()) this.outline(ctx, state, it.type, it.obj, ACCENT, 2, false); }      // several picked: each outlined, no handles
+      else if (selObj && state.sel.type === 'room') {
         // the selected room: a dashed frame around it
         const info = this.roomInfo(scene).find((r) => r.index === selObj.room);
         if (info) {
@@ -1253,7 +1254,7 @@
         const L = S.wallLen(w); if (!(L > 0)) continue;
         const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux;
         const mx = X(w.x1 + ux * o.pos), my = Y(w.y1 + uy * o.pos), half = S.rasterHalf(w.t, scene.dx) * sc;
-        const text = (S.OPENING_LABEL[o.kind] || 'Window') + (o.open ? ' (open)' : o.kind === 'vent' ? ' (shut)' : '');
+        const text = (S.OPENING_LABEL[o.kind] || 'Window') + (o.kind === 'gap' ? '' : o.open ? ' (open)' : o.kind === 'vent' ? ' (shut)' : '');
         place(text, (tw) => {
           const off = half + 7 + Math.abs(nx) * tw / 2 + Math.abs(ny) * 10;
           return [[mx + nx * off, my + ny * off], [mx - nx * off, my - ny * off]];
@@ -1354,7 +1355,12 @@
       const scene = state.scene, v = state.view, sc = v.scale, X = (x) => (x - v.x) * sc, Y = (y) => (y - v.y) * sc;
       const ok = g.valid !== false, col = ok ? ACCENT : '#ff6b6b';
       ctx.save();
-      if (g.type === 'wall') {
+      if (g.type === 'box') {
+        // the box being dragged around several things
+        const bx = Math.min(X(g.x1), X(g.x2)), by = Math.min(Y(g.y1), Y(g.y2)), bw = Math.abs(X(g.x2) - X(g.x1)), bh = Math.abs(Y(g.y2) - Y(g.y1));
+        ctx.fillStyle = 'rgba(76,194,255,0.10)'; ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+        ctx.fillRect(bx, by, bw, bh); ctx.strokeRect(bx + 0.5, by + 0.5, bw, bh);
+      } else if (g.type === 'wall') {
         const half = S.rasterHalf(g.t, scene.dx);
         ctx.strokeStyle = col; ctx.globalAlpha = 0.55; ctx.lineCap = 'round'; ctx.lineWidth = 2 * half * sc;
         ctx.beginPath(); ctx.moveTo(X(g.x1), Y(g.y1)); ctx.lineTo(X(g.x2), Y(g.y2)); ctx.stroke();

@@ -287,6 +287,7 @@
     // ---- leaks in the shell, and the floor (as in the flat model: shellLosses in scene.js) -------------
     {
       const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, floor = S.FLOORS[scene.env.floor] || S.FLOORS.none, atBase = s3.atticBase;
+      s3.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
       const isIn = (c) => c >= 0 && roomOf[c] >= 0 && roomOf[c] < atBase, isOut = (c) => c < 0 || roomOf[c] === -2;
       // the outside walls: faces with a room on one side and outdoor air on the other (windows and doors are such faces too)
       const area = new Map();
@@ -434,7 +435,9 @@
         if (!pick) break;
         pick[1][pick[3]] = FREE; mine.delete(pick[0] + pick[3]);
       }
+      return mine;
     };
+    const blown = [];                // the faces each fan and outlet holds, by device: to see afterwards which of them had to be stilled
     const net = Ducts.build(scene);
     const prevOut = new Map((s3.units || []).map((u) => [u.id, u]));
     const units = [], hunits = [];
@@ -506,7 +509,7 @@
       if (speed) {
         // a heat pump or air handler that may heat throws its air down at about 35 degrees, as its vane does
         const tilt = def.thermostat && d.mode !== 'cool' ? 35 * Math.PI / 180 : 0;
-        blow(cells, speed * Math.cos(tilt) * Math.cos(a), speed * Math.cos(tilt) * Math.sin(a), tilt ? -speed * Math.sin(tilt) : 0);
+        blown.push({ id: d.id, faces: blow(cells, speed * Math.cos(tilt) * Math.cos(a), speed * Math.cos(tilt) * Math.sin(a), tilt ? -speed * Math.sin(tilt) : 0) });
       }
       if (smoke) s3.hasSmokeSrc = true;
       if (co2) s3.hasCo2Src = true;
@@ -609,6 +612,8 @@
     if (s3.hasCo2Src) s3.co2Active = true;
     s3.wallKeyT = null; s3.wallKeyW = null;
     s3.rebuild();
+    // fans whose air had no way round, and so move nothing (Sim3.deadHead)
+    s3.starved = new Set(blown.filter((x) => { for (const f of x.faces) if (s3.dead.has(f)) return true; return false; }).map((x) => x.id));
     s3.weather = sim2.weather || s3.weather; s3.sunKey = '';
     sun3(s3);
   }

@@ -45,7 +45,8 @@
   const TAG_WINDOW = Object.keys(MATERIALS).length + 1, TAG_DOOR = TAG_WINDOW + 1, TAG_VENT = TAG_DOOR + 1;
   const TAGS = ['Air'].concat(Object.keys(MATERIALS).map((k) => MATERIALS[k].label), ['Window', 'Door', 'Vent']);
   // Openings in a wall: window, door, or a louvred vent (attic, soffit, ridge, crawl space).
-  const OPENING_LABEL = { window: 'Window', door: 'Door', vent: 'Vent' };
+  // (a 'gap' is a doorway, archway or pass-through with nothing in it: always open, with a door's size until its heights are set)
+  const OPENING_LABEL = { window: 'Window', door: 'Door', vent: 'Vent', gap: 'Opening' };
   // Heat stored by floors, ceilings and furnishings, J per m2 of floor per K (the usual
   // building-energy classes). The picture does not draw these, so each room air cell is tied
   // to a store of this size. 'none' leaves the rooms as bare air.
@@ -88,7 +89,7 @@
   // (a ceiling fan seen from the side is a thin, wide thing; seen from above, a disc)
   const deviceSize = (s, kind) => { const u = unitOf(s), def = DEVICES[kind]; return { w: r4((kind === 'ceilfan' && s.mode === 'section' ? 2 : def.w) * u), h: r4(def.h * u) }; };
   // 1.2 m / 4 ft window, 1 m / 3 ft door
-  const openingDefault = (s, kind) => r4((kind === 'door' ? (gridOf(s) === 'ft' ? 9 : 10) : kind === 'vent' ? 4 : 12) * unitOf(s));
+  const openingDefault = (s, kind) => r4((kind === 'door' || kind === 'gap' ? (gridOf(s) === 'ft' ? 9 : 10) : kind === 'vent' ? 4 : 12) * unitOf(s));
   const nearest = (list, v, dflt) => { let best = list[dflt], bd = Infinity; for (const x of list) { const d = Math.abs(x - v); if (d < bd) { bd = d; best = x; } } return best; };
 
   // w is the size along the device's direction (angle), h the size across it, both in grid units.
@@ -208,7 +209,7 @@
     const s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / dx) * dx)) : L / 2;
     for (const o of scene.openings) {
       // a doorway is no place for anything; a grille cannot go where a window is, but a window unit can
-      if (o.wall !== w.id || (o.kind !== 'door' && (how !== 'in' || kind === 'windowac' || kind === 'windowfan'))) continue;
+      if (o.wall !== w.id || (o.kind !== 'door' && o.kind !== 'gap' && (how !== 'in' || kind === 'windowac' || kind === 'windowfan'))) continue;
       if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;
     }
     // which side: the one the point is on; for a point on the wall itself, the indoor side
@@ -229,7 +230,7 @@
     return {
       version: 1, name: 'Untitled', note: '', mode: mode || 'plan',
       grid: 'm', dx: 0.1, nx: 128, ny: 80, depth: 2.5,
-      env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', leak: 'none', floor: 'none', weather: { mode: 'steady', startHour: 8, swing: 5 } },
+      env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', leak: 'none', floor: 'none', ground: 'dry', tground: 10, weather: { mode: 'steady', startHour: 8, swing: 5 } },
       walls: [], openings: [], devices: [], ducts: [], seq: 1,
       // the roof over a building drawn from above (roof.js): shape, pitch (rise in 12), which way the ridge runs, eaves, attic vents
       roof: Object.assign({}, Roof.DEFAULTS),
@@ -248,7 +249,7 @@
     ];
   }
   function addOpening(scene, wall, pos, w, kind, open, glazing) {
-    const o = { id: scene.seq++, wall: wall.id, pos, w, kind: kind || 'window', open: !!open, glazing: glazing || 'double' };
+    const o = { id: scene.seq++, wall: wall.id, pos, w, kind: kind || 'window', open: kind === 'gap' ? true : !!open, glazing: glazing || 'double' };
     scene.openings.push(o); return o;
   }
   function addDevice(scene, kind, x, y, angle, over) {
@@ -327,7 +328,7 @@
   function openingSpan(o, depth) {
     const kind = typeof o === 'string' ? o : o.kind;
     let z0, z1;
-    if (kind === 'door') { z0 = 0; z1 = Math.min(2.03, depth - 0.15); }
+    if (kind === 'door' || kind === 'gap') { z0 = 0; z1 = Math.min(2.03, depth - 0.15); }
     else if (kind === 'vent') { z0 = 0.15; z1 = 0.5; }
     else { z0 = Math.min(0.9, depth * 0.36); z1 = Math.max(z0 + 0.4, Math.min(2.1, depth - 0.3)); }
     if (typeof o !== 'string' && o.z0 != null && o.z1 != null) {
@@ -440,12 +441,22 @@
   // heat-loss handbooks), taken from the strip of floor along those walls.
   const FLOORS = {
     none: { label: 'A heated room below (loses nothing)' },
-    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9 },
-    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75 },
-    basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5 },
+    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9, air: 0.5 },
+    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75, air: 0.5 },
+    basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5, air: 0.5 },
     slabIns: { label: 'Slab on the ground, edge insulated', edge: 0.85 },
     slab: { label: 'Slab on the ground, not insulated', edge: 1.26 },
   };
+  // The ground under a crawl space or basement. In winter a building draws its air in low and lets it out high,
+  // so about half of the air that leaks in comes up through the floor (`air` above; building-science field work puts
+  // it at 40 to 60%). Over damp bare earth that air has taken up the ground's moisture: it arrives holding what
+  // air at the ground's temperature can hold, whatever the outdoor air holds. (The deep ground sits near the
+  // year's average outdoor temperature.) So such a home stays damp through a dry winter, and in a humid summer
+  // the cool ground takes water out of the incoming air. Only the moisture is changed: the air's heat is still
+  // reckoned from the outdoor temperature.
+  const GROUNDS = { dry: { label: 'Dry or covered ground' }, damp: { label: 'Damp bare earth' } };
+  // the air a leak brings in holds this much water (kg/kg): outdoor air, or part of it by way of the damp ground
+  const leakHumidity = (wOut, ground) => (ground ? wOut + ground.share * (psy.wSat(ground.t) - wOut) : wOut);
   const FLOOR_STRIP = 1.0;      // m of floor along the outside walls that a slab's edge loss is taken from
   const floorU = (f) => (f && f.rsi != null ? f.share / (f.rsi + 2 / FILM_STILL) : 0);      // W/m2.K, to the outdoor temperature
   const wallById = (scene, id) => scene.walls.find((w) => w.id === id);
@@ -999,6 +1010,7 @@
     const { nx, ny, dx, solid, roomOf } = sim, plan = scene.mode === 'plan';
     const leak = LEAKS[scene.env.leak] || LEAKS.none, floor = plan ? FLOORS[scene.env.floor] || FLOORS.none : FLOORS.none;
     sim.vent.fill(0); sim.botH.fill(0);
+    sim.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
     // is the wall on this side of cell (i, j) an outside wall: solid, with outdoor air beyond it?
     const outside = (i, j, di, dj) => {
       for (let s = 1; s <= 12; s++) {
@@ -1049,6 +1061,7 @@
   // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
   // (works for the flat solver and for 3D air alike)
   function updateLeak(sim) {
+    sim.humLeak = leakHumidity(sim.humOut, sim.leakGround);
     if (!(sim.leakEla > 0)) { if (sim.leakQ) sim.setLeak(0); return; }
     const cells = sim.indoorCells, T = sim.T;
     let s = 0;
@@ -1399,6 +1412,7 @@
       mass: MASS[s.env && s.env.mass] ? s.env.mass : 'medium',
       ceiling: CEILINGS[s.env && s.env.ceiling] ? s.env.ceiling : 'r38',
       leak: LEAKS[s.env && s.env.leak] ? s.env.leak : 'none', floor: FLOORS[s.env && s.env.floor] ? s.env.floor : 'none',
+      ground: GROUNDS[s.env && s.env.ground] ? s.env.ground : 'dry', tground: num(s.env && s.env.tground, 10, -5, 30),
       weather: normWeather(s.env && s.env.weather),
     };
     let seq = 1;
@@ -1414,7 +1428,7 @@
       if (!ids.has(o.wall)) continue;
       const no = {
         id: seq++, wall: ids.get(o.wall), pos: num(o.pos, 0.5, 0, 100), w: num(o.w, 1, 0.1, 20),
-        kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
+        kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: o.kind === 'gap' ? true : !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
       };
       // its bottom and top above the floor, when they have been set by hand
       if (Number.isFinite(o.z0) && Number.isFinite(o.z1) && o.z1 > o.z0) { no.z0 = num(o.z0, 0, 0, 50); no.z1 = num(o.z1, 1, 0, 50); }
@@ -1733,7 +1747,8 @@
         open(left, 23, 6, 'window', false, 'double'); open(right, 15, 6, 'window', false, 'double'); open(right, 49, 6, 'window', false, 'double');
         open(bottom, 15, 6, 'window', false, 'single'); open(bottom, 58, 6, 'window', false, 'single');
         open(bottom, 30.5, 9, 'door', false);                                    // the front door, the only door there is
-        open(entry, 26, 16, 'door', true); open(v1, 52, 8, 'door', true); open(bath, 19, 8, 'door', true); open(v2, 22, 8, 'door', true); open(bed, 24, 8, 'door', true);
+        // (inside there are no doors at all: every way through is an opening)
+        open(entry, 26, 16, 'gap'); open(v1, 52, 8, 'gap'); open(bath, 19, 8, 'gap'); open(v2, 22, 8, 'gap'); open(bed, 24, 8, 'gap');
         const dev = (kind, x, y, angle, over) => addDevice(s, kind, m(x), m(y), angle, over);
         const onWall = (kind, x, y, over) => { const at = mountAt(s, kind, m(x), m(y)); return addDevice(s, kind, at.x, at.y, at.angle, over); };
         const mid = (a, b) => (a + b) / 2;
@@ -1799,7 +1814,7 @@
   ];
 
   return {
-    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK,
+    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity,
     newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,

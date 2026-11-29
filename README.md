@@ -31,8 +31,10 @@ draw is sent anywhere.
 ## What you can do
 
 - **Draw a building.** Walls in twelve constructions and glass in four, each
-  with its real R-value; windows, doors and vents at their own heights. In feet
-  and inches or in metres. Select, move, turn, duplicate, undo.
+  with its real R-value; windows, doors, vents and openings with no door, at
+  their own heights. In feet and inches or in metres. Select, move, turn,
+  duplicate, undo; pick several things at once, move them together, and copy
+  and paste them, into another layout too.
 - **Put things in it**, by the names you know them by. Radiators, electric and
   hot-water baseboards, a heated floor, a wood stove, a fireplace; a mini-split
   heat pump, window and portable air conditioners; a ceiling fan, a window fan,
@@ -93,7 +95,9 @@ reading; the **Guide** button explains the rest.
   along the outside walls, taking heat, moisture and CO₂ with it.
 - **The floor.** Over a heated room, a crawl space (floor insulated or not),
   an unheated basement, or a slab on the ground, which loses its heat around
-  its edge.
+  its edge. Over damp bare earth, about half of the air that leaks in comes
+  up through the floor carrying the ground's moisture, so the rooms stay damp
+  through a dry winter.
 - **Moisture.** Humidity carried by the air, relative humidity and dew point,
   condensation and frost on cold glass and walls, moisture from people and
   cooking, humidifiers and dehumidifiers with their latent heat.
@@ -116,7 +120,7 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-226 checks run on every change (`npm test`), among them the energy books of a
+240 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

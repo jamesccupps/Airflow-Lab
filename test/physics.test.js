@@ -719,5 +719,54 @@ console.log('37. what is in a room holds its air steady: heat, and water vapour'
   }
 }
 
+console.log('39. damp ground under the floor wets the air that leaks in');
+{
+  const mk = (over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 8, 2); S.addWall(sc, 8, 2, 8, 6); S.addWall(sc, 8, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none', rhOut: 50, rhIn: 30, leak: 'leaky', floor: 'crawl' }, over);
+    S.addDevice(sc, 'heater', 5, 4, 0, { power: 3000, tstat: true, setpoint: 20 });
+    return S.normalize(sc);
+  };
+  const settle = (over) => {
+    const sc = mk(over), sim = S.createSim(sc), cells = sim.rooms[0];
+    let Dt = 5; while (sim.time < 14 * 3600) Dt = S.fastForward(sim, Dt, sc);
+    let w = 0; for (const c of cells) w += sim.hum[c];
+    return { w: w / cells.length, sim, st: S.roomStats(sc, sim, 0) };
+  };
+  const wOut = psy.wFromRh(0, 0.5), wGround = psy.wSat(10), hand = wOut + 0.5 * (wGround - wOut);
+  const dry = settle({}), damp = settle({ ground: 'damp', tground: 10 }), slab = settle({ ground: 'damp', tground: 10, floor: 'slab' });
+  check('over dry ground a leaky room ends up as dry as the outdoor air', Math.abs(dry.w / wOut - 1) < 0.02 && dry.sim.leakGround === null, `${(dry.w * 1000).toFixed(2)} g/kg in the room, ${(wOut * 1000).toFixed(2)} outdoors`);
+  check('over damp earth half of the air that leaks in arrives holding what air at the temperature of the ground can', Math.abs(damp.w / hand - 1) < 0.02,
+    `${(damp.w * 1000).toFixed(2)} g/kg in the room; by hand ${(hand * 1000).toFixed(2)} (outdoors ${(wOut * 1000).toFixed(2)}, air at the 10 C ground ${(wGround * 1000).toFixed(2)})`);
+  check('only the moisture changes: the leaks carry off the same heat', Math.abs(damp.st.leakLoss / dry.st.leakLoss - 1) < 0.01 && Math.abs(damp.st.leakFlow / dry.st.leakFlow - 1) < 0.01, `${(-dry.st.leakLoss).toFixed(0)} W over dry ground, ${(-damp.st.leakLoss).toFixed(0)} W over damp`);
+  check('a slab has no air coming up through it', Math.abs(slab.w / wOut - 1) < 0.02 && slab.sim.leakGround === null, `${(slab.w * 1000).toFixed(2)} g/kg`);
+  // a humid summer day: the cool ground takes water out of the air that comes by way of it
+  const wSummer = psy.wFromRh(28, 0.8), viaGround = S.leakHumidity(wSummer, { share: 0.5, t: 10 });
+  check('in humid summer weather the cool ground dries that air instead', Math.abs(viaGround - (wSummer + wGround) / 2) < 1e-12 && viaGround < wSummer, `${(wSummer * 1000).toFixed(1)} g/kg outdoors, ${(viaGround * 1000).toFixed(1)} coming in`);
+}
+
+console.log('40. an opening with no door in it');
+{
+  // two rooms side by side with a way through the wall between them
+  const mk = (kind, open, over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 10, 2); S.addWall(sc, 10, 2, 10, 6); S.addWall(sc, 10, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    const mid = S.addWall(sc, 6, 2, 6, 6);
+    const o = S.addOpening(sc, mid, 2, 1.0, kind, open); Object.assign(o, over);
+    sc.env = Object.assign(sc.env, { tout: 20, tinit: 20, wind: 0, mass: 'none', ceiling: 'none' });
+    return { sc: S.normalize(sc), o };
+  };
+  const gap = mk('gap', false), door = mk('door', true), shut = mk('door', false);
+  const a = S.createSim(gap.sc), b = S.createSim(door.sc), c = S.createSim(shut.sc);
+  let same = true, differs = false;
+  for (let k = 0; k < a.n; k++) { if (a.solid[k] !== b.solid[k]) same = false; if (a.solid[k] !== c.solid[k]) differs = true; }
+  check('it is always open, whatever it is told', gap.o.open === true && gap.sc.openings[0].open === true && S.normalize(Object.assign({}, gap.sc, { openings: [Object.assign({}, gap.sc.openings[0], { open: false })] })).openings[0].open === true);
+  check('to the air it is an open door: the same cells are free, where a shut door has wall', same && differs);
+  const d = 2.44, sg = S.openingSpan('gap', d), sd = S.openingSpan('door', d), hatch = S.openingSpan({ kind: 'gap', z0: 0.9, z1: 1.5 }, d);
+  check('it has a door\'s size until its heights are set: then it is a pass-through', sg[0] === sd[0] && sg[1] === sd[1] && S.openingDefault(gap.sc, 'gap') === S.openingDefault(gap.sc, 'door') && hatch[0] === 0.9 && hatch[1] === 1.5 && S.OPENING_LABEL.gap === 'Opening',
+    `floor to ${sg[1].toFixed(2)} m; set to 0.9 to 1.5 m it runs ${hatch[0]} to ${hatch[1]} m`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

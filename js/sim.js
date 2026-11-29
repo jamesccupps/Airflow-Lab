@@ -832,7 +832,7 @@
     // Air traded with outdoors through the leaks: the air of each cell along an outside wall is
     // replaced, bit by bit, with outdoor air (its temperature, its moisture, no CO2 or smoke).
     ventStep(dt) {
-      const { vent, ventCells, T } = this, tout = this.tout, wo = this.humOut;
+      const { vent, ventCells, T } = this, tout = this.tout, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
       const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
       for (let k = 0; k < ventCells.length; k++) {
         const c = ventCells[k], f = 1 - Math.exp(-vent[c] * dt);
@@ -1253,7 +1253,7 @@
             if (lk < 0) ap -= adv * dx * lk; else b += adv * dx * lk * phiOut;
             // leaks in the shell: this cell's air traded for outdoor air
             const vn = this.vent[c];
-            if (vn > 0) { ap += adv * dx * vn; b += adv * dx * vn * phiOut; }
+            if (vn > 0) { ap += adv * dx * vn; b += adv * dx * vn * (isHum && this.humLeak != null ? this.humLeak : phiOut); }
           }
           if (isHeat) {
             b += (heat[c] + this.solar[c]) * dx;

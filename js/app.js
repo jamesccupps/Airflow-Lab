@@ -275,7 +275,7 @@
   function loadScene(scene) {
     state.scene = S.normalize(scene);
     S.convertGrid(state.scene, wantGrid());
-    state.sel = null; state.dirty = false; state.noteHidden = false;
+    state.sel = null; state.multi = null; state.dirty = false; state.noteHidden = false;
     undoStack.length = 0; redoStack.length = 0;
     lastCommitted = JSON.stringify(state.scene);
     makeSim();
@@ -317,7 +317,8 @@
     if (prev.dx !== state.scene.dx) makeSim();
     else if (prev.mode !== state.scene.mode) resetSim();
     else markDirty();
-    if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = null;
+    if (state.multi) { state.multi = state.multi.filter(itemOf); if (state.multi.length < 2) state.multi = null; }
+    if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = state.multi ? state.multi[0] : null;
     if (state.show === 'plan' && state.scene.mode !== 'plan') setShow('side');
     autosave(); refreshAll(); chartRefresh(true);
   }
@@ -358,10 +359,11 @@
     return list.find((o) => o.id === sel.id) || null;
   }
   function select(sel) {
-    const a = state.sel;
+    const a = state.sel, many = !!state.multi;
+    state.multi = null;
     const sameSel = (!sel && !a) || (sel && a && sel.type === a.type && (sel.type === 'room' ? roomAt(sel.x, sel.y) === roomAt(a.x, a.y) : sel.id === a.id));
     state.sel = sel;
-    if (!sameSel) renderSel();
+    if (!sameSel || many) renderSel();
   }
   function removeItem(type, id) {
     const sc = state.scene;
@@ -373,10 +375,22 @@
     if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = null;
     commit();
   }
-  function removeSelected() { if (state.sel && state.sel.type !== 'room' && state.sel.type !== 'roof') removeItem(state.sel.type, state.sel.id); }
+  function removeSelected() {
+    if (state.multi) {
+      // several at once, as one step to undo
+      const sc = state.scene, gone = { wall: new Set(), opening: new Set(), device: new Set(), duct: new Set() };
+      for (const r of state.multi) gone[r.type].add(r.id);
+      sc.walls = sc.walls.filter((w) => !gone.wall.has(w.id)); sc.openings = sc.openings.filter((o) => !gone.opening.has(o.id) && !gone.wall.has(o.wall));
+      sc.devices = sc.devices.filter((d) => !gone.device.has(d.id)); if (sc.ducts) sc.ducts = sc.ducts.filter((d) => !gone.duct.has(d.id));
+      state.multi = null; state.sel = null;
+      commit(); renderSel();
+      return;
+    }
+    if (state.sel && state.sel.type !== 'room' && state.sel.type !== 'roof') removeItem(state.sel.type, state.sel.id);
+  }
   function toggleSelected() {
     const o = getSelected(); if (!o) return;
-    if (state.sel.type === 'opening') { o.open = !o.open; commit(); }
+    if (state.sel.type === 'opening') { if (o.kind !== 'gap') { o.open = !o.open; commit(); } }
     else if (state.sel.type === 'device' && o.kind !== 'sensor') { o.on = !o.on; commit(); }
   }
   function canAddSensor() {
@@ -384,25 +398,163 @@
     toast('Eight sensors is the most the chart can show clearly. Remove one to add another.', 4000);
     return false;
   }
-  function duplicateSelected() {
-    const o = getSelected(), sc = state.scene; if (!o) return;
-    const step = 4 * sc.dx;
-    if (state.sel.type === 'device') {
-      if (o.kind === 'sensor' && !canAddSensor()) return;
-      const props = Object.assign({}, o); delete props.id; delete props.name; delete props.slot;
-      const W = S.sceneW(sc), H = S.sceneH(sc);
-      const d = S.addDevice(sc, o.kind, Math.min(W, o.x + step), Math.min(H, o.y + step), o.angle, props);
-      d.x = Math.min(W, o.x + step); d.y = Math.min(H, o.y + step);
-      state.sel = { type: 'device', id: d.id };
-      commit(); renderSel();
-    } else if (state.sel.type === 'wall') {
-      const w = S.addWall(sc, o.x1 + step, o.y1 + step, o.x2 + step, o.y2 + step, o.mat, o.t);
-      for (const op of sc.openings.filter((x) => x.wall === o.id)) S.addOpening(sc, w, op.pos, op.w, op.kind, op.open, op.glazing);
-      state.sel = { type: 'wall', id: w.id };
-      commit(); renderSel();
+  // ---- more than one thing picked ---------------------------------------------------------------
+  // state.multi lists every picked thing ({ type, id }) when there are two or more; state.sel is then the one
+  // picked last. Walls, windows and doors, devices and ducts can be picked together (not rooms, not the roof).
+  const MANY = { wall: 1, opening: 1, device: 1, duct: 1 };
+  const listOf = (type) => { const sc = state.scene; return type === 'wall' ? sc.walls : type === 'opening' ? sc.openings : type === 'duct' ? sc.ducts || [] : type === 'device' ? sc.devices : []; };
+  const itemOf = (r) => listOf(r.type).find((o) => o.id === r.id) || null;
+  // everything picked, as { type, obj }
+  function picked() {
+    const refs = state.multi || (state.sel && MANY[state.sel.type] ? [state.sel] : []);
+    return refs.map((r) => ({ type: r.type, obj: itemOf(r) })).filter((x) => x.obj);
+  }
+  const isPicked = (type, id) => (state.multi ? state.multi.some((r) => r.type === type && r.id === id) : !!(state.sel && state.sel.type === type && state.sel.id === id));
+  function pickMany(refs, last) {
+    const seen = new Set(), out = [];
+    for (const r of refs) { const k = r.type + r.id; if (MANY[r.type] && !seen.has(k) && itemOf(r)) { seen.add(k); out.push({ type: r.type, id: r.id }); } }
+    if (out.length < 2) { select(out[0] || null); return; }
+    state.multi = out;
+    state.sel = last && out.some((r) => r.type === last.type && r.id === last.id) ? { type: last.type, id: last.id } : out[out.length - 1];
+    renderSel();
+  }
+  // Shift+click or Ctrl+click: add a thing to what is picked, or take it out
+  function togglePick(ref) {
+    const cur = state.multi ? state.multi.slice() : state.sel && MANY[state.sel.type] ? [state.sel] : [];
+    const i = cur.findIndex((r) => r.type === ref.type && r.id === ref.id);
+    if (i >= 0) cur.splice(i, 1); else cur.push(ref);
+    pickMany(cur, i >= 0 ? null : ref);
+  }
+  function selectAll() {
+    const sc = state.scene;
+    pickMany(sc.walls.map((o) => ({ type: 'wall', id: o.id })).concat(sc.devices.map((o) => ({ type: 'device', id: o.id })), (sc.ducts || []).map((o) => ({ type: 'duct', id: o.id }))));
+  }
+  // What a box dragged over the floor plan takes in: the walls and ducts it touches, the things whose middle is in it
+  // (windows and doors come with their walls). add: on top of what is picked already.
+  function pickBox(ax, ay, bx, by, add) {
+    const sc = state.scene, x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by);
+    const inside = (x, y) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+    const touches = (px, py, qx, qy) => {
+      if (inside(px, py) || inside(qx, qy)) return true;
+      const cross = (cx, cy, dx, dy) => {
+        const den = (qx - px) * (dy - cy) - (qy - py) * (dx - cx);
+        if (Math.abs(den) < 1e-12) return false;
+        const t = ((cx - px) * (dy - cy) - (cy - py) * (dx - cx)) / den, u = ((cx - px) * (qy - py) - (cy - py) * (qx - px)) / den;
+        return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+      };
+      return cross(x0, y0, x1, y0) || cross(x1, y0, x1, y1) || cross(x1, y1, x0, y1) || cross(x0, y1, x0, y0);
+    };
+    const refs = add ? (state.multi ? state.multi.slice() : state.sel && MANY[state.sel.type] ? [state.sel] : []) : [];
+    for (const w of sc.walls) if (touches(w.x1, w.y1, w.x2, w.y2)) refs.push({ type: 'wall', id: w.id });
+    for (const k of sc.ducts || []) if (touches(k.x1, k.y1, k.x2, k.y2)) refs.push({ type: 'duct', id: k.id });
+    for (const d of sc.devices) if (inside(d.x, d.y)) refs.push({ type: 'device', id: d.id });
+    pickMany(refs);
+  }
+  // Move everything picked by whole steps (the arrow keys), kept inside the field. Duct ends on a moved unit or
+  // register go with it unless their duct is moving anyway.
+  function shiftPicked(mx, my) {
+    const sc = state.scene, items = picked().filter((x) => x.type !== 'opening'), W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
+    if (!items.length) return false;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const { type, obj: o } of items) { if (type === 'device') see(o.x, o.y); else { see(o.x1, o.y1); see(o.x2, o.y2); } }
+    mx = Math.max(-x0, Math.min(W - x1, mx)); my = Math.max(-y0, Math.min(H - y1, my));
+    if (!mx && !my) return false;
+    const moving = new Set(items.filter((x) => x.type === 'duct').map((x) => x.obj));
+    for (const { type, obj: o } of items) {
+      if (type === 'device') {
+        const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
+        o.x = r4(o.x + mx); o.y = r4(o.y + my);
+        for (const en of ends) S.setDuctEnd(en, r4(en.x + mx), r4(en.y + my));
+      } else { o.x1 = r4(o.x1 + mx); o.y1 = r4(o.y1 + my); o.x2 = r4(o.x2 + mx); o.y2 = r4(o.y2 + my); }
     }
+    commit();
+    return true;
+  }
+
+  // ---- copy, cut, paste ---------------------------------------------------------------------------
+  // What is copied: the picked walls with their windows and doors, devices and ducts. The copy is kept in this
+  // page and in the browser's own storage for it, so it can be pasted into another layout. Nothing leaves the browser.
+  const CLIP_KEY = 'airflowlab.clipboard.v1';
+  let clip = null, pasteN = 0;
+  const bare = (o, drop) => { const c = JSON.parse(JSON.stringify(o)); delete c.id; for (const k of drop || []) delete c[k]; return c; };
+  function grab(items) {
+    const sc = state.scene, data = { v: 1, dx: sc.dx, mode: sc.mode, walls: [], devices: [], ducts: [] };
+    for (const { type, obj } of items) {
+      if (type === 'wall') data.walls.push({ w: bare(obj), ops: sc.openings.filter((o) => o.wall === obj.id).map((o) => bare(o, ['wall'])) });
+      else if (type === 'device') data.devices.push(bare(obj, ['name', 'slot']));
+      else if (type === 'duct') data.ducts.push(bare(obj));
+    }
+    return data.walls.length + data.devices.length + data.ducts.length ? data : null;
+  }
+  const countText = (d) => [[d.walls.length, 'wall'], [d.devices.length, 'thing'], [d.ducts.length, 'duct']].filter((x) => x[0]).map((x) => x[0] + ' ' + x[1] + (x[0] === 1 ? '' : 's')).join(', ');
+  function copySelected(quiet) {
+    const items = picked(), data = grab(items);
+    if (!data) { toast(items.length ? 'A window or door is copied along with its wall: pick the wall.' : 'Nothing is picked. Click a thing, Shift+click more, or Shift+drag a box around them.', 4500); return false; }
+    clip = data; pasteN = 0;
+    try { localStorage.setItem(CLIP_KEY, JSON.stringify(data)); } catch (e) { /* storage is off: it still pastes in this page */ }
+    if (!quiet) toast('Copied ' + countText(data) + '. Ctrl+V pastes ' + (state.show === 'plan' ? 'where the pointer is.' : 'beside where it came from.'), 3500);
+    return true;
+  }
+  function cutSelected() {
+    if (!copySelected(true)) return;
+    const n = countText(clip);
+    removeSelected();
+    toast('Cut ' + n + '. Ctrl+V puts it back down.', 3500);
+  }
+  // Put a copy down. at: where its middle goes (the pointer over the floor plan); without it, `step` down and to
+  // the right of where it came from. What was put down is then picked, ready to be dragged.
+  function dropCopy(data, at, step) {
+    const sc = state.scene;
+    if (!data) return false;
+    if (data.mode !== sc.mode) { toast('That was copied from a layout drawn ' + (data.mode === 'plan' ? 'from above' : 'from the side') + ': it cannot go into this one.', 4500); return false; }
+    // (copied on the other grid: cell for cell, as switching units does)
+    const k = sc.dx / data.dx, g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const see = (x, y) => { x *= k; y *= k; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const { w } of data.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
+    for (const d of data.devices) see(d.x, d.y);
+    for (const d of data.ducts) { see(d.x1, d.y1); see(d.x2, d.y2); }
+    let mx = at ? at.x - (x0 + x1) / 2 : step, my = at ? at.y - (y0 + y1) / 2 : step;
+    mx = Math.round(Math.max(-x0, Math.min(W - x1, mx)) / g) * g; my = Math.round(Math.max(-y0, Math.min(H - y1, my)) / g) * g;
+    const X = (v) => r4(v * k + mx), Y = (v) => r4(v * k + my), made = [], thick = S.wallThicknesses(sc);
+    let left = 0;
+    for (const { w, ops } of data.walls) {
+      const t = thick.reduce((b, x) => (Math.abs(x - w.t * k) < Math.abs(b - w.t * k) ? x : b), thick[0]);
+      const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t);
+      for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } }
+      made.push({ type: 'wall', id: nw.id });
+    }
+    for (const d of data.devices) {
+      if (d.kind === 'sensor' && sensors().length >= S.MAX_SENSORS) { left++; continue; }
+      const nd = S.addDevice(sc, d.kind, X(d.x), Y(d.y), d.angle, Object.assign({}, d, { w: r4(d.w * k), h: r4(d.h * k) }));
+      nd.x = X(d.x); nd.y = Y(d.y);
+      made.push({ type: 'device', id: nd.id });
+    }
+    for (const d of data.ducts) {
+      const rest = Object.assign({}, d); delete rest.x1; delete rest.y1; delete rest.x2; delete rest.y2;
+      made.push({ type: 'duct', id: S.addDuct(sc, X(d.x1), Y(d.y1), X(d.x2), Y(d.y2), rest).id });
+    }
+    if (!made.length) { if (left) canAddSensor(); return false; }
+    commit();
+    pickMany(made);
+    if (left) toast('Eight sensors is the most the chart can show clearly: ' + left + ' ' + (left === 1 ? 'was' : 'were') + ' left out.', 4500);
+    return true;
+  }
+  function pasteClip() {
+    let data = clip;
+    if (!data) { try { data = JSON.parse(localStorage.getItem(CLIP_KEY) || 'null'); } catch (e) { data = null; } }
+    if (!data || data.v !== 1) { toast('Nothing has been copied yet. Pick something and press Ctrl+C.', 3500); return false; }
+    const at = state.show === 'plan' && state.cursor ? { x: state.cursor.x, y: state.cursor.y } : null;
+    pasteN++;
+    return dropCopy(data, at, pasteN * S.snapSteps(state.scene).coarse);
+  }
+  function duplicateSelected() {
+    const data = grab(picked());
+    if (data) dropCopy(data, null, 4 * state.scene.dx);
   }
   function nudgeSelected(ix, iy) {
+    if (state.multi) return shiftPicked(ix * state.scene.dx, iy * state.scene.dx);
     const o = getSelected(), sc = state.scene; if (!o || state.sel.type === 'room' || state.sel.type === 'opening' || state.sel.type === 'roof') return false;
     const g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
     if (state.sel.type === 'device') {
@@ -642,6 +794,19 @@
     const onOff = d && (d.kind === 'heatpump' || d.kind === 'ahu') && S.heatPumpCycling(u.out, u.cap) > 0;
     return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out)) + (onOff ? ', on and off' : '');
   }
+  // The air a fan set through a wall is really moving, m3/s (flat air; with 3D air the picture's one layer cannot say: null).
+  // A fan pushes the air in its hole toward its rated speed, and the rest of the building has to let that air
+  // come and go: with no vent, window or door open into the room it draws from, it moves next to nothing.
+  function throughFlow(d) {
+    if (state.sim3 || !d.on || !S.defOf(d).through) return null;
+    const hole = S.throughOpenings(state.scene).find((o) => o.id === -d.id);
+    const f = hole ? S.openingFlow(state.scene, state.sim, hole) : null;
+    return f ? Math.abs(f.fwd - f.back) : null;
+  }
+  const fanStarved = (d) => {
+    if (state.sim3) return !!(d.on && state.sim3.starved && state.sim3.starved.has(d.id));      // (3D air knows it from the layout itself)
+    const q = throughFlow(d); return q != null && state.sim.time > 15 && q < 0.4 * (d.thru || 0);
+  };
   // Main number of a device, and its name with that number (for labels on the picture).
   function deviceValue(d) {
     const set = () => 'set ' + fmt.temp(d.setpoint, 0);
@@ -657,7 +822,7 @@
       case 'ahu': return unitSys(d) ? set() + ' · ' + fmt.flow(unitSys(d).Q) : set();
       case 'register': { const t = registerTerm(d); return t ? fmt.flow(t.Q) : 'no duct'; }
       case 'rack': return fmt.power(d.power);
-      case 'fan': return fmt.flow(deviceFlow(d));
+      case 'fan': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(deviceFlow(d));
       case 'supply': return fmt.flow(d.flow) + ' at ' + fmt.temp(d.temp, 0);
       case 'exhaust': return fmt.flow(-d.flow);
       case 'smoke': return d.as === 'range' ? fmt.power(d.power) : d.smoke > 0 ? d.smoke + ' g/s' : '';
@@ -744,6 +909,7 @@
   // (joined or not, supply or return). This sums that up, so the panel is redrawn when it changes.
   let selShown = '';
   function selSignature() {
+    if (state.multi) return 'many|' + state.multi.length + '|' + picked().length;
     const o = getSelected();
     if (!o || !state.sel) return '';
     if (state.sel.type === 'duct') { const e = ductMain(o), bad = ductEdges(o).find((x) => x.bad && x.bad !== 'same'); return 'duct|' + (e ? e.tree.side + (e.auto ? e.D : '') : '') + '|' + (bad ? bad.bad : ''); }
@@ -754,6 +920,17 @@
   function renderSel() {
     const body = $('selBody'), title = $('selTitle'), obj = getSelected(), sc = state.scene, sim = state.sim;
     body.textContent = ''; liveSel = null; selShown = selSignature();
+    if (state.multi) {
+      const items = picked();
+      if (items.length < 2) { state.multi = null; state.sel = items[0] ? { type: items[0].type, id: items[0].obj.id } : null; renderSel(); return; }
+      const n = (t) => items.filter((x) => x.type === t).length;
+      const parts = [[n('wall'), 'wall', 'walls'], [n('opening'), 'window or door', 'windows and doors'], [n('device'), 'thing', 'things'], [n('duct'), 'duct', 'ducts']].filter((p) => p[0]).map((p) => p[0] + ' ' + (p[0] === 1 ? p[1] : p[2]));
+      title.textContent = items.length + ' things picked';
+      body.append(el('p', 'hintline', parts.join(', ') + '. Drag any of them to move them all, or use the arrow keys. Shift+click adds one or takes it out; Shift+drag draws a box around more.'));
+      body.append(el('p', 'hintline', 'Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes (into another layout too), Ctrl+D makes a copy beside them, Delete removes them, Ctrl+Z takes any of it back.'));
+      actionRow(body, [['Copy', () => copySelected(), '', 'Copy|Ctrl+C'], ['Cut', cutSelected, '', 'Cut|Ctrl+X'], ['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
     if (!obj) {
       if (state.sel) state.sel = null;
       title.textContent = 'Selection';
@@ -854,8 +1031,8 @@
 
     if (type === 'opening') {
       title.textContent = S.OPENING_LABEL[obj.kind] || 'Window';
-      body.append(el('p', 'hintline', (obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
-      checkField(body, 'Open', obj.open, (v) => { obj.open = v; commit(); });
+      body.append(el('p', 'hintline', (obj.kind === 'gap' ? 'A doorway, archway or pass-through with no door in it: air always flows through. Set its bottom above the floor for a pass-through or a serving hatch.' : obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
+      if (obj.kind !== 'gap') checkField(body, 'Open', obj.open, (v) => { obj.open = v; commit(); });
       numField(body, {
         label: 'Width', conv: smallConv(sc.dx), value: obj.w, min: 3 * sc.dx, max: 20,
         onChange: (v) => {
@@ -1006,11 +1183,26 @@
       };
       liveSel();
     }
+    if (def.through && S.throughOpenings(sc).some((o) => o.id === -obj.id)) {
+      const set = liveBox(body, 'Right now', [['Moving', 'mv']]), warn = el('p', 'hintline warn', 'It is moving next to nothing: the air has no way to follow it. The room it draws from, and the room it blows into, each need a way for air to come or go: an open Vent, window, door or Opening. (Click a vent and tick Open, or double-click it.)');
+      warn.hidden = true; body.append(warn);
+      const also = liveSel;
+      liveSel = () => {
+        if (also) also();
+        const g = getSelected(); if (!g) return;
+        const q = throughFlow(g);
+        set('mv', !g.on ? 'Switched off' : state.sim3 ? (fanStarved(g) ? 'Nothing' : 'The ' + fmt.flow(g.thru || 0) + ' it is set to') : q == null ? '–' : fmt.flow(q) + ' of the ' + fmt.flow(g.thru || 0) + ' it is set to');
+        const bad = fanStarved(g); if (warn.hidden === bad) warn.hidden = !bad;
+      };
+      liveSel();
+    }
     if (USES_POWER[obj.kind]) {
       const thermo = def.thermostat || obj.tstat;
       const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr'], ['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Electricity, about', 'e']]
         : thermo ? [['Doing', 'o'], ['Room it senses', 't'], ['Electricity, about', 'e']] : [['Electricity, about', 'e']]);
+      const before = liveSel;      // (a fan through a wall has its own live line above)
       liveSel = () => {
+        if (before) before();
         const g = getSelected(); if (!g) return;
         const u = unitOf(g);
         set('o', !g.on ? 'Switched off' : u ? unitText(u, g) + (u.ducted && u.capH < g.capacity - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
@@ -1107,6 +1299,14 @@
       const fl = S.FLOORS[env.floor] || S.FLOORS.none;
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
       else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
+      if (fl.air) {
+        // damp earth under the floor wets the air that leaks in through it
+        selectField(body, { label: 'Ground under it', wide: true, value: env.ground || 'dry', options: Object.entries(S.GROUNDS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ground = v; commit(); renderEnv(); } });
+        if (env.ground === 'damp') {
+          numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });
+          body.append(el('p', 'hintline', (S.LEAKS[env.leak] || S.LEAKS.none).ach50 ? 'About half of the air that leaks in comes up through the floor, carrying the moisture of the damp ground: the rooms stay damp through a dry winter. The deep ground sits near the average outdoor temperature of the whole year.' : 'This matters once the building leaks: pick how leaky it is under Air leaks.'));
+        }
+      }
     }
     selectField(body, { label: 'Air leaks', wide: true, value: env.leak || 'none', options: Object.entries(S.LEAKS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.leak = v; commit(); renderEnv(); } });
     {
@@ -1159,7 +1359,8 @@
     room: 'Drag a box to make four walls. Hold Alt for fine steps.',
     window: 'Click a wall to place a window, or drag along the wall to set its width.',
     door: 'Click a wall to place a door, or drag along the wall to set its width.',
-    vent: 'Click a wall or roof to place a vent, or drag along it to set its width. Double-click a vent later to open or shut it.',
+    gap: 'Click a wall to make an opening with no door in it, or drag along the wall to set its width.',
+    vent: 'Click a wall or roof to place a vent, or drag along it to set its width. A new vent is open; double-click one to shut or open it.',
     erase: 'Click a wall, window, door, duct or device to remove it.',
     duct: 'Click the front of an air handler (supply) or its back (return), then click point to point. Double-click or Esc to finish: a loose end gets a register. Click on a duct to branch off it.',
     register: 'Click where a duct will end. Run a duct to it from an air handler: from the front it blows air in, from the back it draws air out. Press R first to turn its throw.',
@@ -1255,7 +1456,8 @@
     room: { title: 'Room', what: 'Four walls in one go.', steps: ['Drag a box the size of the room'], keys: 'Alt: fine steps · Esc cancels' },
     window: { title: 'Window', what: 'Glass in a wall. It lets the sun in, and heat out faster than the wall does.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
     door: { title: 'Door', what: 'A door in a wall. Open, it lets air through.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
-    vent: { title: 'Vent', what: 'A louvred hole in a wall or roof that lets air through by itself. It is not a fan: for a fan, use Exhaust or Supply.', steps: ON_WALL, then: 'Double-click one later to shut or open it.' },
+    gap: { title: 'Opening', what: 'A way through a wall with no door in it: a doorway, an archway, a pass-through. Air always flows through.', steps: ON_WALL, then: 'Click one later to set its width and its height above the floor.' },
+    vent: { title: 'Vent', what: 'A louvred hole in a wall or roof that lets air through by itself. It is not a fan: for a fan, use Exhaust or Supply.', steps: ON_WALL, then: 'A new vent is open. Double-click one later to shut or open it.' },
     erase: { title: 'Erase', what: 'Removes walls, windows, doors, ducts and things.', steps: ['Click the thing to remove'], keys: 'Ctrl+Z brings it back · Esc cancels' },
     measure: { title: 'Measure', what: 'A tape measure. It changes nothing.', steps: ['Drag from one point to another'], keys: 'It clicks to wall ends · Esc clears it' },
     duct: {
@@ -1536,10 +1738,10 @@
         return rows;
       }
       if (h.type === 'opening') {
-        const door = o.kind === 'door', vent = o.kind === 'vent', rows = [['tip-title', (S.OPENING_LABEL[o.kind] || 'Window') + (o.open ? ', open' : vent ? ', shut' : ', closed')]];
+        const door = o.kind === 'door', vent = o.kind === 'vent', gap = o.kind === 'gap', rows = [['tip-title', (S.OPENING_LABEL[o.kind] || 'Window') + (gap ? ', no door' : o.open ? ', open' : vent ? ', shut' : ', closed')]];
         if (o.open) { const a = openingAir(o); rows.push(['tip-line', a ? a.a[0] + ' ' + fmt.flow(a.a[1]) + ' · ' + a.b[0].toLowerCase() + ' ' + fmt.flow(a.b[1]) : 'Air flows through it.']); }
         else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + ').']);
-        rows.push(['tip-hint', erase ? 'Click to remove it' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
+        rows.push(['tip-hint', erase ? 'Click to remove it' : gap ? 'Click to change its size' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
         return rows;
       }
       return [['tip-title', (S.MATERIALS[o.mat] || S.MATERIALS.insulated).label + ', ' + fmt.thick(o.t)],
@@ -1780,6 +1982,7 @@
   const app = {
     state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected,
     removeItem, removeSelected, toggleSelected, duplicateSelected, nudgeSelected, rotateSelected, canAddSensor,
+    picked, isPicked, itemOf, pickMany, togglePick, pickBox, selectAll, copySelected, cutSelected, pasteClip,
     setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,
     ductWidth, ductLook, ductLabel, ductPlace, registerLook, suppliesByDuct, set3d, fitAny, setShow, toolPicked, cutChanged,
     roomStatsOf: (r) => roomStats(r), refreshSel: () => renderSel(),

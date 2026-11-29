@@ -66,6 +66,24 @@ known limit. This file is what to keep in mind when changing or publishing it.
   furnishings at the floor level, the ceiling under the ceiling, the wall linings at every level. Each store is
   in the plain step and is solved together with its cell in `assemble` for fast-forward; `totalWater().held` is
   the water in them. Checks: group 37 (flat), 38 (3D).
+- In 3D air a fan or outlet holds faces at a set speed (`blow` in `scene3.js`). Air cannot be made up: `blow` gives
+  a boxed-in group of cells a face back, and `Sim3.deadHead` stills held faces between regions that have no other
+  way round (`s3.dead`, `s3.starved`). In flat air fans only pull the air toward their speed, so they can be
+  starved by themselves.
+- Picking: `state.sel` is the one thing picked (or a room, or the roof); with two or more, `state.multi` lists them all
+  and `state.sel` is the last. Use `app.picked()` and `app.isPicked(type, id)` for anything that should work on
+  several; `select()` ends a pick of several. Copy and paste are `grab` / `dropCopy` in `app.js`; a new kind of
+  thing that should copy needs its fields carried there. Test changes with a real mouse and keyboard (Shift and
+  Ctrl held) in all three views.
+- An opening in a wall is a window, a door, a vent or a `gap` (a way through with no door: always open; `addOpening`
+  and `normalize` force that, and the double-click and the O key leave it alone). A new kind of opening needs its
+  label (`OPENING_LABEL`), size and heights (`openingDefault`, `openingSpan`), the tool lists in `editor.js` and
+  `view3d.js`, a button in `index.html`, `HINTS` and `TOOL_HELP`, and its drawing in `render.js`, `cutview.js` and
+  `view3d.js`. Check group 40 in both physics files.
+- Damp ground under a crawl space or basement (`GROUNDS`, `env.ground`, `env.tground`): the air the leaks bring in
+  then holds `S.leakHumidity(...)`, not the outdoor air's moisture. `updateLeak` sets `sim.humLeak`; `ventStep` and
+  the leak term in both `assemble`s use it for humidity only (heat still goes by the outdoor temperature). Check
+  group 39 in both physics files.
 - A heat pump's electricity is `S.heatPumpPower` (the efficiency for the weather, and the on-and-off loss below
   30% of the unit's size), not `heatPumpCop` alone.
 - Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room

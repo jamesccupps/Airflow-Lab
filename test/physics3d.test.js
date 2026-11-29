@@ -403,5 +403,76 @@ console.log('38. what is in a room, in 3D air: heat and water vapour held at the
   check('they settle at the humidity their two shares of the water give', Math.abs(day2.store - end) < 0.003 && Math.abs(day2.air - end) < 0.012, `furnishings ${(100 * day2.store).toFixed(2)} %, air ${(100 * day2.air).toFixed(2)} %; by hand ${(100 * end).toFixed(2)} %`);
 }
 
+console.log('39. damp ground under the floor, in 3D air');
+{
+  const mk = (over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 8, 2); S.addWall(sc, 8, 2, 8, 6); S.addWall(sc, 8, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none', rhOut: 50, rhIn: 30, leak: 'leaky', floor: 'crawl' }, over); sc.air3d = true;
+    S.addDevice(sc, 'heater', 5, 4, 0, { power: 3000, tstat: true, setpoint: 20 });
+    return S.normalize(sc);
+  };
+  const settle = (over) => {
+    const sc = mk(over), sim2 = S.createSim(sc), air = S3.create3(sc, sim2), cells = air.rooms[0];
+    let Dt = 5; while (air.time < 14 * 3600) Dt = S3.fastForward3(sc, sim2, air, Dt);
+    let w = 0; for (const c of cells) w += air.hum[c];
+    return { w: w / cells.length, air };
+  };
+  const wOut = psy.wFromRh(0, 0.5), wGround = psy.wSat(10), hand = wOut + 0.5 * (wGround - wOut);
+  const dry = settle({}), damp = settle({ ground: 'damp', tground: 10 });
+  check('over dry ground a leaky room ends up as dry as outdoors; over damp earth half of the leak air carries the moisture of the ground', Math.abs(dry.w / wOut - 1) < 0.02 && Math.abs(damp.w / hand - 1) < 0.02 && Math.abs(damp.air.leakQ / dry.air.leakQ - 1) < 0.01,
+    `${(dry.w * 1000).toFixed(2)} g/kg over dry ground (outdoors ${(wOut * 1000).toFixed(2)}); ${(damp.w * 1000).toFixed(2)} over damp earth, by hand ${(hand * 1000).toFixed(2)}`);
+}
+
+console.log('40. an opening with no door in it, in 3D air');
+{
+  const mk = (kind, open, over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 10, 2); S.addWall(sc, 10, 2, 10, 6); S.addWall(sc, 10, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    const mid = S.addWall(sc, 6, 2, 6, 6);
+    const o = S.addOpening(sc, mid, 2, 1.0, kind, open); Object.assign(o, over || {});
+    sc.env = Object.assign(sc.env, { tout: 20, tinit: 20, wind: 0, mass: 'none', ceiling: 'none' }); sc.air3d = true;
+    const n = S.normalize(sc), sim2 = S.createSim(n);
+    return S3.create3(n, sim2);
+  };
+  const free = (air) => { let u = 0, v = 0; for (let i = 0; i < air.fu.length; i++) if (air.fu[i] === 1) u++; for (let i = 0; i < air.fv.length; i++) if (air.fv[i] === 1) v++; return u + v; };
+  const gap = mk('gap', false), door = mk('door', true), shut = mk('door', false), hatch = mk('gap', false, { z0: 0.8, z1: 1.6 });
+  let same = gap.fu.length === door.fu.length;
+  for (let i = 0; same && i < gap.fu.length; i++) if (gap.fu[i] !== door.fu[i]) same = false;
+  for (let i = 0; same && i < gap.fv.length; i++) if (gap.fv[i] !== door.fv[i]) same = false;
+  const faces = free(gap) - free(shut), high = free(hatch) - free(shut), h = gap.h;
+  check('the same faces are free as with an open door of that size, floor to door height', same && faces === Math.round(1.0 / h) * Math.round(S.openingSpan('gap', gap.nzR * h)[1] / h), `${faces} faces of ${(h * 100).toFixed(0)} cm free where a shut door frees none`);
+  check('with its bottom and top set it is a pass-through: only that band is free', high === Math.round(1.0 / h) * (Math.round(1.6 / h) - Math.round(0.8 / h)) && high < faces, `${high} faces free, from 0.8 to 1.6 m`);
+}
+
+console.log('41. a fan through a wall between two shut rooms moves nothing');
+{
+  // two rooms side by side, a fan set through the wall between them, cold outdoors
+  const mk = (wayBack) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 10, 2); S.addWall(sc, 10, 2, 10, 6); S.addWall(sc, 10, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    const mid = S.addWall(sc, 6, 2, 6, 6);
+    if (wayBack) S.addOpening(sc, mid, 3.2, 1.0, 'gap');
+    sc.env = Object.assign(sc.env, { tout: 0, tinit: 20, wind: 0, mass: 'none', ceiling: 'none' }); sc.air3d = true;
+    const at = S.mountAt(sc, 'wallfan', 6, 3, () => true), fan = S.addDevice(sc, 'wallfan', at.x, at.y, at.angle, { thru: 0.2 });
+    const n = S.normalize(sc), sim2 = S.createSim(n), air = S3.create3(n, sim2);
+    const id = n.devices.find((d) => d.as === 'wallfan').id;
+    for (let k = 0; k < 600; k++) { S.control(air, S3.DT3); air.step(S3.DT3); }
+    let made = 0; for (let c = 0; c < air.n; c++) made += Math.abs(air.leak[c]) * air.h ** 3;
+    const temps = air.rooms.slice(0, 2).map((cells) => cells.reduce((t, c) => t + air.T[c], 0) / cells.length);
+    // the air crossing the wall's plane (x = 6 m) each way, m3/s
+    const i0 = Math.round(6 / air.h); let fwd = 0, back = 0;
+    for (let k = 0; k < air.nzR; k++) for (let j = 0; j < air.ny; j++) { const c = i0 + air.sy * j + air.sz * k, q = air.u[air.cu[c]] * air.h * air.h; if (air.roomOf[c] >= 0 && air.roomOf[c - 1] >= 0) { if (q > 0) fwd += q; else back -= q; } }
+    return { air, id, made, temps, fwd, back };
+  };
+  const shut = mk(false), open = mk(true);
+  check('with no way round, the fan is stilled and no air is made up to feed it', shut.air.starved.has(shut.id) && shut.air.dead.size > 0 && shut.made < 1e-9 && shut.fwd + shut.back < 1e-6,
+    `${shut.air.dead.size} of its faces held still; ${(shut.made * 1000).toExponential(1)} L/s made up; ${((shut.fwd + shut.back) * 1000).toFixed(2)} L/s crossing the wall`);
+  check('and the two rooms keep their air: no outdoor cold appears in them', Math.abs(shut.temps[0] - shut.temps[1]) < 0.2 && shut.temps[0] > 19, `rooms at ${shut.temps.map((t) => t.toFixed(2)).join(' and ')} C after a minute, outdoors 0 C`);
+  const net = Math.abs(open.fwd - open.back), big = Math.max(open.fwd, open.back);
+  check('with an opening in the same wall it moves its air, and the same air comes back through the opening', !open.air.starved.has(open.id) && open.air.dead.size === 0 && net < 0.03 * big && Math.abs(big / 0.2 - 1) < 0.25 && open.made < 1e-9,
+    `${(open.fwd * 1000).toFixed(0)} L/s one way and ${(open.back * 1000).toFixed(0)} L/s the other across the wall, for a fan set to 200 L/s`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

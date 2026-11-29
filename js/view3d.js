@@ -299,7 +299,11 @@
             continue;
           }
           const [sill, head] = spanOf(o), doorTop = head, vent0 = sill, vent1 = head;
-          if (o.kind === 'door') {
+          if (o.kind === 'gap') {
+            // a way through with nothing in it: the wall below and above, and a thin lining at each side and across the top
+            piece(a, b, 0, sill, mat, tag); piece(a, b, head, dp, mat, tag);
+            piece(a, a + 0.03, sill, head, frameMat, otag, th + 0.02); piece(b - 0.03, b, sill, head, frameMat, otag, th + 0.02); piece(a, b, head - 0.03, head, frameMat, otag, th + 0.02);
+          } else if (o.kind === 'door') {
             piece(a, b, 0, sill, mat, tag); piece(a, b, doorTop, dp, mat, tag);
             if (!o.open) {
               piece(a, b, sill, doorTop, doorMat, otag, 0.05);
@@ -653,7 +657,7 @@
     // the things that go on a wall, the wall it is pointing at.
     editPoint(e) {
       const app = this.app, tool = app.state.tool, ed = app.editor;
-      const opening = tool === 'window' || tool === 'door' || tool === 'vent';
+      const opening = tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap';
       if (opening && ed.opDrag) return this.onWall(e, ed.opDrag.wall);
       // a thing for the ceiling goes where the pointer is on the ceiling
       if (S.ON_CEILING[tool]) { const pc = this.planeAt(e, this.depth); if (pc) return pc; }
@@ -683,6 +687,12 @@
       if (!this.ready) return;
       const app = this.app, ed = app.editor, tool = app.state.tool;
       if (e.button === 2 || (e.button === 0 && e.shiftKey && (this.section || tool === 'select'))) { this.orbitFrom(e, true); return; }
+      if (!this.section && e.button === 0 && (e.ctrlKey || e.metaKey) && tool === 'select') {
+        // Ctrl+click adds a thing to what is picked or takes it out (a drag still turns the view; Shift here slides it)
+        const h = this.pick(e);
+        this.orbitFrom(e, false).toggle = h && h.id != null && (h.type === 'device' || h.type === 'opening' || h.type === 'wall' || h.type === 'duct') ? h : null;
+        return;
+      }
       if (this.section || e.button !== 0 || e.ctrlKey || e.metaKey) { this.orbitFrom(e, false); return; }
       if (tool === 'select') {
         const hd = this.handleAt(e), sel = app.getSelected();
@@ -694,12 +704,12 @@
         }
         const hit = this.pick(e), cur = app.state.sel;
         const thing = hit && (hit.type === 'device' || hit.type === 'opening' || hit.type === 'wall' || hit.type === 'duct');
-        const same = thing && cur && cur.type === hit.type && cur.id === hit.id;
+        const same = thing && (app.isPicked(hit.type, hit.id) || (cur && cur.type === hit.type && cur.id === hit.id));
         // a thing in the room moves as soon as it is dragged; a wall or a duct only once it is picked,
         // so that turning the view by dragging across the walls never shifts one by accident
         if (thing && (hit.type === 'device' || hit.type === 'opening' || same)) {
-          app.select({ type: hit.type, id: hit.id });
-          const obj = app.getSelected();
+          if (!(app.state.multi && app.isPicked(hit.type, hit.id))) app.select({ type: hit.type, id: hit.id });      // (one of several stays one of several, so they can be dragged together)
+          const obj = app.itemOf({ type: hit.type, id: hit.id });
           if (obj && e.altKey && (hit.type === 'device' || hit.type === 'opening')) { this.beginLift(hit.type, obj, e); return; }
           const wall = obj && hit.type === 'opening' ? S.wallById(app.state.scene, obj.wall) : null;
           const h = hit.point ? Math.max(0, hit.point.y) : 0, p = !obj ? null : wall ? this.onWall(e, wall) : this.planeAt(e, h);
@@ -712,7 +722,7 @@
       if (S.DEVICES[tool]) { this.orbitFrom(e, false).place = true; return; }        // a click places it; a drag turns the view
       const p = this.editPoint(e);
       if (p) ed.scaleOverride = p.sc;
-      if (!p || ((tool === 'window' || tool === 'door' || tool === 'vent') && !ed.nearestWall(p))) { this.orbitFrom(e, false); return; }
+      if (!p || ((tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') && !ed.nearestWall(p))) { this.orbitFrom(e, false); return; }
       this.fwd = true; this.lastP = p; ed.onDown(e, p);
     }
     // Raising or lowering a thing: the pointer's way up the screen, in the thing's own steps.
@@ -808,6 +818,7 @@
       const d = this.drag; this.drag = null;
       if (!d || d.moved || e.button !== 0 || !this.ready) { this.canvas.style.cursor = 'default'; return; }
       if (this.section) { this.clickSlice(e); return; }
+      if (d.toggle !== undefined) { if (d.toggle) app.togglePick({ type: d.toggle.type, id: d.toggle.id }); return; }
       // a plain click
       if (d.place) {
         const p = this.editPoint(e);
@@ -951,7 +962,7 @@
         ball.position.copy(this.P(g.x2, g.y2, up)); misc.add(ball);
       } else if (g.type === 'opening') {
         const w = g.wall, L = S.wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, [z0, z1] = S.openingSpan(g.kind, dp);
-        const col = !g.valid ? BAD : g.kind === 'door' ? 0xe0a35e : g.kind === 'vent' ? 0xb6c0cc : 0x8fd3ff;
+        const col = !g.valid ? BAD : g.kind === 'door' || g.kind === 'gap' ? 0xe0a35e : g.kind === 'vent' ? 0xb6c0cc : 0x8fd3ff;
         this.box(w.x1 + ux * g.pos, w.y1 + uy * g.pos, Math.atan2(uy, ux) * 180 / Math.PI, g.w, 2 * S.rasterHalf(w.t, scene.dx) + 0.08, z0, z1, see(col, 0.62), null, misc);
       } else if (g.type === 'measure') {
         this.cyl(this.P(g.x1, g.y1, 0.03), this.P(g.x2, g.y2, 0.03), 0.014, see(0xffffff, 0.9), null, misc);
@@ -962,7 +973,7 @@
     buildHandles() {
       const T = this.T, app = this.app, sel = app.state.sel;
       this.dispose(this.handles);
-      if (this.section || !sel || sel.type !== 'device') return;
+      if (this.section || app.state.multi || !sel || sel.type !== 'device') return;
       const d = app.getSelected(); if (!d) return;
       const [t0, t1] = this.span(d), mid = (t0 + t1) / 2;
       const mat = (color) => new T.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 });
@@ -1083,12 +1094,13 @@
     }
 
     updateSelection() {
-      const app = this.app, sel = app.state.sel, T = this.T;
-      const key = sel && sel.type !== 'room' ? sel.type + sel.id : '';
+      const app = this.app, sel = app.state.sel, many = app.state.multi, T = this.T;
+      const key = many ? many.map((r) => r.type + r.id).join(',') : sel && sel.type !== 'room' ? sel.type + sel.id : '';
       if (key === this.selKey) return;
       this.selKey = key;
       this.dispose(this.selGroup); this.dispose(this.handles);
       if (!key) return;
+      if (many) { for (const r of many) this.outlineOf(r.type, r.id, new T.LineBasicMaterial({ color: ACCENT }), this.selGroup, 1.02); return; }      // several picked: each outlined, no handles
       this.outlineOf(sel.type, sel.id, new T.LineBasicMaterial({ color: ACCENT }), this.selGroup, 1.02);
       this.buildHandles();
     }

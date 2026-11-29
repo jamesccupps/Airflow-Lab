@@ -8,7 +8,7 @@
   'use strict';
   const S = window.AirScene;
 
-  const TOOL_KEYS = { v: 'select', w: 'wall', b: 'room', n: 'window', d: 'door', e: 'erase', q: 'measure', g: 'vent', j: 'duct' };
+  const TOOL_KEYS = { v: 'select', w: 'wall', b: 'room', n: 'window', d: 'door', e: 'erase', q: 'measure', g: 'vent', j: 'duct', i: 'gap' };
   for (const k in S.DEVICES) if (S.DEVICES[k].key) TOOL_KEYS[S.DEVICES[k].key.toLowerCase()] = k;
   const r4 = (v) => Math.round(v * 1e4) / 1e4;
 
@@ -17,6 +17,7 @@
       this.app = app; this.canvas = canvas;
       this.ghost = null; this.hover = null; this.hoverHandle = false;
       this.drag = null; this.pan = null; this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.duct = null;
+      this.box = null;                // a box being dragged around several things (Shift+drag over empty air)
       this.last = null;
       this.scaleOverride = 0;         // pixels per metre under the pointer, when another view is handing in the points
       canvas.addEventListener('pointerdown', (e) => this.onDown(e));
@@ -25,7 +26,7 @@
       canvas.addEventListener('pointercancel', (e) => this.onUp(e));
       canvas.addEventListener('pointerleave', () => {
         this.app.state.cursor = null;
-        if (!this.drag && !this.wall && !this.room && !this.opDrag && !this.measure && !this.duct) { this.ghost = null; this.hover = null; this.hoverHandle = false; }
+        if (!this.drag && !this.wall && !this.room && !this.opDrag && !this.measure && !this.duct && !this.box) { this.ghost = null; this.hover = null; this.hoverHandle = false; }
       });
       canvas.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
       canvas.addEventListener('dblclick', (e) => this.onDbl(e));
@@ -237,6 +238,15 @@
     beginMove(type, obj, p) {
       const scene = this.scene;
       this.drag = { kind: 'move', type, obj, start: p, orig: Object.assign({}, obj), moved: false };
+      const app = this.app, many = app.state.multi && app.isPicked(type, obj.id) ? app.picked().filter((x) => x.type !== 'opening') : [];
+      if (many.length) {
+        // one of several picked things: they all move together, by the same whole steps (a plain click picks just this one)
+        const moving = new Set(many.filter((x) => x.type === 'duct').map((x) => x.obj));
+        this.drag.group = many.map((x) => ({ type: x.type, obj: x.obj, orig: Object.assign({}, x.obj),
+          ends: x.type === 'device' && (x.obj.kind === 'ahu' || x.obj.kind === 'register') ? S.ductEndsOn(scene, x.obj).filter((en) => !moving.has(en.duct)).map((en) => ({ en, x: en.x, y: en.y })) : [] }));
+        this.drag.ref = { type, id: obj.id };
+        return;
+      }
       // duct ends on a unit or register go where it goes; the neighbours of a duct stay joined to it
       if (type === 'device' && (obj.kind === 'ahu' || obj.kind === 'register')) this.drag.ends = S.ductEndsOn(scene, obj);
       else if (type === 'duct') this.drag.ends = S.ductEndsAt(scene, obj.x1, obj.y1, obj).concat(S.ductEndsAt(scene, obj.x2, obj.y2, obj));
@@ -256,7 +266,7 @@
     // The round handle that turns the selected device: where it is, and whether p is on it.
     turnHandle() {
       const app = this.app, sel = app.getSelected();
-      if (!sel || app.state.sel.type !== 'device' || sel.kind === 'sensor') return null;
+      if (!sel || app.state.multi || app.state.sel.type !== 'device' || sel.kind === 'sensor') return null;
       const a = sel.angle * Math.PI / 180, r = sel.w / 2 + 22 / this.sc();
       return { d: sel, x: sel.x + Math.cos(a) * r, y: sel.y + Math.sin(a) * r };
     }
@@ -282,13 +292,13 @@
         const sel = app.getSelected();
         const turn = this.onTurnHandle(p);
         if (turn) { this.beginTurn(turn.d); this.canvas.style.cursor = 'grabbing'; return; }
-        if (sel && app.state.sel.type === 'wall') {
+        if (sel && !app.state.multi && app.state.sel.type === 'wall') {
           for (const which of [1, 2]) {
             const ex = which === 1 ? sel.x1 : sel.x2, ey = which === 1 ? sel.y1 : sel.y2;
             if (Math.hypot(this.px(p.x - ex), this.px(p.y - ey)) < 9) { this.drag = { kind: 'end', wall: sel, which, moved: false }; return; }
           }
         }
-        if (sel && app.state.sel.type === 'duct') {
+        if (sel && !app.state.multi && app.state.sel.type === 'duct') {
           for (const which of [1, 2]) {
             const ex = which === 1 ? sel.x1 : sel.x2, ey = which === 1 ? sel.y1 : sel.y2;
             if (Math.hypot(this.px(p.x - ex), this.px(p.y - ey)) < 9) {
@@ -299,8 +309,14 @@
           }
         }
         const hit = this.hitTest(p);
+        if (e.shiftKey || e.ctrlKey || e.metaKey) {
+          // Shift or Ctrl: add a thing to what is picked, or take it out; Shift over empty air drags a box around more
+          if (hit) app.togglePick({ type: hit.type, id: hit.obj.id });
+          else if (!at && e.shiftKey) this.box = { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
+          return;
+        }
         if (hit) {
-          app.select({ type: hit.type, id: hit.obj.id });
+          if (!(app.state.multi && app.isPicked(hit.type, hit.obj.id))) app.select({ type: hit.type, id: hit.obj.id });
           this.beginMove(hit.type, hit.obj, p);
         } else if (this.nearCut(p)) this.drag = { kind: 'cut', moved: false };       // the dashed line the Side view looks along
         else {
@@ -343,7 +359,7 @@
         const sp = this.snapPt(p, e);
         this.room = { x1: sp.x, y1: sp.y, x2: sp.x, y2: sp.y };
         this.updateGhost(p, e);
-      } else if (tool === 'window' || tool === 'door' || tool === 'vent') {
+      } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
         const near = this.nearestWall(p);
         if (near) this.opDrag = { wall: near.wall, s0: near.s };
         this.updateGhost(p, e);
@@ -373,6 +389,7 @@
         if (this.pan.moved) { v.x = this.pan.vx - ddx / v.scale; v.y = this.pan.vy - ddy / v.scale; app.renderer.viewChanged(); }
         return;
       }
+      if (this.box) { this.box.x2 = p.x; this.box.y2 = p.y; this.ghost = { type: 'box', x1: this.box.x1, y1: this.box.y1, x2: p.x, y2: p.y }; return; }
       if (this.drag) { this.doDrag(p, e); return; }
       this.updateGhost(p, e);
       if (this.tool === 'select' || this.tool === 'erase') {
@@ -410,7 +427,7 @@
           this.room.x2 = sp.x; this.room.y2 = sp.y;
           this.ghost = { type: 'room', x1: this.room.x1, y1: this.room.y1, x2: sp.x, y2: sp.y, t: this.app.newWallT() };
         } else this.ghost = null;
-      } else if (tool === 'window' || tool === 'door' || tool === 'vent') {
+      } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
         let wall, s;
         if (this.opDrag) { wall = this.opDrag.wall; s = S.projectOnWall(wall, p.x, p.y).s; }
         else { const near = this.nearestWall(p); if (near) { wall = near.wall; s = near.s; } }
@@ -481,6 +498,23 @@
       }
       const ddx = p.x - dr.start.x, ddy = p.y - dr.start.y;
       if (!dr.moved && Math.hypot(this.px(ddx), this.px(ddy)) < 4) return;
+      if (dr.group) {
+        // several things together: the same whole steps for each, and none of them out of the field
+        const W = S.sceneW(scene), H = S.sceneH(scene);
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+        for (const it of dr.group) { const q = it.orig; if (it.type === 'device') see(q.x, q.y); else { see(q.x1, q.y1); see(q.x2, q.y2); } }
+        const mx = Math.max(-x0, Math.min(W - x1, this.snap(ddx, e.altKey))), my = Math.max(-y0, Math.min(H - y1, this.snap(ddy, e.altKey)));
+        if (mx === dr.mx && my === dr.my) return;
+        dr.mx = mx; dr.my = my;
+        for (const it of dr.group) {
+          const g = it.obj, q = it.orig;
+          if (it.type === 'device') { g.x = r4(q.x + mx); g.y = r4(q.y + my); for (const z of it.ends) S.setDuctEnd(z.en, r4(z.x + mx), r4(z.y + my)); }
+          else { g.x1 = r4(q.x1 + mx); g.y1 = r4(q.y1 + my); g.x2 = r4(q.x2 + mx); g.y2 = r4(q.y2 + my); }
+        }
+        dr.moved = true; app.markDirty();
+        return;
+      }
       const o = dr.obj, orig = dr.orig;
       if (dr.type === 'device') {
         let nx = this.clampX(sn(orig.x + ddx)), ny = this.clampY(sn(orig.y + ddy)), na = o.angle;
@@ -531,6 +565,11 @@
     onUp(e, at) {
       const p = at || this.pos(e), app = this.app, scene = this.scene, opts = app.state.toolOpts;
       if (!at && this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
+      if (this.box) {
+        const bx = this.box; this.box = null; this.ghost = null;
+        if (Math.hypot(this.px(bx.x2 - bx.x1), this.px(bx.y2 - bx.y1)) > 4) app.pickBox(bx.x1, bx.y1, bx.x2, bx.y2, true);
+        return;
+      }
       if (this.pan) {
         const pan = this.pan; this.pan = null;
         if (!pan.moved && pan.button === 2) this.cancel(true);
@@ -542,6 +581,7 @@
         if (dr.kind === 'rotate') this.canvas.style.cursor = 'grab';
         // a plain click on the cut line is a click on the room under it
         if (dr.kind === 'cut' && !dr.moved) app.select(app.roomAt(p.x, p.y) >= 0 ? { type: 'room', x: p.x, y: p.y } : null);
+        if (dr.group && !dr.moved) app.select(dr.ref);      // a plain click on one of several picks just that one
         if (dr.moved) app.commit();
         return;
       }
@@ -579,7 +619,7 @@
       if (this.opDrag) {
         const g = this.ghost; this.opDrag = null;
         if (g && g.type === 'opening' && g.valid) {
-          const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, false, opts.glazing);
+          const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, g.kind === 'vent', opts.glazing);      // a vent is there to let air through: a new one is open
           app.commit();
           app.select({ type: 'opening', id: o.id });
         } else if (g && g.type === 'opening') app.toast('That spot is too tight for a ' + g.kind + '.');
@@ -594,7 +634,7 @@
       if (this.tool !== 'select') return;
       if (hit === undefined) hit = this.hitTest(this.pos(e));
       if (!hit) return;
-      if (hit.type === 'opening') { hit.obj.open = !hit.obj.open; this.app.commit(); }
+      if (hit.type === 'opening') { if (hit.obj.kind !== 'gap') { hit.obj.open = !hit.obj.open; this.app.commit(); } }      // (an opening with no door has nothing to shut)
       else if (hit.type === 'device' && hit.obj.kind !== 'sensor') { hit.obj.on = !hit.obj.on; this.app.commit(); }
     }
 
@@ -608,7 +648,7 @@
     cancel(fromPointer) {
       const busy = this.wall || this.room || this.opDrag || this.measure || this.duct;
       if (this.duct) this.finishDuct();
-      this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.ghost = null;
+      this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.ghost = null; this.box = null;
       if (busy) return true;
       if (this.tool !== 'select') { this.app.setTool('select'); return true; }
       if (!fromPointer && this.app.state.sel) { this.app.select(null); return true; }
@@ -636,6 +676,10 @@
         else if (key === 'y') { e.preventDefault(); app.redo(); }
         else if (key === 's') { e.preventDefault(); app.saveFile(); }
         else if (key === 'd') { e.preventDefault(); app.duplicateSelected(); }
+        else if (key === 'a') { e.preventDefault(); app.selectAll(); }
+        else if (key === 'c') { if (!String(window.getSelection ? window.getSelection() : '')) { e.preventDefault(); app.copySelected(); } }      // (words marked on the page are copied as words)
+        else if (key === 'x') { e.preventDefault(); app.cutSelected(); }
+        else if (key === 'v') { e.preventDefault(); app.pasteClip(); }
         return;
       }
       if (e.altKey) return;
