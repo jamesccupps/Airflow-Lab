@@ -346,5 +346,62 @@ console.log('36. air leaks and the floor in 3D air');
     `${(-slab.st.floorLoss).toFixed(0)} W from ${(cold * slab.air.h ** 2).toFixed(1)} of ${floorArea.toFixed(1)} m2 of floor; by hand ${(1.26 * perim * 20).toFixed(0)} W if the floor air were as warm as the room`);
 }
 
+console.log('38. what is in a room, in 3D air: heat and water vapour held at the floor, up the walls and under the ceiling');
+{
+  const mk = (over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 8, 2); S.addWall(sc, 8, 2, 8, 6); S.addWall(sc, 8, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    sc.env = Object.assign(sc.env, { tout: 20, tinit: 20, wind: 0, mass: 'medium', ceiling: 'none', rhOut: 50, rhIn: 50 }, over); sc.air3d = true;
+    return sc;
+  };
+  // sizes, and where they sit
+  {
+    const sc = mk({}), sim2 = S.createSim(sc), air = S3.create3(sc, sim2), v = air.h ** 3, nz = air.nzR, SA = S.STORE_AREA;
+    let g = 0, cap = 0, gFloor = 0, gTop = 0, wet = 0, cols = 0;
+    for (let c = 0; c < air.n; c++) {
+      if (!(air.massH[c] > 0)) continue;
+      const k = (c / air.sz) | 0;
+      g += air.massH[c] * v; cap += air.massC[c] * v; wet += air.soakC[c] * v;
+      if (k === 0) { gFloor += air.massH[c] * v; cols++; } else if (k === nz - 1) gTop += air.massH[c] * v;
+    }
+    const A = cols * air.h * air.h, per = (x) => x / A / FILM_STILL;
+    check('the same 5.5 m2 of surface for every m2 of floor as the flat model, holding the same heat and water', Math.abs(per(g) / SA.all - 1) < 1e-5 && Math.abs(cap / A / 165e3 - 1) < 1e-5 && Math.abs(wet / A / 0.6 - 1) < 1e-5,
+      `${(g / A).toFixed(2)} W/K, ${(cap / A / 1000).toFixed(0)} kJ/K and ${(wet / A * 10).toFixed(2)} g per %RH for every m2 of floor`);
+    check('the floor and furnishings in the air at the floor, the ceiling in the air under it, the wall linings at every level', Math.abs(per(gFloor) / (SA.floor + SA.walls / nz) - 1) < 1e-5 && Math.abs(per(gTop) / (SA.ceiling + SA.walls / nz) - 1) < 1e-5,
+      `${per(gFloor).toFixed(2)} m2 at the floor, ${per(gTop).toFixed(2)} m2 under the ceiling, ${(per(g - gFloor - gTop) / (nz - 2)).toFixed(2)} m2 on each of the ${nz - 2} levels between`);
+  }
+  // the heating stops
+  {
+    const sc = mk({ tout: 15, tinit: 20 }); S.addDevice(sc, 'heater', 5, 4, 0, { power: 1000, tstat: false });
+    const sim2 = S.createSim(sc), air = S3.create3(sc, sim2), v = air.h ** 3, cells = air.rooms[0];
+    let G = 0; for (const c of cells) G += air.massH[c] * v;
+    // (the air is layered, and each level is tied to the room by its own share: the sag is weighed by those shares)
+    const tied = () => { let s = 0; for (const c of cells) s += air.massH[c] * v * air.T[c]; return s / G; };
+    const plainMean = () => cells.reduce((a, c) => a + air.T[c], 0) / cells.length;
+    let Dt = 5; while (air.time < 3600) Dt = S3.fastForward3(sc, sim2, air, Math.min(Dt, 60));
+    const t0 = tied(), m0 = plainMean();
+    sc.devices[sc.devices.length - 1].on = false; S.rasterize(sc, sim2); S3.refresh3(sc, sim2, air);
+    const start = air.time; while (air.time < start + 900) Dt = S3.fastForward3(sc, sim2, air, Math.min(Dt, 10));
+    const sag = t0 - tied(), hand = 1000 / G;
+    check('when a 1000 W heater stops, the air sags by 1000 W over what ties it to the room', Math.abs(sag / hand - 1) < 0.1 && m0 - plainMean() < 3 * hand,
+      `${sag.toFixed(2)} K in fifteen minutes, by hand ${hand.toFixed(2)} K (1000 W over ${G.toFixed(0)} W/K); the plain average of the room's air fell ${(m0 - plainMean()).toFixed(2)} K`);
+  }
+  // vapour
+  const damp = (hours, fast) => {
+    const sc = mk({ rhIn: 80 }), sim2 = S.createSim(sc), air = S3.create3(sc, sim2), cells = air.rooms[0], v = air.h ** 3;
+    for (const c of cells) air.soak[c] = 0.4;
+    const sum = () => { const w = air.totalWater(); return w.vapour + w.surface + w.held; }, w0 = sum();
+    if (fast) { let Dt = 5; while (air.time < hours * 3600) Dt = S3.fastForward3(sc, sim2, air, Math.min(Dt, 600, hours * 3600 - air.time)); }
+    else for (let k = 0; k < hours * 3600 / S3.DT3; k++) air.step(S3.DT3);
+    let phi = 0, st = 0, cap = 0;
+    for (const c of cells) { phi += air.hum[c] / psy.wSat(air.T[c]); st += air.soak[c] * air.soakC[c]; cap += air.soakC[c]; }
+    return { air: phi / cells.length, store: st / cap, drift: sum() - w0, airCap: AIR.rho * cells.length * v * psy.wSat(20), storeCap: cap * v };
+  };
+  const plain = damp(0.05, false), day2 = damp(48, true), end = (day2.airCap * 0.8 + day2.storeCap * 0.4) / (day2.airCap + day2.storeCap);
+  check('damp air and dry furnishings in a sealed room: no water is made or lost', Math.abs(plain.drift) < 1e-6 && Math.abs(day2.drift) < 1e-5 && plain.air < 0.8 && plain.store > 0.4,
+    `${(plain.drift * 1e6).toFixed(2)} mg off after three minutes of plain steps, ${(day2.drift * 1e6).toFixed(2)} mg after two days of fast-forward`);
+  check('they settle at the humidity their two shares of the water give', Math.abs(day2.store - end) < 0.003 && Math.abs(day2.air - end) < 0.012, `furnishings ${(100 * day2.store).toFixed(2)} %, air ${(100 * day2.air).toFixed(2)} %; by hand ${(100 * end).toFixed(2)} %`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

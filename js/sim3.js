@@ -47,6 +47,7 @@
       this.smoke = F32(n); this.co2 = F32(n); this.hum = F64(n);
       this.smokeSrc = F32(n); this.co2Src = F32(n); this.humSrc = F32(n);
       this.massH = F32(n); this.massC = F32(n); this.massS = F32(n); this.massQ = F32(n);     // heat stores, as in the flat solver
+      this.soakH = F32(n); this.soakC = F32(n); this.soak = F64(n); this.hasSoak = false;     // vapour held by materials, as in the flat solver
       this.topG = F32(nx * ny); this.botG = F32(nx * ny);                 // ceiling and floor: W/K from each column to what lies beyond
       // air leaking through the shell (as in the flat solver; set up by rasterize3)
       this.vent = F32(n); this.ventCells = new Int32Array(0); this.ventW = new Float32Array(0); this.indoorCells = new Int32Array(0);
@@ -517,6 +518,7 @@
     surfaceMoisture(dt) {
       const { h, T, hum, spd, wallA, wallB, wallGa, wallGb, wallC, wallT, wallArea, wallWa, wallWb } = this;
       const rho = AIR.rho, cellM = rho * h * h * h;
+      if (this.hasSoak) this.soakStep(dt);
       let net = 0;
       const side = (m, cell, g, wet) => {
         const A = wallArea[m], ta = T[cell], ts = ta - (ta - wallT[m]) * g / (FILM_STILL * A), ws = wSat(ts);
@@ -534,13 +536,39 @@
       }
       this.stats.condense = net;
     }
-    // Water in the building, kg: vapour in the air, and water or frost on surfaces.
+    // Vapour traded with what the rooms' materials hold (see soakStep in the flat solver: the same rule).
+    soakStep(dt) {
+      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC } = this, rho = AIR.rho;
+      for (let c = 0; c < n; c++) {
+        const g = soakH[c];
+        if (!(g > 0)) continue;
+        const st = massH[c] > 0, q = (hum[c] - wSat(st ? Tm[c] : T[c]) * soak[c]) * (1 - Math.exp(-g * dt));   // kg/kg out of the air
+        hum[c] -= q;
+        soak[c] += rho * q / soakC[c];
+        if (st) Tm[c] += rho * q * L_VAP / massC[c];
+      }
+    }
+    soakLong(Dt) {
+      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC } = this;
+      for (let c = 0; c < n; c++) {
+        const g = soakH[c];
+        if (!(g > 0)) continue;
+        const st = massH[c] > 0, s = wSat(st ? Tm[c] : T[c]), a = soakC[c] / (AIR.rho * Dt), was = soak[c];
+        soak[c] = (a * was + g * hum[c]) / (a + g * s);
+        if (st) Tm[c] += (soak[c] - was) * soakC[c] * L_VAP / massC[c];
+      }
+    }
+    settleSoak() {
+      const { n, hum, T, Tm, soak, soakH, massH } = this;
+      for (let c = 0; c < n; c++) soak[c] = soakH[c] > 0 ? Math.min(1, hum[c] / wSat(massH[c] > 0 ? Tm[c] : T[c])) : 0;
+    }
+    // Water in the building, kg: vapour in the air, water or frost on surfaces, and what the materials hold.
     totalWater() {
-      const { n, h, hum, wallArea, wallWa, wallWb } = this;
-      let vap = 0, surf = 0;
-      for (let c = 0; c < n; c++) vap += hum[c];
+      const { n, h, hum, wallArea, wallWa, wallWb, soak, soakC } = this;
+      let vap = 0, surf = 0, held = 0;
+      for (let c = 0; c < n; c++) { vap += hum[c]; if (soakC[c] > 0) held += soakC[c] * soak[c]; }
       for (let m = 0; m < this.wallN; m++) surf += (wallWa[m] + wallWb[m]) * wallArea[m];
-      return { vapour: vap * AIR.rho * h * h * h, surface: surf };
+      return { vapour: vap * AIR.rho * h * h * h, surface: surf, held: held * h * h * h };
     }
 
     transport(dt) {
@@ -690,6 +718,7 @@
           net += dm;
         }
         this.stats.condense = net / Dt;
+        if (this.hasSoak) this.soakLong(Dt);
       }
       this.stats.sweeps = sweeps;
       const k = 1 - Math.exp(-Dt / 120), hum = this.hum;
@@ -732,6 +761,11 @@
           if (c === topCell[c - sz * k]) { const g = this.topG[c - sz * k]; if (g > 0) { ap += g / h2; b += g / h2 * this.topT[c - sz * k]; } }
           if (k === 0) { const g = this.botG[c]; if (g > 0) { ap += g / h2; b += g / h2 * this.tBelow; } }
         } else if (rate) b += h * rate[c];
+        if (isHum && this.soakH[c] > 0) {
+          // what the room's materials hold, solved together with the air cell they trade vapour with
+          const sg = this.soakH[c], s = wSat(this.massH[c] > 0 ? this.Tm[c] : this.T[c]), a = this.soakC[c] / (AIR.rho * Dt), kk = h * sg * a / (a + sg * s);
+          ap += kk; b += kk * s * this.soak[c];
+        }
         aP[c] = ap; bb[c] = b;
       }
       const { wallA, wallB, wallGa, wallGb, wallC, wallT } = this;

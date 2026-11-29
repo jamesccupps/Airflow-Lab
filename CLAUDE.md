@@ -60,6 +60,14 @@ known limit. This file is what to keep in mind when changing or publishing it.
   cells; the solvers carry `vent` (air traded with outdoors, 1/s per cell) and `botH` / `botG` (floor), in the
   plain step and in both `assemble`s for fast-forward; `updateLeak`, called from `control`, sets the leak for the
   weather of the moment. A new loss of this kind needs all of those, a room readout, and a hand-sum check.
+- What is in a room and not drawn (floor, ceiling, wall linings, furnishings) is a store tied to the room's air
+  cells: heat (`MASS`, `STORE_AREA`; `massH`, `massC`, `Tm`) and water vapour (`SOAK`; `soakH`, `soakC`, `soak`,
+  the relative humidity the materials are in balance with). Flat air: every room cell. 3D air: the floor and
+  furnishings at the floor level, the ceiling under the ceiling, the wall linings at every level. Each store is
+  in the plain step and is solved together with its cell in `assemble` for fast-forward; `totalWater().held` is
+  the water in them. Checks: group 37 (flat), 38 (3D).
+- A heat pump's electricity is `S.heatPumpPower` (the efficiency for the weather, and the on-and-off loss below
+  30% of the unit's size), not `heatPumpCop` alone.
 - Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room
   as a block every few sweeps (`blockCorrect`). Keep it when changing the long step.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice

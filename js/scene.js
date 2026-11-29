@@ -55,6 +55,19 @@
     medium: { label: 'Medium: wood floors, plaster', c: 165e3 },
     heavy: { label: 'Heavy: concrete, tile, masonry', c: 260e3 },
   };
+  // How much surface that store shows the room's air, m2 for every m2 of floor: the floor and the
+  // furnishings standing on it, the ceiling, and the linings of the walls (the same standard, ISO 13790,
+  // takes 4.5 m2 of room surface for every m2 of floor; furnishings add about one more). Each m2 trades
+  // heat with the air through a still-air film. That holds a room's air close to what is in the room:
+  // when the heating stops the air sags a degree or two at once and then follows the building down slowly.
+  const STORE_AREA = { floor: 2, ceiling: 1, walls: 2.5, all: 5.5 };
+  // The same things hold water vapour: wood, plaster, fabric and paper take it up when the air turns damp
+  // and give it back when it dries, which is why a room's humidity moves over hours and days and not
+  // minutes. For every m2 of floor: `cap` kg of water for each unit of relative humidity (0.6 is 6 g for
+  // every 1 %RH, about fifteen times what the room's own air holds; building-energy programs use ten to
+  // twenty-five), traded with the air at `g` kg of air a second, which fills about half of the store in
+  // eight hours (about 1.3 g per m2 of surface and %RH, the measured "moisture buffer value" of such things).
+  const SOAK = { cap: 0.6, g: 1.0e-3 };
   // Thermal resistance of a wall of this material and thickness, m2.K/W, without air films.
   const wallRsi = (mat, t) => { const m = MATERIALS[mat] || MATERIALS.insulated; return m.rsi != null ? m.rsi : t / m.k; };
   // Conductance of a closed window without its surface films, W/m2.K, and the share of sunlight it lets through
@@ -882,19 +895,20 @@
     // since the walls and ceiling are drawn and store their own heat)
     {
       const cls = MASS[scene.env.mass] || MASS.medium, section = scene.mode === 'section';
-      const { massH, massC, Tm, T } = sim;
+      const { massH, massC, Tm, T, soakH, soakC, soak, hum } = sim;
       let any = false;
       for (let c = 0; c < n; c++) {
-        let h = 0, cap = 0;
+        let h = 0, cap = 0, sh = 0, sc = 0;
         if (cls.c > 0 && !solid[c] && roomOf[c] >= 0) {
-          if (!section) { h = 2 * 8.3 / sim.depth; cap = cls.c / sim.depth; }
-          else if (c >= n - nx) { h = 8.3 / dx; cap = 0.5 * cls.c / dx; }
+          if (!section) { h = STORE_AREA.all * FILM_STILL / sim.depth; cap = cls.c / sim.depth; sh = SOAK.g / (AIR.rho * sim.depth); sc = SOAK.cap / sim.depth; }
+          else if (c >= n - nx) { h = STORE_AREA.floor * FILM_STILL / dx; cap = 0.5 * cls.c / dx; sh = 0.5 * SOAK.g / (AIR.rho * dx); sc = 0.5 * SOAK.cap / dx; }
         }
-        if (h > 0 && !(massH[c] > 0)) Tm[c] = T[c];   // a store that has just appeared starts at the air's temperature
-        massH[c] = h; massC[c] = cap;
+        // a store that has just appeared starts at the air's temperature, and in balance with its humidity
+        if (h > 0 && !(massH[c] > 0)) { Tm[c] = T[c]; soak[c] = Math.min(1, hum[c] / psy.wSat(T[c])); }
+        massH[c] = h; massC[c] = cap; soakH[c] = sh; soakC[c] = sc;
         if (h > 0) any = true;
       }
-      sim.hasMass = any;
+      sim.hasMass = any; sim.hasSoak = any;
       // how fast the air each thermostat looks after hands heat to those stores, W/K
       // a heated floor puts its heat into the floor's store; where there is none, into the air above it
       for (const u of units) {
@@ -1174,6 +1188,18 @@
     const hot = (heating ? tin : tout) + 273.15 + 10, cold = (heating ? tout : tin) + 273.15 - 10;
     return Math.max(1, Math.min(7, 0.45 * (heating ? hot : cold) / Math.max(5, hot - cold)));
   }
+  // The electricity a heat pump draws to move `out` W of heat (negative: cooling), W. A variable-speed
+  // unit turns down to about 30% of its size; asked for less, it runs on and off, and every start costs
+  // it. The rating standards' rule for that (AHRI 210/240) is used: efficiency falls in a straight line,
+  // by a quarter as the load nears nothing. So in mild weather a unit much too big for its load does
+  // worse than its rated efficiency says, which is what field studies of ductless units find.
+  const HP_TURNDOWN = 0.3, HP_CYCLING = 0.25;
+  const heatPumpCycling = (out, size) => { const q = Math.abs(out), low = HP_TURNDOWN * size; return q > 0 && q < low ? 1 - q / low : 0; };
+  function heatPumpPower(out, size, tin, tout) {
+    const q = Math.abs(out);
+    if (!(q > 0)) return 0;
+    return q / (heatPumpCop(out >= 0, tin, tout) * (1 - HP_CYCLING * heatPumpCycling(out, size)));
+  }
 
   // Size and state of a room: floor area (m2), air volume (m3), mean temperature and CO2,
   // mechanical supply and exhaust (m3/s), heat from devices and from surfaces (W).
@@ -1279,6 +1305,7 @@
     for (let c = 0; c < n; c++) sim.hum[c] = sim.solid[c] ? 0 : indoor[c] ? wIn : sim.humOut;
     sim.wet.fill(0);
     sim.Tm.set(T);   // floors and furnishings start at the room's temperature
+    sim.settleSoak();   // and holding the water that goes with the room's humidity
     sim.relaxSolids(200);
     sim.u.fill(0); sim.v.fill(0); sim.p.fill(0); sim.smoke.fill(0); sim.co2.fill(0); sim.spd.fill(0);
     sim.time = 0; sim.steps = 0;
@@ -1713,9 +1740,10 @@
         // the kitchen: the heat pump head on the outside wall (18,000 BTU/h), range, refrigerator, a TV, the plugs
         onWall('heatpump', X.v3 - 12, Y.bottom - 2, { capacity: 5275, setpoint: 25.556, mode: 'heat' });
         onWall('range', X.v1 + 2, Y.bath + 10, { on: false });
-        onWall('fridge', X.v1 + 2, Y.bath + 20, { power: 60 });
-        onWall('tv', X.v3 - 2, Y.bed + 12, { on: false });
+        dev('fridge', X.v3 - 4, Y.bed + 8.5, 180, { power: 60 });                 // in the nook past the bedroom corner
         dev('appliance', X.v3 - 5, Y.bottom - 5, 180, { power: 150 });
+        // the entry: washer and dryer beside the front door, off for the night
+        dev('washer', X.left + 15, Y.bottom - 4, 270, { on: false }); dev('dryer', X.left + 21, Y.bottom - 4, 270, { on: false });
         // the bathroom: water heater, shower, the fan in the ceiling, a dehumidifier
         dev('waterheater', X.v1 + 5, Y.top + 5, 0, { power: 60 });
         dev('shower', X.v2 - 6, Y.top + 6, 180, { on: false });
@@ -1771,13 +1799,13 @@
   ];
 
   return {
-    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS,
+    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK,
     newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
-    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });

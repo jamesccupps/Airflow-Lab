@@ -207,5 +207,15 @@ console.log('D9. a heat pump head hung flat on a wall, in 3D air');
     `${(top.w1 * 1000).toFixed(2)} g/kg of water kept, ${top.u.out.toFixed(0)} W in, ${top.lost.toFixed(0)} W out`);
 }
 
+console.log('D10. a heat pump asked for little');
+{
+  const size = 5000, cop = S.heatPumpCop(true, 21, 5), copC = S.heatPumpCop(false, 24, 32), P = (q, c) => S.heatPumpPower(q, size, c ? 24 : 21, c ? 32 : 5);
+  check('down to 30% of its size it runs steadily, at its efficiency for the weather', Math.abs(P(5000) - 5000 / cop) < 1e-9 && Math.abs(P(1500) - 1500 / cop) < 1e-9 && S.heatPumpCycling(1500, size) === 0 && P(0) === 0,
+    `${P(5000).toFixed(0)} W of electricity for 5000 W of heat, ${P(1500).toFixed(0)} W for 1500 W (COP ${cop.toFixed(2)})`);
+  check('asked for less it runs on and off and pays for it: a seventh more electricity at half of that, a third more near nothing',
+    Math.abs(P(750) / (750 / cop) - 1 / 0.875) < 1e-9 && Math.abs(P(15) / (15 / cop) - 1 / (1 - 0.25 * 0.99)) < 1e-9 && Math.abs(P(-750, true) / (750 / copC) - 1 / 0.875) < 1e-9 && S.heatPumpCycling(750, size) === 0.5,
+    `${P(750).toFixed(0)} W for 750 W of heat where steady running would take ${(750 / cop).toFixed(0)} W; cooling the same way`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

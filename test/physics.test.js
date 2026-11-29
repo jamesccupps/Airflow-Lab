@@ -251,10 +251,10 @@ console.log('14. moist air and condensation');
     S.addDevice(s, 'heater', 8.6, 7.6, 0, { power: 800 });
     const sim = S.createSim(s);
     const vapour = () => { let v = 0; for (const c of sim.rooms[0]) v += sim.hum[c]; return v * AIR.rho * sim.dx * sim.dx * sim.depth; };
-    const v0 = vapour();
+    const v0 = vapour(), held0 = sim.totalWater().held;      // (the floor of this slice takes up a little vapour too)
     if (mode === 'normal') for (let k = 0; k < 6000; k++) sim.step(DT);
     else { let Dt = 5; while (sim.time < 300) Dt = S.fastForward(sim, Dt); }
-    const onSurf = sim.totalWater().surface, given = 1.4e-5 * sim.time, err = vapour() + onSurf - v0 - given;
+    const onSurf = sim.totalWater().surface, given = 1.4e-5 * sim.time, err = vapour() + onSurf + sim.totalWater().held - held0 - v0 - given;
     let glass = 0, other = 0;
     for (let c = 0; c < sim.n; c++) if (sim.wet[c] > 0) { if (sim.tag[c] === S.TAGS.indexOf('Window')) glass += sim.wet[c]; else other += sim.wet[c]; }
     check(mode + ': no water lost or made', Math.abs(err) < (mode === 'normal' ? 1e-7 : 2e-5), `${(onSurf * 1000).toFixed(2)} g on surfaces, balance off by ${(err * 1000).toFixed(5)} g`);
@@ -659,6 +659,64 @@ console.log('35. air leaks through the shell, and heat through the floor');
     `${(slab.out - base.out).toFixed(0)} W more for ${perim} m of outside wall (by hand ${(1.26 * perim * 20).toFixed(0)} W), taken from ${strip.toFixed(1)} of ${area.toFixed(1)} m2 of floor; with edge insulation ${(slabIns.out - base.out).toFixed(0)} W`);
   const both = settle({ leak: 'leaky', floor: 'basement' });
   check('leaks and a floor together add up', Math.abs((both.out - base.out) / (hand + U('basement') * area * 20) - 1) < 0.05, `${(both.out - base.out).toFixed(0)} W more; by hand ${(hand + U('basement') * area * 20).toFixed(0)} W`);
+}
+
+console.log('37. what is in a room holds its air steady: heat, and water vapour');
+{
+  const mk = (over) => {
+    const sc = S.newScene();
+    S.addWall(sc, 2, 2, 8, 2); S.addWall(sc, 8, 2, 8, 6); S.addWall(sc, 8, 6, 2, 6); S.addWall(sc, 2, 6, 2, 2);
+    sc.env = Object.assign(sc.env, { tout: 20, tinit: 20, wind: 0, mass: 'medium', ceiling: 'none', rhOut: 50, rhIn: 50 }, over);
+    return sc;
+  };
+  const mean = (sim, a) => { const cells = sim.rooms[0]; let s = 0; for (const c of cells) s += a[c]; return s / cells.length; };
+  // sizes
+  const size = (cls) => {
+    const sim = S.createSim(mk({ mass: cls })), cells = sim.rooms[0], vol = sim.dx * sim.dx * sim.depth, A = cells.length * sim.dx * sim.dx;
+    let g = 0, cap = 0, sg = 0, sc = 0;
+    for (const c of cells) { g += sim.massH[c] * vol; cap += sim.massC[c] * vol; sg += sim.soakH[c] * AIR.rho * vol; sc += sim.soakC[c] * vol; }
+    return { g: g / A, cap: cap / A, sg: sg / A, sc: sc / A, any: sim.hasMass || sim.hasSoak };
+  };
+  const med = size('medium'), none = size('none'), SA = S.STORE_AREA;
+  check('a room shows its air 5.5 m2 of floor, ceiling, wall lining and furnishings for every m2 of floor, each through a still-air film',
+    Math.abs(SA.floor + SA.ceiling + SA.walls - SA.all) < 1e-12 && Math.abs(med.g / (5.5 * FILM_STILL) - 1) < 1e-5 && Math.abs(med.cap / 165e3 - 1) < 1e-5 && !none.any && none.g === 0,
+    `${med.g.toFixed(2)} W/K for every m2 of floor, holding ${(med.cap / 1000).toFixed(0)} kJ/K; a bare room has none`);
+  check('and those things hold water vapour: 6 g for every m2 of floor and 1 %RH', Math.abs(med.sc / 0.6 - 1) < 1e-5 && Math.abs(med.sg / 1e-3 - 1) < 1e-5 && none.sc === 0, `${(med.sc * 10).toFixed(2)} g per m2 and %RH, traded at ${(med.sg * 1000).toFixed(2)} g of air a second per m2`);
+  // the heating stops: the air sags by what the heater gave, over what ties the air to the room's contents
+  {
+    const sc = mk({ tout: 15, tinit: 20 }); S.addDevice(sc, 'heater', 5, 4, 0, { power: 1000, tstat: false });
+    const sim = S.createSim(sc), A = sim.rooms[0].length * sim.dx * sim.dx, G = 5.5 * FILM_STILL * A;
+    let Dt = 5; while (sim.time < 3600) Dt = S.fastForward(sim, Math.min(Dt, 60), sc);
+    const ta0 = mean(sim, sim.T), tm0 = mean(sim, sim.Tm);
+    sc.devices[sc.devices.length - 1].on = false; S.rasterize(sc, sim);
+    const t0 = sim.time; while (sim.time < t0 + 600) Dt = S.fastForward(sim, Math.min(Dt, 10), sc);
+    const ta1 = mean(sim, sim.T), tm1 = mean(sim, sim.Tm), tau = AIR.rhoCp * sim.depth / (5.5 * FILM_STILL), hand = 1000 / G * (1 - Math.exp(-600 / tau));
+    check('when a 1000 W heater stops, the air sags by 1000 W over what ties it to the room, and no further', Math.abs((ta0 - ta1) / hand - 1) < 0.08 && Math.abs(tm0 - tm1) < 0.05 && ta0 - tm0 > 0.5 * hand,
+      `the air fell ${(ta0 - ta1).toFixed(2)} K in ten minutes; by hand ${hand.toFixed(2)} K (1000 W over ${G.toFixed(0)} W/K). What is in the room moved ${(tm0 - tm1).toFixed(3)} K`);
+  }
+  // vapour: damp air in a sealed room with dry contents
+  const damp = (hours, fast) => {
+    const sc = mk({ rhIn: 80 }), sim = S.createSim(sc), cells = sim.rooms[0];
+    for (const c of cells) sim.soak[c] = 0.4;
+    const sum = () => { const w = sim.totalWater(); return w.vapour + w.surface + w.held; }, w0 = sum();
+    const phi = () => { let s = 0; for (const c of cells) s += sim.hum[c] / psy.wSat(sim.T[c]); return s / cells.length; };
+    if (fast) { let Dt = 5; while (sim.time < hours * 3600) Dt = S.fastForward(sim, Math.min(Dt, hours < 2 ? 30 : 600, hours * 3600 - sim.time), sc); }
+    else for (let k = 0; k < hours * 3600 / DT; k++) sim.step(DT);
+    const vol = cells.length * sim.dx * sim.dx * sim.depth, A = cells.length * sim.dx * sim.dx;
+    return { air: phi(), store: mean(sim, sim.soak), drift: sum() - w0, held: sim.totalWater().held, airCap: AIR.rho * vol * psy.wSat(20), storeCap: 0.6 * A, depth: sim.depth, t: sim.time };
+  };
+  const plain = damp(0.05, false), day2 = damp(48, true);
+  const end = (day2.airCap * 0.8 + day2.storeCap * 0.4) / (day2.airCap + day2.storeCap);
+  check('damp air and dry furnishings in a sealed room: no water is made or lost', Math.abs(plain.drift) < 1e-6 && Math.abs(day2.drift) < 1e-5 && plain.air < 0.8 && plain.store > 0.4,
+    `${(plain.drift * 1e6).toFixed(2)} mg off after three minutes of plain steps, ${(day2.drift * 1e6).toFixed(2)} mg after two days of fast-forward, of ${(day2.held).toFixed(2)} kg held`);
+  check('they settle at the humidity their two shares of the water give', Math.abs(day2.store - end) < 0.003 && Math.abs(day2.air - end) < 0.012,
+    `furnishings ${(100 * day2.store).toFixed(2)} %, air ${(100 * day2.air).toFixed(2)} %; by hand ${(100 * end).toFixed(2)} % (the air holds ${(day2.airCap * 1000).toFixed(0)} g for each unit of humidity, the furnishings ${(day2.storeCap * 1000).toFixed(0)} g)`);
+  // how fast: the gap between the two closes at the sum of their two rates
+  {
+    const rate = 1e-3 / (AIR.rho * plain.depth) + 1e-3 * psy.wSat(20) / 0.6, tau = 1 / rate, r = damp(tau / 3600, true);
+    const gap = (r.air - r.store) / 0.4, hand = Math.exp(-r.t / tau);
+    check('and close their gap at the rate the surfaces pass vapour', Math.abs(gap / hand - 1) < 0.06, `after ${(r.t / 60).toFixed(0)} minutes ${(100 * gap).toFixed(1)} % of the gap is left; by hand ${(100 * hand).toFixed(1)} %`);
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

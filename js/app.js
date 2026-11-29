@@ -616,7 +616,7 @@
     if (!d.on) return 0;
     const env = state.scene.env, u = unitOf(d), cfm = deviceFlow(d) * 2118.88, sys = unitSys(d);
     // a ducted unit: the compressor, and a blower working against the measured duct pressure
-    if (sys) return (u ? Math.abs(u.out) / S.heatPumpCop(u.out >= 0, u.sense === u.sense ? u.sense : env.tinit, state.sim.tout) : 0) + sys.fanW;
+    if (sys) return (u ? S.heatPumpPower(u.out, u.cap, u.sense === u.sense ? u.sense : env.tinit, state.sim.tout) : 0) + sys.fanW;
     const tin = u && u.sense === u.sense ? u.sense : env.tinit;
     switch (d.kind) {
       case 'heater': case 'baseboard': return u ? u.out : d.power;
@@ -625,7 +625,7 @@
       case 'ceilfan': return 15 + 45 * (d.speed || 0);
       case 'dehum': case 'humid': { const hu = hunitOf(d); return hu ? hu.frac * hu.watts : 0; }
       case 'cooler': return (u ? -u.out : -d.power) / S.heatPumpCop(false, tin, state.sim.tout);
-      case 'heatpump': case 'ahu': return u ? Math.abs(u.out) / S.heatPumpCop(u.out >= 0, tin, state.sim.tout) + cfm * (d.kind === 'ahu' ? 0.35 : 0.08) : 0;
+      case 'heatpump': case 'ahu': return u ? S.heatPumpPower(u.out, u.cap, tin, state.sim.tout) + cfm * (d.kind === 'ahu' ? 0.35 : 0.08) : 0;
       case 'fan': return cfm * 0.05;
       default: return 0;
     }
@@ -636,9 +636,11 @@
     if (!u) return null;
     return u.out > u.cap * 0.02 ? 'heat' : u.out < -u.cap * 0.02 ? 'cool' : 'idle';
   }
-  function unitText(u) {
+  function unitText(u, d) {
     if (Math.abs(u.out) < u.cap * 0.02) return 'Resting';
-    return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out));
+    // a heat pump asked for less than it can turn down to runs on and off (and pays for it: S.heatPumpPower)
+    const onOff = d && (d.kind === 'heatpump' || d.kind === 'ahu') && S.heatPumpCycling(u.out, u.cap) > 0;
+    return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out)) + (onOff ? ', on and off' : '');
   }
   // Main number of a device, and its name with that number (for labels on the picture).
   function deviceValue(d) {
@@ -1011,7 +1013,7 @@
       liveSel = () => {
         const g = getSelected(); if (!g) return;
         const u = unitOf(g);
-        set('o', !g.on ? 'Switched off' : u ? unitText(u) + (u.ducted && u.capH < g.capacity - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
+        set('o', !g.on ? 'Switched off' : u ? unitText(u, g) + (u.ducted && u.capH < g.capacity - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
         set('t', u && u.sense === u.sense ? fmt.temp(u.sense) : '–');
         set('e', fmt.power(electric(g)));
         const sys = unitSys(g);
@@ -1136,7 +1138,8 @@
       if (!daily && !recorded) selectField(body, { label: 'Sun from the', wide: true, value: env.sunFrom, options: [['N', 'north (top)'], ['NE', 'north-east'], ['E', 'east (right)'], ['SE', 'south-east'], ['S', 'south (bottom)'], ['SW', 'south-west'], ['W', 'west (left)'], ['NW', 'north-west']], onChange: (v) => { env.sunFrom = v; commit(); } });
       numField(body, { label: daily || recorded ? 'Sun height at noon' : 'Sun height', unit: '°', step: 5, digits: 0, value: env.sunHeight, min: 3, max: 87, onChange: (v) => { env.sunHeight = v; commit(); } });
     }
-    selectField(body, { label: 'Rooms hold heat like', wide: true, value: env.mass || 'medium', options: Object.entries(S.MASS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.mass = v; commit(); } });
+    selectField(body, { label: 'Rooms hold heat and moisture like', wide: true, value: env.mass || 'medium', options: Object.entries(S.MASS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.mass = v; commit(); } });
+    body.append(el('p', 'hintline', (env.mass || 'medium') === 'none' ? 'Bare air: temperature and humidity change in minutes.' : 'Floors, walls and furnishings hold heat and water vapour, so the air changes over hours, as in a lived-in room.'));
     numField(body, { label: section ? 'Room depth' : 'Ceiling height', conv: CONV.height(), value: sc.depth, min: 0.5, max: 20, onChange: (v) => { sc.depth = v; commit(); } });
     if (section) {
       // weather on a roof drawn in the slice (a building drawn from above has these with its roof settings)
@@ -1441,7 +1444,7 @@
   // "Whole layout" numbers on the right
   const READ_ROWS = [
     ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'],
-    ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
+    ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Water held by furnishings', 'rdHeld'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
   for (const [label, id] of READ_ROWS) { const dt = el('dt', null, label), dd = el('dd', null, '–'); readEl[id] = dd; readEl[id + 'L'] = dt; $('readings').append(dt, dd); }
@@ -1478,8 +1481,10 @@
     const sunW = (state.sim3 ? state.sim3.sunPower : (sim.sunPower || 0) * sim.depth) + (planR ? planR.sunW : 0);
     readEl.rdSun.hidden = readEl.rdSunL.hidden = !(sunW > 1);
     if (sunW > 1) setRead('rdSun', fmt.heat(sunW) + ' absorbed');
-    const onSurf = (state.sim3 || sim).totalWater().surface;
+    const water = (state.sim3 || sim).totalWater(), onSurf = water.surface;
     setRead('rdWet', onSurf > 0.0005 ? fmt.mass(onSurf) : 'none');
+    readEl.rdHeld.hidden = readEl.rdHeldL.hidden = !(water.held > 0);
+    if (water.held > 0) setRead('rdHeld', fmt.mass(water.held));
     // the roof: only shown where there is a roof with weather on it
     const pt = planR ? planR.totals() : null, env = sc.env;
     const rt = pt ? Object.assign(pt, { columns: pt.cells }) : sim.roofTotals();
@@ -1512,7 +1517,7 @@
         if (o.kind === 'sensor') rows.push(['tip-line', QS.map((q) => fmt.q(q, sensorRead(o, q))).filter((t) => t !== '–').join(' · ')]);
         else {
           const u = o.on ? unitOf(o) : null, v = deviceValue(o);
-          if (u) rows.push(['tip-line', unitText(u) + (u.sense === u.sense ? ' · room at ' + fmt.temp(u.sense) : '') + '.']);
+          if (u) rows.push(['tip-line', unitText(u, o) + (u.sense === u.sense ? ' · room at ' + fmt.temp(u.sense) : '') + '.']);
           const sy = unitSys(o);
           if (sy) rows.push(['tip-line', 'Moving ' + fmt.flow(sy.Q) + ' through its ducts against ' + fmt.press(sy.esp) + '.']);
           else if (v) rows.push(['tip-line', 'Set to ' + v + '.']);

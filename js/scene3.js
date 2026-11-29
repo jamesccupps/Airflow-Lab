@@ -263,13 +263,26 @@
         if (nAt[c] > 0) { s3.topCell[c] = c + sz * (nz + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
         else s3.topG[c] = inRoom && ceilRsi < Infinity ? h * h / (ceilRsi + 1 / FILM_STILL + DK.rsi / 2) : 0;
       }
-      const hm = inRoom && cls.c > 0 ? FILM_STILL / h : 0;
-      if (hm > 0 && !(s3.massH[c] > 0)) s3.Tm[c] = s3.T[c];
-      s3.massH[c] = hm; s3.massC[c] = hm > 0 ? cls.c / h : 0;
-      if (hm > 0) any = true;
+      if (inRoom && cls.c > 0) any = true;
     }
-    for (let c = nx * ny; c < s3.n; c++) { s3.massH[c] = 0; s3.massC[c] = 0; }
-    s3.hasMass = any;
+    // The heat store of each room (see MASS and STORE_AREA in scene.js): the floor and furnishings sit in
+    // the air at the floor, the ceiling in the air under it, and the walls' linings at every level, each
+    // with its share of the surface, of the heat held and of the water vapour held.
+    {
+      const sz2 = nx * ny, top = sz * (nz - 1), had = new Uint8Array(2 * sz2);     // which columns had a store before (at the floor; above it)
+      for (let c = 0; c < sz2; c++) { had[c] = s3.massH[c] > 0 ? 1 : 0; had[sz2 + c] = s3.massH[c + top] > 0 ? 1 : 0; }
+      for (const a of [s3.massH, s3.massC, s3.soakH, s3.soakC]) a.fill(0);
+      const SA = S.STORE_AREA, put = (c, share, was) => {
+        if (!was && !(s3.massH[c] > 0)) { s3.Tm[c] = s3.T[c]; s3.soak[c] = Math.min(1, s3.hum[c] / psy.wSat(s3.T[c])); }
+        s3.massH[c] += share * SA.all * FILM_STILL / h; s3.massC[c] += share * cls.c / h;
+        s3.soakH[c] += share * S.SOAK.g / (AIR.rho * h); s3.soakC[c] += share * S.SOAK.cap / h;
+      };
+      if (cls.c > 0) for (let c = 0; c < sz2; c++) {
+        if (colRoom[c] < 0) continue;
+        for (let k = 0; k < nz; k++) put(c + sz * k, ((k === 0 ? SA.floor : 0) + (k === nz - 1 ? SA.ceiling : 0) + SA.walls / nz) / SA.all, had[k === 0 ? c : sz2 + c]);
+      }
+    }
+    s3.hasMass = any; s3.hasSoak = any;
 
     // ---- leaks in the shell, and the floor (as in the flat model: shellLosses in scene.js) -------------
     {
@@ -689,7 +702,7 @@
     for (let c = 0; c < s3.n; c++) { const inside = s3.roomOf[c] >= 0; s3.T[c] = inside ? env.tinit : s3.tout; s3.hum[c] = inside ? wIn : s3.humOut; }
     // an attic that is part of this air starts at the temperature the roof model settled it at, with outdoor air's moisture
     for (let z = 0; z < s3.atticCells.length; z++) { const t = sim2.planRoof && z < sim2.planRoof.zoneT.length ? sim2.planRoof.zoneT[z] : s3.tout; for (const c of s3.atticCells[z]) { s3.T[c] = t; s3.hum[c] = s3.humOut; } }
-    s3.Tm.set(s3.T); s3.topJ.fill(0);
+    s3.Tm.set(s3.T); s3.settleSoak(); s3.topJ.fill(0);
     // walls start at the steady temperature between the air on their two sides
     for (let m = 0; m < s3.wallN; m++) { const a = s3.wallA[m], b = s3.wallB[m]; s3.wallT[m] = b >= 0 ? 0.5 * (s3.T[a] + s3.T[b]) : s3.T[a]; }
     s3.u.fill(0); s3.v.fill(0); s3.w.fill(0); s3.p.fill(0); s3.smoke.fill(0); s3.co2.fill(0); s3.spd.fill(0);

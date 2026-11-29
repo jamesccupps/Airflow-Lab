@@ -134,6 +134,12 @@
       this.massQ = new Float32Array(n);        // W/m3 put into the store by equipment (a heated floor)
       this.Tm = new Float64Array(n);
       this.hasMass = false;
+      // Water vapour held by the same things (wood, plaster, fabric, paper): they are in balance with air at
+      // a relative humidity `soak`, and trade vapour with the air of their cell as that air turns damper or drier.
+      this.soakH = new Float32Array(n);        // 1/s: how fast the cell's air moves toward balance with them
+      this.soakC = new Float32Array(n);        // kg/m3 of water they hold for each unit of relative humidity
+      this.soak = new Float64Array(n);         // the relative humidity (0 to 1) they are in balance with
+      this.hasSoak = false;
       // The ceiling over the rooms of a floor plan, which the picture does not draw: each room cell
       // passes heat up to whatever is above it (an attic, a roof deck, the outdoor air).
       this.topH = new Float32Array(n);         // W/m3.K between the air cell and what is above its ceiling
@@ -1009,6 +1015,7 @@
     surfaceMoisture(dt) {
       const { nx, ny, dx, T, hum, wet, solid, spd, rhoCp, filmU, filmV } = this;
       const NU = nx + 1, rho = AIR.rho;
+      if (this.hasSoak) this.soakStep(dt);
       let net = 0;
       const face = (a, sc) => {
         const ts = T[sc], ws = wSat(ts);
@@ -1036,6 +1043,38 @@
         }
       }
       this.stats.condense = net * dx * this.depth;   // kg/s onto surfaces (negative: drying)
+    }
+
+    // Vapour traded with what the rooms' materials hold. At their own temperature, materials in balance
+    // with a relative humidity `soak` sit level with air holding wSat x soak; the cell's air moves toward
+    // that at the rate soakH, and the materials gain or lose the same water. Taking vapour up gives off
+    // its latent heat into the heat store, as condensing would; giving it back takes that heat.
+    soakStep(dt) {
+      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC } = this, rho = AIR.rho;
+      for (let c = 0; c < n; c++) {
+        const g = soakH[c];
+        if (!(g > 0)) continue;
+        const st = massH[c] > 0, q = (hum[c] - wSat(st ? Tm[c] : T[c]) * soak[c]) * (1 - Math.exp(-g * dt));   // kg/kg out of the air
+        hum[c] -= q;
+        soak[c] += rho * q / soakC[c];
+        if (st) Tm[c] += rho * q * L_VAP / massC[c];
+      }
+    }
+    // The same after a long step of the air's humidity (the pair was solved together in assemble).
+    soakLong(Dt) {
+      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC } = this;
+      for (let c = 0; c < n; c++) {
+        const g = soakH[c];
+        if (!(g > 0)) continue;
+        const st = massH[c] > 0, s = wSat(st ? Tm[c] : T[c]), a = soakC[c] / (AIR.rho * Dt), was = soak[c];
+        soak[c] = (a * was + g * hum[c]) / (a + g * s);
+        if (st) Tm[c] += (soak[c] - was) * soakC[c] * L_VAP / massC[c];
+      }
+    }
+    // The materials start in balance with the air they sit in.
+    settleSoak() {
+      const { n, hum, T, Tm, soak, soakH, massH } = this;
+      for (let c = 0; c < n; c++) soak[c] = soakH[c] > 0 ? Math.min(1, hum[c] / wSat(massH[c] > 0 ? Tm[c] : T[c])) : 0;
     }
 
     // ---- fast-forward -------------------------------------------------------------
@@ -1150,6 +1189,7 @@
         this.assemble('hum', this.hum, Dt, U, V, 0, this.humOut, this.srcW, this.humSrc);
         sweeps += this.sweep(this.hum, 1e-10, 120);
         this.finishMoisture(Dt);
+        if (this.hasSoak) this.soakLong(Dt);
       }
       this.stats.sweeps = sweeps;
       this.relaxOutdoor(Dt);
@@ -1230,6 +1270,11 @@
             if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tout; }
           }
           else if (rate) b += dx * rate[c];
+          if (isHum && this.soakH[c] > 0) {
+            // what the room's materials hold, solved together with the air cell they trade vapour with
+            const sg = this.soakH[c], s = wSat(this.massH[c] > 0 ? this.Tm[c] : T[c]), a = this.soakC[c] / (AIR.rho * Dt), k = dx * sg * a / (a + sg * s);
+            ap += k; b += k * s * this.soak[c];
+          }
           if (isHum) {
             // surfaces this air cell touches: condensing or drying, see surfaceMoisture()
             const hm = (FILM_CONV + FILM_PER_SPEED * spd[c]) / AIR.rhoCp, here = phi[c];
@@ -1583,11 +1628,11 @@
 
     // Water in the building, kg: vapour in the air, and water or frost on surfaces.
     totalWater() {
-      const { nf, fluid, hum, wet, solid, n, dx, depth } = this;
-      let vap = 0, onSurf = 0;
+      const { nf, fluid, hum, wet, solid, n, dx, depth, soak, soakC } = this;
+      let vap = 0, onSurf = 0, held = 0;
       for (let k = 0; k < nf; k++) vap += hum[fluid[k]];
-      for (let c = 0; c < n; c++) if (solid[c]) onSurf += wet[c];
-      return { vapour: vap * AIR.rho * dx * dx * depth, surface: onSurf * dx * depth };
+      for (let c = 0; c < n; c++) { if (solid[c]) onSurf += wet[c]; else if (soakC[c] > 0) held += soakC[c] * soak[c]; }
+      return { vapour: vap * AIR.rho * dx * dx * depth, surface: onSurf * dx * depth, held: held * dx * dx * depth };
     }
 
     updateActivity() {

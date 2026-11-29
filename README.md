@@ -82,8 +82,11 @@ reading; the **Guide** button explains the rest.
   against each other, and the page falls back to the processor where the
   browser cannot do it.
 - **Heat.** Conduction through walls, glass, ceilings and roofs by their
-  R-values; heat stored in walls, floors, ceilings and furnishings, so rooms
-  warm and cool at a realistic pace; coils, blowers, people and appliances.
+  R-values; coils, blowers, people and appliances.
+- **What is in the rooms.** Floors, ceilings, wall linings and furnishings
+  hold heat and water vapour and trade both with the air. So rooms warm and
+  cool at a realistic pace, the air sags only a degree or two when the heating
+  stops, and humidity takes hours to follow a change, as in a lived-in room.
 - **Air leaks.** How leaky the building is, from airtight to very leaky, sized
   the way a blower-door test sizes it. The outdoor air that leaks in follows
   from the weather (more when it is colder or windier outdoors) and comes in
@@ -94,6 +97,9 @@ reading; the **Guide** button explains the rest.
 - **Moisture.** Humidity carried by the air, relative humidity and dew point,
   condensation and frost on cold glass and walls, moisture from people and
   cooking, humidifiers and dehumidifiers with their latent heat.
+- **Heat pumps.** Electricity by the outdoor temperature, and by how hard the
+  unit works: asked for less than about a third of its size it runs on and
+  off, and uses more for the same heat.
 - **Sun and sky.** Sun on each wall and roof slope by how squarely it faces
   the sun, through glass onto the floor where the sun's height throws it, and
   heat lost to a clear night sky.
@@ -110,7 +116,7 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-209 checks run on every change (`npm test`), among them the energy books of a
+226 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -119,8 +125,14 @@ It has also been set against one real building: the apartment in the Examples
 list, which has a sensor in every room. With its leakiness and what its heat
 pump head really holds picked to fit, the model put all six rooms within about
 2 °F of a night's readings and drew about what the real heat pump is estimated
-to have used (it has no meter of its own). That is a fit to one night, not a proof; it is how the
-missing air leaks and floor loss were found, and a bug with them.
+to have used (it has no meter of its own). The same home run hour by hour
+through a recorded winter day, with the real weather, kept five of the six rooms within about
+2 °F of their sensors and one room 5 °F too warm, with the bedroom's CO₂
+within about 140 ppm, and its air came out too dry. That is a fit to one
+home, not a proof. It is how the missing air leaks and floor loss were found,
+a bug with them, and then three more faults: rooms that let go of their heat
+far too fast, humidity that moved in minutes, and a heat pump that kept
+getting more efficient as its load fell.
 
 It is still a model on a coarse grid, and best for seeing *why* and comparing
 *this against that*. Known limits:
@@ -140,6 +152,13 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   its outside walls: no draught in at the floor and out at the ceiling yet, no
   windward and lee side. A new layout starts airtight until you pick how leaky
   it is under Conditions.
+- **What is in a room is not drawn.** Floors, wall linings and furnishings
+  are one store of heat and one of moisture for each bit of room, the same
+  for every building of a kind. Furniture does not block air, and a real
+  room's first minutes after the heating stops have not been checked against
+  a measured one yet.
+- **A heat pump running on and off** follows the rating standards' rule;
+  field studies find ductless units doing worse than that in mild weather.
 - **What is under the floor is not drawn.** A crawl space or basement is taken
   to sit part of the way to the outdoor temperature, and a slab loses a
   handbook amount per foot of outside wall; the ground does not store heat.
