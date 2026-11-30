@@ -1,0 +1,182 @@
+// Airflow Lab design loads: what each room of a building drawn from above loses on a winter design day and gains
+// on a summer one, worked out from the drawing by hand sums (areas times U-values times temperature differences),
+// with the same numbers the simulation uses. No DOM: runs in the browser and in Node.
+//
+// What goes into it:
+//   - Outside walls, windows and doors: found by walking along every wall and looking at what is on each side
+//     (a room on one side and outdoor air on the other). A wall's length is its clear length inside the room;
+//     its height is the ceiling height; a window or door has its own height. U = 1 / (1 / film indoors + R + 1 / film outdoors),
+//     the indoor film still air (8.3 W/m2.K), the outdoor one rising with the design wind (8.3 + 3.8 x m/s).
+//   - The ceiling: its insulation between two still-air films, to the outdoor temperature (an attic is taken to
+//     be as cold as outdoors, which is the safe side); nothing with a heated room above.
+//   - The floor: the simulation's own figures (a crawl space or basement part of the way to outdoors; a slab by
+//     so much per metre of outside wall).
+//   - Air leaks: the blower-door size of the building and the LBL model for the design temperatures and wind, shared
+//     out to the rooms by their length of outside wall, as the simulation shares it; with a crawl space or
+//     basement, the part that comes up through the floor arrives warmer. Fans that send air outdoors add by squares.
+//   - Summer only: sun through each window and on each wall by which way it faces (the sun's strength, direction
+//     and height as given), heat from the people and equipment that are switched on, and the moisture the leaks
+//     and the people bring (the latent load).
+// What it leaves out: the building's stored heat (a real summer peak is lower, because walls and furnishings soak
+// up part of it), sun on the roof, shade, ducts, and windows or doors standing open.
+(function (root, factory) {
+  const node = typeof module === 'object' && module.exports;
+  const api = factory(node ? require('./sim.js') : root.AirSim, node ? require('./scene.js') : root.AirScene);
+  if (node) module.exports = api; else root.AirLoads = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (AirSim, S) {
+  'use strict';
+  const { AIR, FILM_STILL, FILM_PER_SPEED, psy } = AirSim;
+
+  // The design days. Winter: 17 F outdoors with a 15 mph wind, 70 F indoors. Summer: 95 F at 50%, 75 F at 50%
+  // indoors, a 7.5 mph wind, full sun from the west, 45 degrees up. Every one of them can be set.
+  const DEFAULTS = {
+    heat: { tout: -8.333, tin: 21.111, wind: 6.7 },
+    cool: { tout: 35, tin: 23.889, rhOut: 50, rhIn: 50, wind: 3.35, sun: 850, sunFrom: 'W', sunHeight: 45 },
+    supplyHeat: 16.667, supplyCool: 11.111,      // K between supply air and room air (30 F heating, 20 F cooling)
+  };
+  const num = (v, d, lo, hi) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.max(lo, Math.min(hi, +v)) : d);
+  function cleanDesign(d) {
+    d = d && typeof d === 'object' ? d : {};
+    const h = d.heat || {}, c = d.cool || {}, D = DEFAULTS;
+    return {
+      heat: { tout: num(h.tout, D.heat.tout, -60, 30), tin: num(h.tin, D.heat.tin, 0, 35), wind: num(h.wind, D.heat.wind, 0, 20) },
+      cool: {
+        tout: num(c.tout, D.cool.tout, 0, 60), tin: num(c.tin, D.cool.tin, 10, 35), rhOut: num(c.rhOut, D.cool.rhOut, 1, 100), rhIn: num(c.rhIn, D.cool.rhIn, 10, 90),
+        wind: num(c.wind, D.cool.wind, 0, 20), sun: num(c.sun, D.cool.sun, 0, 1200), sunFrom: S.COMPASS[c.sunFrom] != null ? c.sunFrom : D.cool.sunFrom, sunHeight: num(c.sunHeight, D.cool.sunHeight, 3, 87),
+      },
+    };
+  }
+
+  // a room's name, or its number where it has none
+  const roomName = (scene, sim, r) => S.roomName(scene, sim, r) || 'Room ' + (r + 1);
+
+  // What each room is made of, measured off the drawing.
+  function takeoff(scene, sim) {
+    const { dx, roomOf } = sim, H = scene.depth;
+    const rooms = sim.rooms.map((cells, r) => ({ index: r, name: roomName(scene, sim, r), area: cells.length * dx * dx, volume: cells.length * dx * dx * H, outside: 0, pieces: [], openOut: 0 }));
+    const side = (x, y) => { const c = sim.cellAt(x, y); return c < 0 ? -2 : roomOf[c]; };
+    for (const w of scene.walls) {
+      const L = S.wallLen(w);
+      if (!(L > 1e-6)) continue;
+      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux, reach = S.rasterHalf(w.t, dx) + 0.6 * dx, ds = dx / 2;
+      const ops = scene.openings.filter((o) => o.wall === w.id);
+      const found = new Map();      // room -> the piece of this wall that is that room's outside wall
+      for (let s = ds / 2; s < L; s += ds) {
+        const px = w.x1 + ux * s, py = w.y1 + uy * s;
+        const a = side(px + nx * reach, py + ny * reach), b = side(px - nx * reach, py - ny * reach);
+        let r, ox, oy;      // the room, and which way is out
+        if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; } else continue;
+        let p = found.get(r);
+        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, ox, oy, length: 0, wallArea: 0, windows: {}, doorArea: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
+        p.length += ds; rooms[r].outside += ds;
+        const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
+        if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * H; continue; }
+        const z = S.openingSpan(o, H), tall = Math.max(0, Math.min(H, z[1]) - Math.max(0, z[0]));
+        p.wallArea += ds * (H - tall);
+        if (o.kind === 'window') { const g = S.GLAZING[o.glazing] ? o.glazing : 'double'; p.windows[g] = (p.windows[g] || 0) + ds * tall; if (o.open) rooms[r].openOut += ds * tall; }
+        else if (o.kind === 'door') { p.doorArea += ds * tall; if (o.open) rooms[r].openOut += ds * tall; }
+        else rooms[r].openOut += ds * tall;      // a vent standing open, or an opening with no door, to outdoors: a hole
+      }
+    }
+    // what stands in each room: the people and equipment that give off heat, and what heats and cools it
+    for (const rm of rooms) { rm.people = 0; rm.peopleWater = 0; rm.equipment = 0; rm.units = []; }
+    for (const d of scene.devices) {
+      const c = sim.cellAt(d.x, d.y), r = c >= 0 ? roomOf[c] : -1;
+      if (!(r >= 0)) continue;
+      const rm = rooms[r], def = S.DEVICES[d.kind] || {};
+      if (def.thermostat || d.kind === 'heater' || d.kind === 'baseboard' || d.kind === 'cooler' || d.kind === 'stove') { rm.units.push(d); continue; }
+      if (!d.on) continue;
+      if (d.kind === 'person') { rm.people += d.power || 0; rm.peopleWater += d.moist || 0; }
+      else if ((d.kind === 'appliance' || d.kind === 'rack' || d.kind === 'smoke') && d.power > 0) rm.equipment += d.power;
+    }
+    return rooms;
+  }
+
+  // The most a heating or cooling device can give on a design day, W: [heating at the winter temperature, cooling at the summer one].
+  function unitMost(d, D) {
+    const def = S.DEVICES[d.kind] || {};
+    if (!d.on) return [0, 0];
+    if (d.kind === 'heatpump' || d.kind === 'ahu') {
+      const hp = S.heatPumpSpec(d);
+      return [d.mode === 'cool' ? 0 : S.heatPumpMost(hp, true, D.heat.tout), d.mode === 'heat' ? 0 : S.heatPumpMost(hp, false, D.cool.tout)];
+    }
+    if (def.thermostat) return [d.capacity || 0, 0];                    // a heated floor
+    if (d.kind === 'cooler') return [0, Math.abs(d.power || 0)];
+    return [Math.max(0, d.power || 0), 0];
+  }
+
+  // The loads. `design` as cleanDesign gives it; sim is the flat solver object of the layout (it holds the rooms).
+  function report(scene, sim, design) {
+    const D = cleanDesign(design), env = scene.env, H = scene.depth, plan = scene.mode === 'plan';
+    const rooms = takeoff(scene, sim), notes = [];
+    const ceil = S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
+    const uCeil = plan && ceil.rsi < Infinity ? 1 / (ceil.rsi + 2 / FILM_STILL) : 0;
+    const volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
+    const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? sim.mechLeak || 0 : 0;
+    // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
+    const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
+    const one = (season) => {
+      const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
+      const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
+      const natural = S.leakFlow(ela, dT, d.wind), q = Math.sqrt(natural * natural + fans * fans);      // m3/s of outdoor air through the cracks
+      // the sun, summer only: its strength on an upright face that looks toward (ox, oy)
+      const a = (S.COMPASS[d.sunFrom] || 0) * Math.PI / 180, e = (d.sunHeight || 0) * Math.PI / 180, lx = -Math.sin(a), ly = Math.cos(a);
+      const sunOn = (ox, oy) => (heating || !(d.sun > 0) ? 0 : d.sun * Math.cos(e) * Math.max(0, -(lx * ox + ly * oy)));
+      const wOut = heating ? 0 : psy.wFromRh(d.tout, d.rhOut / 100), wIn = heating ? 0 : psy.wFromRh(d.tin, d.rhIn / 100);
+      const ground = floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null;
+      return rooms.map((rm) => {
+        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, sunGlass: 0, sunWalls: 0, people: 0, equipment: 0, latent: 0 };
+        for (const p of rm.pieces) {
+          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(1 / S.DOOR.c);
+          L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
+          L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + ud * p.doorArea * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
+          for (const g of Object.keys(p.windows)) { L.windows += U(1 / S.GLAZING[g].c) * p.windows[g] * dT; L.sunGlass += S.GLAZING[g].sun * p.windows[g] * sun; }
+        }
+        L.floor = floor.edge ? floor.edge * rm.outside * dT : S.floorU(floor) * rm.area * dT;
+        const share = outside > 0 ? rm.outside / outside : 0;
+        L.leaks = AIR.rhoCp * q * share * dT * viaFloor;
+        L.leakFlow = q * share;
+        if (!heating) {
+          L.people = rm.people; L.equipment = rm.equipment;
+          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + rm.peopleWater * psy.L_VAP;
+        }
+        L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.sunGlass + L.sunWalls + L.people + L.equipment;
+        L.flow = L.total > 0 ? L.total / (AIR.rhoCp * (heating ? DEFAULTS.supplyHeat : DEFAULTS.supplyCool)) : 0;      // m3/s of supply air that would carry it
+        return L;
+      });
+    };
+    const heat = one('heat'), cool = one('cool');
+    const KEYS = ['walls', 'windows', 'doors', 'ceiling', 'floor', 'leaks', 'sunGlass', 'sunWalls', 'people', 'equipment', 'latent', 'total', 'flow', 'leakFlow'];
+    const sum = (list) => { const t = {}; for (const k of KEYS) t[k] = list.reduce((a, x) => a + (x[k] || 0), 0); return t; };
+    const out = rooms.map((rm, i) => {
+      const units = rm.units.map((d) => { const m = unitMost(d, D); return { id: d.id, label: S.defOf(d).label, heat: m[0], cool: m[1], ducted: d.kind === 'ahu' }; });
+      return { index: rm.index, name: rm.name, area: rm.area, volume: rm.volume, outside: rm.outside, openOut: rm.openOut, heat: heat[i], cool: cool[i], units,
+        canHeat: units.reduce((a, u) => a + u.heat, 0), canCool: units.reduce((a, u) => a + u.cool, 0) };
+    });
+    if (!plan) notes.push('This layout is a side view: the sums are for a building drawn from above.');
+    if (!rooms.length) notes.push('There are no closed rooms yet. Draw walls all the way round.');
+    if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
+    if (leak.ach50 === 0) notes.push('Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
+    if (uCeil > 0 && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
+    return {
+      design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
+      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes,
+      supplyHeat: DEFAULTS.supplyHeat, supplyCool: DEFAULTS.supplyCool,
+    };
+  }
+
+  // The report as a table of text, for a spreadsheet: one row a room, then the whole building. Heat in the units asked for.
+  function csv(rep, us) {
+    const k = us ? 3.412142 : 1, u = us ? 'BTU/h' : 'W', a = us ? 10.7639 : 1, au = us ? 'sq ft' : 'm2', f = us ? 2118.88 : 1000, fu = us ? 'CFM' : 'L/s';
+    const cols = [['walls', 'Walls'], ['windows', 'Windows'], ['doors', 'Doors'], ['ceiling', 'Ceiling'], ['floor', 'Floor'], ['leaks', 'Air leaks']];
+    const extra = [['sunGlass', 'Sun through glass'], ['sunWalls', 'Sun on walls'], ['people', 'People'], ['equipment', 'Equipment']];
+    const head = ['Room', 'Floor area, ' + au].concat(cols.map((c) => 'Heating: ' + c[1] + ', ' + u), ['Heating load, ' + u, 'Heating air, ' + fu],
+      cols.concat(extra).map((c) => 'Cooling: ' + c[1] + ', ' + u), ['Cooling load (sensible), ' + u, 'Cooling moisture (latent), ' + u, 'Cooling air, ' + fu]);
+    const row = (name, area, h, c) => [name, (area * a).toFixed(0)].concat(cols.map((x) => Math.round(h[x[0]] * k)), [Math.round(h.total * k), Math.round(h.flow * f)],
+      cols.concat(extra).map((x) => Math.round(c[x[0]] * k)), [Math.round(c.total * k), Math.round(c.latent * k), Math.round(c.flow * f)]);
+    const q = (v) => (/[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+    return [head].concat(rep.rooms.map((r) => row(r.name, r.area, r.heat, r.cool)), [row('Whole building', rep.area, rep.heat, rep.cool)]).map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
+  }
+
+  return { DEFAULTS, cleanDesign, roomName, takeoff, report, csv, unitMost };
+});

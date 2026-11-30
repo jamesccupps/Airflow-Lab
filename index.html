@@ -44,6 +44,7 @@
     <div class="spacer"></div>
 
     <div class="group">
+      <button id="btnLoads" class="btn" data-tip="Loads|What each room loses on a winter design day and gains on a summer one, worked out from the drawing: for sizing heating and cooling.">Loads</button>
       <button id="btnHelp" class="btn" data-tip="Guide|What everything is and how to use it.">Guide</button>
       <select id="examples" class="select" aria-label="Load an example layout"></select>
       <button id="btnOpen" class="btn" data-tip="Open|Open a layout saved earlier.">Open</button>
@@ -159,6 +160,13 @@
 
 <div id="uitip" hidden></div>
 
+<div id="loads" hidden>
+  <div class="loads-card" role="dialog" aria-modal="true" aria-labelledby="loadsTitle">
+    <div class="loads-head"><h1 id="loadsTitle">Heating and cooling loads</h1><span id="loadsName" class="dim"></span></div>
+    <div id="loadsBody"></div>
+    <div class="loads-actions"><button id="loadsPrint" type="button" class="btn">Print</button><button id="loadsCsv" type="button" class="btn">Save as a spreadsheet (CSV)</button><button id="loadsClose" type="button" class="btn primary">Close</button></div>
+  </div>
+</div>
 <div id="guide" hidden>
   <div class="guide-card" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
     <h1 id="guideTitle">How Airflow Lab works</h1>
@@ -197,6 +205,7 @@
           <li><b>Leaks and the floor:</b> under Conditions, pick how leaky the building is (<b>Air leaks</b>) and what is <b>Under the floor</b>: a heated room, a crawl space, a basement or a slab. A new layout starts airtight over a heated room. Over a crawl space or basement, <b>Ground under it</b> can be damp bare earth: the air that comes up through the floor then carries the ground's moisture. Click a room to see what it loses each way.</li>
           <li><b>Fans and pressure:</b> a fan moves what the building lets through. In a shut room it needs a way for air to follow: an open vent, window or door, or a building that leaks (<b>Air leaks</b>). Click a room to see its <b>Pressure</b> against outdoors; click a fan to see how much of its set air it is really moving.</li>
           <li><b>What is in the rooms:</b> floors, walls and furnishings hold heat and water vapour, so a room's air sags only a degree or two when the heating stops, and its humidity takes hours to follow a change. <b>Rooms hold heat and moisture like</b> under Conditions sets how much; pick <b>Nothing</b> to see bare air.</li>
+          <li><b>Loads</b> at the top works out, from the drawing, what each room loses on a winter design day and gains on a summer one, and the air it takes to carry that: the numbers heating and cooling are sized from. Click inside a room to give it a <b>name</b>. For a whole house or a shop, set <b>Field</b> under Conditions to the large one.</li>
           <li><b>Heat pumps:</b> click one and tick <b>Set from its data sheet</b> to type in what its maker publishes (the heat it gives and the watts it draws at each outdoor temperature); it then gives and draws that, less in the cold as the sheet says. <b>Runs: On and off</b> makes it start and stop like a single-speed unit: watch it at 1× to Max, with a sensor on the chart.</li>
           <li>Under <b>Show</b> on the right, switch the colours to air speed, smoke, CO₂ or pressure.</li>
           <li>Place a <b>Sensor</b> and open the <b>Sensor chart</b> at the bottom to watch readings over time.</li>
@@ -214,6 +223,7 @@
 <script src="js/ducts.js"></script>
 <script src="js/roof.js"></script>
 <script src="js/scene.js"></script>
+<script src="js/loads.js"></script>
 <script src="js/sim3.js"></script>
 <script src="js/gpu3.js"></script>
 <script src="js/scene3.js"></script>

@@ -129,10 +129,32 @@ reading; the **Guide** button explains the rest.
   duct runs through, so a bare duct in a cold attic warms the attic.
 - **Tracers.** Smoke and CO₂ ride with the air, through rooms and ducts.
 
+## Use it to size a real building
+
+- **Loads.** One button works out, from the drawing, what each room loses on
+  a winter design day and gains on a summer one: walls, windows and doors by
+  which way they face, ceiling, floor, air leaks, sun, people and equipment,
+  and the moisture to take out. With it come the load per square foot, the
+  supply air that would carry it, and what the heating and cooling you have
+  drawn can give on that day. Set the two design days for where the building
+  is; print it or save it as a spreadsheet.
+- **Name the rooms** by clicking inside them.
+- **A bigger field.** Under Conditions, the field can be 85 ft 4 in by
+  53 ft 4 in: a whole house or a shop.
+- **A heat pump from its data sheet** (above), counted in the report at what
+  it really has at the design temperature.
+
+The report is hand sums with the same numbers the moving model uses, and the
+two agree: run to rest, each room's heater settles within 3% of the report's
+load. It leaves out the heat the building stores (a real summer peak is lower),
+sun on the roof, shade and duct losses, and it does not look up design days
+by place yet. The list of what a full tool still needs, for homes and for
+commercial buildings, is in the [roadmap](ROADMAP.md).
+
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-265 checks run on every change (`npm test`), among them the energy books of a
+297 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

@@ -1210,7 +1210,7 @@
             if (d < bd) { bd = d; best = cells[k]; }
           }
           const st = S.roomStats(scene, sim, r);
-          this._rooms.push({ index: r, cells, x: (best % nx + 0.5) * sim.dx, y: (((best / nx) | 0) + 0.5) * sim.dx, t: 0, area: st.area, box: st.box });
+          this._rooms.push({ index: r, cells, x: (best % nx + 0.5) * sim.dx, y: (((best / nx) | 0) + 0.5) * sim.dx, t: 0, area: st.area, box: st.box, name: S.roomName(scene, sim, r) });
         }
       }
       const now = performance.now();
@@ -1281,7 +1281,7 @@
       }
       for (const r of this.roomInfo(scene)) {
         const cx = X(r.x), cy = Y(r.y);
-        place('Room · ' + app.fmt.temp(r.t) + ' · ' + app.fmt.area(r.area), () => [[cx, cy], [cx, cy - 36], [cx, cy + 36], [cx - 110, cy], [cx + 110, cy], [cx - 110, cy - 36], [cx + 110, cy - 36], [cx, cy - 72], [cx, cy + 72]], true);
+        place((r.name || 'Room') + ' · ' + app.fmt.temp(r.t) + ' · ' + app.fmt.area(r.area), () => [[cx, cy], [cx, cy - 36], [cx, cy + 36], [cx - 110, cy], [cx + 110, cy], [cx - 110, cy - 36], [cx + 110, cy - 36], [cx, cy - 72], [cx, cy + 72]], true);
       }
     }
 

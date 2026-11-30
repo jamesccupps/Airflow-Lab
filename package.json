@@ -9,7 +9,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node serve.mjs",
-    "test": "node test/devices.test.js && node test/roof.test.js && node test/physics.test.js && node test/physics3d.test.js",
+    "test": "node test/devices.test.js && node test/roof.test.js && node test/loads.test.js && node test/physics.test.js && node test/physics3d.test.js",
     "shots": "node tools/shots.mjs"
   }
 }

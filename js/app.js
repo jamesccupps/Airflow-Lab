@@ -1,7 +1,7 @@
 // Airflow Lab: wires the simulation, the editor, the chart and the panels together.
 (function () {
   'use strict';
-  const S = window.AirScene, S3 = window.AirScene3, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
+  const S = window.AirScene, S3 = window.AirScene3, Loads = window.AirLoads, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
   const $ = (id) => document.getElementById(id);
   const BUDGET_MS = 11;                 // simulation time allowed per frame
   const STORE_KEY = 'airflowlab.scene.v1', PREF_KEY = 'airflowlab.prefs.v2', GUIDE_KEY = 'airflowlab.guideSeen.v2';
@@ -314,7 +314,7 @@
     state.scene = JSON.parse(json);
     if (S.gridOf(state.scene) !== wantGrid()) { S.convertGrid(state.scene, wantGrid()); json = JSON.stringify(state.scene); }
     lastCommitted = json;
-    if (prev.dx !== state.scene.dx) makeSim();
+    if (prev.dx !== state.scene.dx || prev.nx !== state.scene.nx) makeSim();
     else if (prev.mode !== state.scene.mode) resetSim();
     else markDirty();
     if (state.multi) { state.multi = state.multi.filter(itemOf); if (state.multi.length < 2) state.multi = null; }
@@ -1079,8 +1079,15 @@
     const type = state.sel.type, plan = sc.mode === 'plan';
 
     if (type === 'room') {
-      const st = roomStats(obj.room);
-      title.textContent = 'Room';
+      const st = roomStats(obj.room), named = S.roomName(sc, sim, obj.room);
+      title.textContent = named || 'Room';
+      {
+        // its name: on the picture, and in the loads report
+        const id = 'f' + (++fieldSeq), row = el('div', 'field wide'), lab = el('label', null, 'Name'), inp = el('input');
+        lab.htmlFor = id; inp.type = 'text'; inp.id = id; inp.maxLength = 24; inp.value = named; inp.placeholder = 'Kitchen, Office 2, …';
+        inp.addEventListener('change', () => { S.nameRoom(sc, state.sim, obj.room, inp.value); commit(); });
+        row.append(lab, inp); body.append(row);
+      }
       body.append(el('p', 'hintline', 'The air closed in by these walls. ' + (plan ? 'Volume uses the ceiling height under Conditions.' : 'Seen from the side: floor area and volume use the room depth under Conditions.')));
       const dl = el('dl', 'readings');
       dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
@@ -1429,7 +1436,7 @@
       const u3 = S.unitOf(sc);
       selectField(body, {
         label: 'Air moves', wide: true, value: !sc.air3d ? 'flat' : sc.air3dFine ? 'fine' : '3d',
-        options: [['flat', 'Flat: one layer, floor to ceiling (fast)'], ['3d', 'In 3D: up and down too, ' + fmt.thick(2 * u3) + ' cells'], ['fine', 'In 3D, fine: ' + fmt.thick(u3) + ' cells (graphics card)']],
+        options: [['flat', 'Flat: one layer, floor to ceiling (fast)'], ['3d', 'In 3D: up and down too, ' + fmt.thick(2 * u3) + ' cells']].concat(S.isLarge(sc) ? [] : [['fine', 'In 3D, fine: ' + fmt.thick(u3) + ' cells (graphics card)']]),
         onChange: (v) => {
           const was = sc.air3d;
           sc.air3d = v !== 'flat'; sc.air3dFine = v === 'fine';
@@ -1500,9 +1507,21 @@
       numField(body, { label: 'Rain', conv: CONV.rainRate(), value: env.rain || 0, min: 0, max: 200, onChange: (v) => { env.rain = v; commit(); } });
     }
     selectField(body, {
-      label: 'Detail', wide: true, value: S.isFine(sc) ? 'fine' : 'normal', options: [['normal', 'Normal (' + fmt.thick(S.unitOf(sc)) + ' cells)'], ['fine', 'Fine (' + fmt.thick(S.unitOf(sc) / 2) + ', slow)']],
+      label: 'Detail', wide: true, value: S.isFine(sc) ? 'fine' : 'normal', options: [['normal', 'Normal (' + fmt.thick(S.unitOf(sc)) + ' cells)']].concat(S.isLarge(sc) ? [] : [['fine', 'Fine (' + fmt.thick(S.unitOf(sc) / 2) + ', slow)']]),
       onChange: (v) => { S.setDetail(sc, v === 'fine'); commit(); makeSim(); state.dirty = false; },
     });
+    {
+      // how much room there is to draw in
+      const u = S.unitOf(sc), size = (k) => fmt.len(S.FIELD[k][0] * u) + ' × ' + fmt.len(S.FIELD[k][1] * u);
+      selectField(body, {
+        label: 'Field', wide: true, value: S.isLarge(sc) ? 'large' : 'normal', options: [['normal', size('normal')], ['large', size('large') + ' (slower)']],
+        onChange: (v) => {
+          if (!S.setField(sc, v === 'large')) { toast('The building is too big for the smaller field.', 4500); renderEnv(); return; }
+          commit(); makeSim(); state.dirty = false; fitView(); refreshAll();
+          if (v === 'large') toast('The field is now ' + size('large') + ': room for a whole house or a shop. It has four times the cells, so it runs slower.', 6000);
+        },
+      });
+    }
   }
 
   const HINTS = {
@@ -1793,7 +1812,7 @@
       numField(row, { label: c.dir === 'x' ? 'Cut, from the top' : 'Cut, from the left', conv: CONV.height(), value: c.at, min: sc.dx / 2, max: span - sc.dx / 2, slider: true, sliderStep: sc.dx, onChange: (v, final) => { sc.cut = { dir: c.dir, at: S.snapCut(sc, v) }; cutChanged(); if (final) commit(); } });
     }
   }
-  function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); }
+  function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); renderLoads(); }
 
   // "Whole layout" numbers on the right
   const READ_ROWS = [
@@ -1930,7 +1949,7 @@
   function updateTip() {
     const tip = $('tip'), ed = app.editor, c = state.cursor;
     let rows = null, at = ed.last && ed.last.p;
-    const picking = (state.tool === 'select' || state.tool === 'erase') && $('guide').hidden;
+    const picking = (state.tool === 'select' || state.tool === 'erase') && $('guide').hidden && $('loads').hidden;
     if (state.view3d || state.cutView) {
       // the Side view and the 3D view say what the pointer is on; the tip is the same one the floor plan gives
       const vh = picking ? state.viewHover : null, sc = state.scene;
@@ -1958,6 +1977,84 @@
     if (x + w > renderer.cssW - 8) x = p.sx - 14 - w;
     if (y + hgt > renderer.cssH - 8) y = p.sy - 12 - hgt;
     tip.style.left = Math.max(4, x) + 'px'; tip.style.top = Math.max(4, y) + 'px';
+  }
+
+  // --- the loads report: what each room loses and gains on the design days (loads.js) ---
+  let loadsRep = null;
+  function renderLoads() {
+    if ($('loads').hidden) return;
+    if (state.dirty) { requestAnimationFrame(renderLoads); return; }      // (the grid is about to be redrawn from the layout: wait for it)
+    const sc = state.scene, body = $('loadsBody'), keep = document.activeElement && document.activeElement.id && body.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+    const D = Loads.cleanDesign(sc.design), rep = loadsRep = Loads.report(sc, state.sim, D);
+    body.textContent = '';
+    $('loadsName').textContent = sc.name && sc.name !== 'Untitled' ? sc.name : '';
+    const set = (season, key, v) => { const d = Loads.cleanDesign(sc.design); d[season][key] = v; sc.design = d; commit(); };      // (commit draws the report again)
+    const field = (parent, season, key, label, conv, min, max) => { const row = numField(parent, { label, conv, value: D[season][key], min, max, onChange: (v, final) => { if (final) set(season, key, v); } }); row.querySelector('input').dataset.k = season + key; };
+    const sunConv = () => (us() ? { unit: 'BTU/h·ft²', to: (w) => w / 3.15459, from: (v) => v * 3.15459, step: 10, d: 0 } : plain('W/m²', 50, 0));
+    // the design days
+    body.append(el('p', 'small', 'Worked out from the drawing by hand sums (areas × how well each part insulates × the temperature difference), with the same figures the moving model uses. Set the two design days for where the building is: the coldest and the hottest weather it should be sized for.'));
+    body.append(el('h2', null, 'Winter design day'));
+    const dw = el('div', 'loads-design'); body.append(dw);
+    field(dw, 'heat', 'tout', 'Outdoors', CONV.temp(), -50, 20); field(dw, 'heat', 'tin', 'Indoors', CONV.temp(), 5, 30); field(dw, 'heat', 'wind', 'Wind', CONV.wind(), 0, 20);
+    body.append(el('h2', null, 'Summer design day'));
+    const ds = el('div', 'loads-design'); body.append(ds);
+    field(ds, 'cool', 'tout', 'Outdoors', CONV.temp(), 10, 55); field(ds, 'cool', 'rhOut', 'Outdoor humidity', CONV.pct(), 5, 100);
+    field(ds, 'cool', 'tin', 'Indoors', CONV.temp(), 15, 32); field(ds, 'cool', 'rhIn', 'Indoor humidity', CONV.pct(), 20, 80);
+    field(ds, 'cool', 'wind', 'Wind', CONV.wind(), 0, 20); field(ds, 'cool', 'sun', 'Sun, full strength', sunConv(), 0, 1200);
+    selectField(ds, { label: 'Sun from', value: D.cool.sunFrom, options: Object.keys(S.COMPASS).map((k) => [k, k]), onChange: (v) => set('cool', 'sunFrom', v) });
+    field(ds, 'cool', 'sunHeight', 'Sun, height in the sky', plain('°', 5, 0), 3, 87);
+    // the two tables
+    const hu = us() ? 'BTU/h' : 'W', k = us() ? 3.412142 : 1, round = us() ? 10 : 1;
+    const heat = (w) => commas(Math.round(w * k / round) * round), flow = (q) => commas(CONV.flow().to(q));
+    const per = (w, a) => (a > 0 ? (us() ? (w * 3.412142 / (a * 10.7639)).toFixed(1) : (w / a).toFixed(0)) : '–');
+    const table = (title, cols, season) => {
+      body.append(el('h2', null, title));
+      const wrap = el('div', 'loads-wrap'), t = el('table', 'loads-table'), hr = el('tr');
+      for (const c of cols) { const th = el('th', c.main ? 'main' : null, c.label); hr.append(th); }
+      t.append(el('thead')); t.tHead.append(hr);
+      const tb = el('tbody'); t.append(tb);
+      const line = (name, area, L, can, cls) => {
+        const tr = el('tr', cls || null);
+        for (const c of cols) {
+          const v = c.get(name, area, L, can), td = el('td', (c.main ? 'main' : '') + (v === '0' || v === '–' ? ' zero' : '') + (c.warn && c.warn(L, can) ? ' short' : ''), v);
+          tr.append(td);
+        }
+        tb.append(tr);
+      };
+      for (const r of rep.rooms) line(r.name, r.area, r[season], season === 'heat' ? r.canHeat : r.canCool);
+      line('Whole building', rep.area, rep[season], season === 'heat' ? rep.canHeat : rep.canCool, 'all');
+      wrap.append(t); body.append(wrap);
+    };
+    const part = (key, label) => ({ label, get: (n, a, L) => heat(L[key]) });
+    const shared = [part('walls', 'Walls'), part('windows', 'Windows'), part('doors', 'Doors'), part('ceiling', 'Ceiling'), part('floor', 'Floor'), part('leaks', 'Air leaks')];
+    const first = [{ label: 'Room', get: (n) => n }, { label: 'Floor, ' + (us() ? 'sq ft' : 'm²'), get: (n, a) => (us() ? commas(a * 10.7639) : a.toFixed(1)) }];
+    const last = (what) => [{ label: 'Load, ' + hu, main: true, get: (n, a, L) => heat(L.total) }, { label: (us() ? 'BTU/h per sq ft' : 'W per m²'), get: (n, a, L) => per(L.total, a) },
+      { label: 'Air to carry it, ' + CONV.flow().unit, get: (n, a, L) => flow(L.flow) }, { label: what + ' there can give, ' + hu, get: (n, a, L, can) => (can > 0 ? heat(can) : '–'), warn: (L, can) => can > 0 && can < 0.98 * L.total }];
+    table('Winter: what each room loses, ' + hu, first.concat(shared, last('Heating')), 'heat');
+    {
+      const H = rep.heat, d = D.heat, p = el('p', 'sum');
+      p.textContent = 'With ' + fmt.temp(d.tout, 0) + ' outdoors, ' + fmt.temp(d.tin, 0) + ' indoors and a ' + fmt.wind(d.wind) + ' wind the building loses ' + fmt.heat(H.total) + (rep.area > 0 ? ' (' + per(H.total, rep.area) + (us() ? ' BTU/h per sq ft' : ' W per m²') + ')' : '') + '. '
+        + (rep.canHeat > 0 ? 'The heating in the layout can give ' + fmt.heat(rep.canHeat) + ' in that weather: ' + Math.round(100 * rep.canHeat / Math.max(1, H.total)) + '% of it.' : 'There is no heating in the layout yet.');
+      body.append(p);
+    }
+    const summer = shared.concat([part('sunGlass', 'Sun through glass'), part('sunWalls', 'Sun on walls'), part('people', 'People'), part('equipment', 'Equipment')]);
+    const lastC = last('Cooling'); lastC.splice(1, 0, { label: 'Moisture, ' + hu, get: (n, a, L) => heat(L.latent) });
+    table('Summer: what each room gains, ' + hu, first.concat(summer, lastC), 'cool');
+    {
+      const C = rep.cool, d = D.cool, p = el('p', 'sum'), all = C.total + C.latent;
+      p.textContent = 'With ' + fmt.temp(d.tout, 0) + ' and ' + Math.round(d.rhOut) + '% outdoors, ' + fmt.temp(d.tin, 0) + ' and ' + Math.round(d.rhIn) + '% indoors, the building gains ' + fmt.heat(C.total) + ' of heat and ' + fmt.heat(C.latent) + ' as moisture to take out: ' + fmt.heat(all) + ' in all'
+        + (us() ? ' (' + (all * 3.412142 / 12000).toFixed(1) + ' tons)' : '') + '. ' + (rep.canCool > 0 ? 'The cooling in the layout can give ' + fmt.heat(rep.canCool) + ' in that weather.' : 'There is no cooling in the layout yet.');
+      body.append(p);
+    }
+    for (const n of rep.notes) body.append(el('p', 'small', '• ' + n));
+    body.append(el('p', 'small', '"Air to carry it" is the supply air that brings that much heat at ' + (us() ? '30 °F' : '17 °C') + ' above the room (heating) or takes it away at ' + (us() ? '20 °F' : '11 °C') + ' below it (cooling). '
+      + 'A heat pump set from its data sheet is counted at what its sheet says it gives at the design temperature; an air handler is counted in the room it stands in. '
+      + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses. Press Play to see the same building as moving air.'));
+    if (keep) { const n = body.querySelector('[data-k="' + keep + '"]'); if (n) n.focus(); }
+  }
+  function showLoads(show) {
+    $('loads').hidden = !show;
+    if (show) { renderLoads(); $('loads').querySelector('.loads-card').scrollTop = 0; $('loadsClose').focus({ preventScroll: true }); }
   }
 
   function showGuide(show) {
@@ -2206,6 +2303,17 @@
   $('btnHelp').addEventListener('click', () => showGuide(true));
   $('guideClose').addEventListener('click', () => showGuide(false));
   $('guide').addEventListener('pointerdown', (e) => { if (e.target === $('guide')) showGuide(false); });
+  $('btnLoads').addEventListener('click', () => showLoads(true));
+  $('loadsClose').addEventListener('click', () => showLoads(false));
+  $('loads').addEventListener('pointerdown', (e) => { if (e.target === $('loads')) showLoads(false); });
+  $('loadsPrint').addEventListener('click', () => window.print());
+  $('loadsCsv').addEventListener('click', () => { if (loadsRep) download(Loads.csv(loadsRep, us()), 'text/csv', fileBase() + '-loads.csv'); });
+  // while the report is open, Esc closes it and nothing but typing in its own boxes reaches the page
+  window.addEventListener('keydown', (e) => {
+    if ($('loads').hidden) return;
+    e.stopImmediatePropagation();
+    if (e.key === 'Escape') { e.preventDefault(); showLoads(false); }
+  }, true);
   // while the guide is open, Esc and Enter close it and nothing reaches the editor
   window.addEventListener('keydown', (e) => {
     if ($('guide').hidden) return;

@@ -9,7 +9,7 @@ known limit. This file is what to keep in mind when changing or publishing it.
 
 - **Real equations, real units, and a check before it counts as done.** Every piece of physics gets a check against
   a known answer (a hand sum, a textbook case, a balance of joules or grams) in `test/`. A feature without one is
-  not finished. Keep all four Node files passing after any change to a solver.
+  not finished. Keep all five Node files passing after any change to a solver.
 - **Nothing leaves the browser.** No analytics, no web fonts, no CDN scripts, no requests at all beyond the page's
   own files. three.js is a copy in `lib/three`.
 - **One building, three views.** Floor plan, Side view and 3D show the same thing from the same numbers. A feature
@@ -22,7 +22,7 @@ known limit. This file is what to keep in mind when changing or publishing it.
 - Run: `node serve.mjs` (http://localhost:5180/), or `Start Airflow Lab.cmd` on Windows (port 5190). The page needs
   an http address: opened from disk, the browser will not load the three.js module.
 - Checks: `npm test`, or one file at a time: `node test/devices.test.js`, `node test/roof.test.js`,
-  `node test/physics.test.js`, `node test/physics3d.test.js`. They take minutes and use a whole core: run them in
+  `node test/loads.test.js`, `node test/physics.test.js`, `node test/physics3d.test.js`. They take minutes and use a whole core: run them in
   the background, at low priority, never two at once.
 - The graphics-card solver cannot run in Node. Check it in the page: load `test/gpu.browser.js` with a script tag
   from the console, then `await gpuCheck.all()`.
@@ -106,6 +106,15 @@ known limit. This file is what to keep in mind when changing or publishing it.
   How a sheet's points are joined is written above `sheetSide`; a new rule there needs a hand sum in check group D11.
 - Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room
   as a block every few sweeps (`blockCorrect`). Keep it when changing the long step.
+- `js/loads.js`: the loads report (the Loads button): hand sums from the drawing, no DOM. `takeoff` walks along every
+  wall and looks at what is on each side (`sim.roomOf`), which gives each room's outside walls, glass and doors by
+  the way they face; `report` turns that into winter and summer loads with the simulation's own figures
+  (`wallRsi`, `GLAZING`, `CEILINGS`, `floorU`, `leakArea` / `leakFlow`, the films). When a loss in the model changes,
+  change it here too: check group L6 sets the report against the running model, part by part. The design days live
+  in `scene.design`, room names in `scene.roomTags` (a point with a name: `S.roomName`, `S.nameRoom`).
+- The field is 128 by 80 units, or large: 256 by 160 units on the same cells (`S.FIELD`, `S.isLarge`, `S.setField`).
+  "Fine" is half-size cells on the normal field (`S.isFine` goes by the cell size, not the cell count). Nothing may
+  assume 128 by 80: use `S.sceneW` / `S.sceneH`.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice
   and meltwater of a building drawn from above. The air solvers hand the roof joules and get temperatures back, so
   the books balance.
@@ -146,7 +155,7 @@ known limit. This file is what to keep in mind when changing or publishing it.
   that touches them. There is nothing to build.
 - The version is in two places: `package.json` and the Guide's last line in `index.html` (`#appVersion`). Bump
   both, update the README and the roadmap, retake the pictures when the screens changed, commit, push, and wait
-  for the Tests workflow: twelve jobs, one per check file and machine, the slowest about half an hour. (A push
+  for the Tests workflow: fifteen jobs, one per check file and machine, the slowest about half an hour. (A push
   that changes only writing, the page or the pictures does not start it.)
 - A release is an annotated tag `vX.Y.Z` and a GitHub release titled `Airflow Lab X.Y.Z` with
   `Airflow-Lab.zip` attached under exactly that name (`git archive --format=zip --prefix=Airflow-Lab/ -o

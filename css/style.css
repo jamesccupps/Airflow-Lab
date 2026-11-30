@@ -230,6 +230,42 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #probe { font-variant-numeric: tabular-nums; color: var(--text); }
 #hint { overflow: hidden; text-overflow: ellipsis; }
 
+/* the loads report */
+#loads { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(5, 7, 10, .68); }
+.loads-card {
+  width: min(1240px, 100%); max-height: 100%; overflow: auto; padding: 20px 24px 16px; user-select: text;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .6);
+}
+.loads-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.loads-card h1 { margin: 0; font-size: 19px; }
+.loads-card h2 { margin: 16px 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+.loads-card p { margin: 0 0 8px; line-height: 1.5; }
+.loads-card p.sum { font-size: 13.5px; }
+.loads-card p.small { color: var(--dim); font-size: 12px; }
+.loads-design { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 0 22px; }
+.loads-wrap { overflow-x: auto; margin-bottom: 8px; }
+.loads-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.loads-table th, .loads-table td { padding: 5px 9px; text-align: right; border-bottom: 1px solid var(--line); }
+.loads-table th { color: var(--dim); font-weight: 500; font-size: 11.5px; vertical-align: bottom; white-space: normal; }
+.loads-table th:first-child, .loads-table td:first-child { text-align: left; }
+.loads-table td.main, .loads-table th.main { color: var(--text); font-weight: 600; }
+.loads-table tr.all td { border-top: 1px solid #3a4654; border-bottom: 0; font-weight: 600; }
+.loads-table td.zero { color: #4d5a69; }
+.loads-table td.short { color: #ffcf6b; }
+.loads-actions { display: flex; gap: 8px; margin-top: 14px; }
+.loads-actions .primary { margin-left: auto; }
+@media print {
+  html, body { height: auto; overflow: visible; background: #fff; }
+  #app, #guide, #toast, #tip, .loads-actions { display: none !important; }
+  #loads { position: static; display: block; padding: 0; background: none; }
+  .loads-card { width: auto; max-height: none; overflow: visible; border: 0; box-shadow: none; background: #fff; padding: 0; }
+  .loads-card, .loads-card * { color: #000 !important; }
+  .loads-card input, .loads-card select { background: #fff !important; border-color: #999 !important; }
+  .loads-card input[type=range] { display: none; }
+  .loads-table th, .loads-table td { border-bottom-color: #bbb; padding: 3px 6px; font-size: 10.5px; }
+  .loads-wrap { overflow: visible; }
+}
+
 /* guide */
 #guide { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(5, 7, 10, .68); }
 .guide-card {

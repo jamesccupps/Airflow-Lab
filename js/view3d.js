@@ -1230,7 +1230,7 @@
         for (const q of taken) if (r[0] < q[0] + q[2] && r[0] + r[2] > q[0] && r[1] < q[1] + q[3] && r[1] + r[3] > q[1]) return;
         taken.push(r); R2.label(ctx, text, s[0], s[1], 'center', bold);
       };
-      for (const r of R2.roomInfo(scene)) put('Room · ' + app.fmt.temp(r.t) + ' · ' + app.fmt.area(r.area), this.section ? this.P(r.x, r.y, this.depth * 0.5) : this.P(r.x, r.y, 0.05), true);
+      for (const r of R2.roomInfo(scene)) put((r.name || 'Room') + ' · ' + app.fmt.temp(r.t) + ' · ' + app.fmt.area(r.area), this.section ? this.P(r.x, r.y, this.depth * 0.5) : this.P(r.x, r.y, 0.05), true);
       if (this.roofM) { const R = this.roofM.R; for (let z = 0; z < R.zones.length; z++) put('Attic · ' + app.fmt.temp(R.zoneT[z]), this.P(R.zones[z].x, R.zones[z].y, this.depth + R.zones[z].height * 0.55), true); }
       const picked = !this.section && state.sel && state.sel.type === 'device' ? state.sel.id : -1;
       for (const d of scene.devices) {

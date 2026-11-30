@@ -83,7 +83,11 @@
   const DOOR = { c: 3.0, rhoCp: 3.0e5 };
   const gridOf = (s) => (s.grid === 'ft' ? 'ft' : 'm');
   const unitOf = (s) => GRID_UNIT[gridOf(s)];
-  const isFine = (s) => s.nx > 128;
+  const isFine = (s) => s.dx < unitOf(s) * 0.75;
+  // The field a layout is drawn on: 128 by 80 units (12.8 by 8 m, or 42 ft 8 in by 26 ft 8 in), or the large
+  // one, twice that each way (25.6 by 16 m, or 85 ft 4 in by 53 ft 4 in), for a whole house or a shop.
+  const FIELD = { normal: [128, 80], large: [256, 160] };
+  const isLarge = (s) => s.nx * s.dx > 129 * unitOf(s);
   // Steps the editor snaps to: one cell, and a coarse step (half a metre, or a foot).
   const snapSteps = (s) => ({ fine: s.dx, coarse: gridOf(s) === 'ft' ? FT : r4(5 * s.dx) });
   const wallThicknesses = (s) => { const u = unitOf(s); return [r4(u), r4(2 * u), r4(3 * u)]; };
@@ -233,11 +237,34 @@
       grid: 'm', dx: 0.1, nx: 128, ny: 80, depth: 2.5,
       env: { tout: 5, tinit: 20, wind: 0, windFrom: 'W', rhOut: 60, rhIn: 40, snowStart: 0, snowfall: 0, rain: 0, sun: 0, sunAngle: 60, sunFrom: 'S', sunHeight: 35, clearSky: false, mass: 'medium', ceiling: 'r38', leak: 'none', floor: 'none', ground: 'dry', tground: 10, weather: { mode: 'steady', startHour: 8, swing: 5 } },
       walls: [], openings: [], devices: [], ducts: [], seq: 1,
+      // names given to rooms: each is a point with a name, and names the room it lies in
+      roomTags: [],
       // the roof over a building drawn from above (roof.js): shape, pitch (rise in 12), which way the ridge runs, eaves, attic vents
       roof: Object.assign({}, Roof.DEFAULTS),
     };
   }
   const sceneW = (s) => s.nx * s.dx, sceneH = (s) => s.ny * s.dx;
+  // The name a room has been given ('' if none). sim is the flat solver object: it knows which cells are which room.
+  function roomName(scene, sim, r) {
+    for (const t of scene.roomTags || []) { const c = sim.cellAt(t.x, t.y); if (c >= 0 && sim.roomOf[c] === r && t.name) return t.name; }
+    return '';
+  }
+  // Give room r a name (or take it away with ''): the tag goes on the cell of the room nearest its middle.
+  function nameRoom(scene, sim, r, name) {
+    const cells = sim.rooms && sim.rooms[r];
+    if (!cells || !cells.length) return false;
+    scene.roomTags = (scene.roomTags || []).filter((t) => { const c = sim.cellAt(t.x, t.y); return !(c >= 0 && sim.roomOf[c] === r); });
+    name = String(name || '').trim().slice(0, 24);
+    if (!name) return true;
+    const { nx, dx } = sim;
+    let mx = 0, my = 0;
+    for (let k = 0; k < cells.length; k++) { mx += cells[k] % nx; my += (cells[k] / nx) | 0; }
+    mx /= cells.length; my /= cells.length;
+    let best = cells[0], bd = Infinity;
+    for (let k = 0; k < cells.length; k++) { const i = cells[k] % nx, j = (cells[k] / nx) | 0, d = (i - mx) * (i - mx) + (j - my) * (j - my); if (d < bd) { bd = d; best = cells[k]; } }
+    scene.roomTags.push({ x: r4((best % nx + 0.5) * dx), y: r4((((best / nx) | 0) + 0.5) * dx), name });
+    return true;
+  }
 
   function addWall(scene, x1, y1, x2, y2, mat, t) {
     const w = { id: scene.seq++, x1, y1, x2, y2, mat: mat || 'insulated', t: t || 0.2 };
@@ -1723,10 +1750,43 @@
   }
 
   // Cell size: one unit (10 cm or 4 in) is the everyday setting; half of that shows finer detail but is slow.
+  // (the large field has normal cells only: at half-size cells it would be sixteen times the work)
   function setDetail(scene, fine) {
-    const u = unitOf(scene);
+    const u = unitOf(scene), large = isLarge(scene), span = large ? FIELD.large : FIELD.normal;
+    if (large) fine = false;
     scene.dx = r4(fine ? u / 2 : u);
-    scene.nx = fine ? 256 : 128; scene.ny = fine ? 160 : 80;
+    scene.nx = span[0] * (fine ? 2 : 1); scene.ny = span[1] * (fine ? 2 : 1);
+  }
+  // Make the field large, or normal again. What is drawn keeps its place about the middle of the field, so there
+  // is room to add on every side. Going back to the normal field is refused (false) when the building is too big for it.
+  function setField(scene, large) {
+    large = !!large;
+    if (large === isLarge(scene)) return true;
+    const u = unitOf(scene), W = FIELD.normal[0] * u, H = FIELD.normal[1] * u;
+    let sx = W / 2, sy = H / 2;      // to the large field: its middle is this much further on
+    if (!large) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+      for (const w of scene.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
+      for (const d of scene.devices) see(d.x, d.y);
+      for (const d of scene.ducts || []) { see(d.x1, d.y1); see(d.x2, d.y2); }
+      if (x1 >= x0) {
+        if (x1 - x0 > W - 2 * u || y1 - y0 > H - 2 * u) return false;
+        // back by half a field if that keeps everything inside; otherwise as near to that as fits
+        const fit = (lo, hi, span, want) => Math.round(Math.max(u - lo, Math.min(span - u - hi, want)) / u) * u;
+        sx = fit(x0, x1, W, -W / 2); sy = fit(y0, y1, H, -H / 2);
+      } else { sx = -W / 2; sy = -H / 2; }
+    }
+    sx = r4(sx); sy = r4(sy);
+    for (const w of scene.walls) { w.x1 = r4(w.x1 + sx); w.y1 = r4(w.y1 + sy); w.x2 = r4(w.x2 + sx); w.y2 = r4(w.y2 + sy); }
+    for (const d of scene.devices) { d.x = r4(d.x + sx); d.y = r4(d.y + sy); }
+    for (const d of scene.ducts || []) { d.x1 = r4(d.x1 + sx); d.y1 = r4(d.y1 + sy); d.x2 = r4(d.x2 + sx); d.y2 = r4(d.y2 + sy); }
+    for (const t of scene.roomTags || []) { t.x = r4(t.x + sx); t.y = r4(t.y + sy); }
+    if (scene.cut) scene.cut.at = r4(scene.cut.at + (scene.cut.dir === 'x' ? sy : sx));
+    const span = large ? FIELD.large : FIELD.normal;
+    scene.dx = r4(u); scene.nx = span[0]; scene.ny = span[1];
+    if (large) scene.air3dFine = false;
+    return true;
   }
 
   // Move a layout to the other grid, cell for cell. Returns how much it grew (1 if nothing changed).
@@ -1741,6 +1801,7 @@
     for (const o of scene.openings) { o.pos = k(o.pos); o.w = k(o.w); }
     for (const d of scene.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
     for (const d of scene.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
+    for (const t of scene.roomTags || []) { t.x = k(t.x); t.y = k(t.y); }
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
     // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
@@ -1759,7 +1820,12 @@
     const base = newScene(s && s.mode === 'section' ? 'section' : 'plan');
     if (!s || typeof s !== 'object') return base;
     base.grid = s.grid === 'ft' ? 'ft' : 'm';
-    setDetail(base, s.nx > 128 || (s.dx > 0 && s.dx < 0.075));
+    {
+      // fine cells (half a unit), or the large field (twice as many normal cells each way)
+      const u = unitOf(base), fine = s.dx > 0 ? s.dx < 0.75 * u : s.nx > 128;
+      if (!fine && s.dx > 0 && s.nx * s.dx > 129 * u) { base.dx = r4(u); base.nx = FIELD.large[0]; base.ny = FIELD.large[1]; }
+      else setDetail(base, fine);
+    }
     const out = Object.assign(base, {
       name: String(s.name || 'Untitled'),
       note: typeof s.note === 'string' ? s.note.slice(0, 700) : '',
@@ -1839,13 +1905,22 @@
     }
     if (s.cut && (s.cut.dir === 'x' || s.cut.dir === 'y') && Number.isFinite(s.cut.at) && out.mode === 'plan') out.cut = { dir: s.cut.dir, at: snapCut(out, num(s.cut.at, 1, 0, s.cut.dir === 'x' ? H : W)) };
     out.air3d = !!s.air3d && out.mode === 'plan';   // air that also moves up and down (floor plans only)
-    out.air3dFine = out.air3d && !!s.air3dFine;     // ... on cells of one drawing unit (4 in) instead of two
+    out.air3dFine = out.air3d && !!s.air3dFine && !isLarge(out);     // ... on cells of one drawing unit (4 in) instead of two
     {
       const r = s.roof || {}, d = Roof.DEFAULTS, u = unitOf(out);
       out.roof = {
         kind: out.mode === 'plan' && Roof.KINDS[r.kind] ? r.kind : 'none', pitch: Math.round(num(r.pitch, d.pitch, 1, 16)),
         ridge: r.ridge === 'x' || r.ridge === 'y' ? r.ridge : 'auto', over: r4(Math.round(num(r.over, d.over, 0, 1.3) / u) * u), vent: Roof.VENTS[r.vent] ? r.vent : d.vent, air: r.air === 'still' ? 'still' : 'moves',
       };
+    }
+    // room names, and the design days of the load report (loads.js checks their values when it uses them)
+    out.roomTags = (Array.isArray(s.roomTags) ? s.roomTags : []).slice(0, 200)
+      .filter((t) => t && Number.isFinite(+t.x) && Number.isFinite(+t.y) && typeof t.name === 'string' && t.name.trim())
+      .map((t) => ({ x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: t.name.trim().slice(0, 24) }));
+    if (s.design && typeof s.design === 'object') {
+      const pick = (o, keys) => { const r = {}; for (const k of keys) if (o && Number.isFinite(+o[k]) && o[k] !== null && o[k] !== '') r[k] = num(o[k], 0, -100, 2000); return r; };
+      out.design = { heat: pick(s.design.heat, ['tout', 'tin', 'wind']), cool: pick(s.design.cool, ['tout', 'tin', 'rhOut', 'rhIn', 'wind', 'sun', 'sunHeight']) };
+      if (s.design.cool && COMPASS[s.design.cool.sunFrom] != null) out.design.cool.sunFrom = s.design.cool.sunFrom;
     }
     out.seq = seq;
     return out;
@@ -2191,12 +2266,12 @@
 
   return {
     SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
-    newScene, sceneW, sceneH, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
+    newScene, sceneW, sceneH, roomName, nameRoom, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
-    gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
+    gridOf, unitOf, isFine, isLarge, setField, FIELD, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });
