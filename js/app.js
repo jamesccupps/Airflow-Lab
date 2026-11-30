@@ -834,7 +834,7 @@
     if (!d.on) return 0;
     const env = state.scene.env, u = unitOf(d), cfm = deviceFlow(d) * 2118.88, sys = unitSys(d);
     // a ducted unit: the compressor, and a blower working against the measured duct pressure
-    if (sys) return (u ? S.heatPumpPower(u.out, u.cap, u.sense === u.sense ? u.sense : env.tinit, state.sim.tout) : 0) + sys.fanW;
+    if (sys) return (u ? S.heatPumpDraw(u, u.sense === u.sense ? u.sense : env.tinit, state.sim.tout) : 0) + sys.fanW;
     const tin = u && u.sense === u.sense ? u.sense : env.tinit;
     switch (d.kind) {
       case 'heater': case 'baseboard': return u ? u.out : d.power;
@@ -843,7 +843,7 @@
       case 'ceilfan': return 15 + 45 * (d.speed || 0);
       case 'dehum': case 'humid': { const hu = hunitOf(d); return hu ? hu.frac * hu.watts : 0; }
       case 'cooler': return (u ? -u.out : -d.power) / S.heatPumpCop(false, tin, state.sim.tout);
-      case 'heatpump': case 'ahu': return u ? S.heatPumpPower(u.out, u.cap, tin, state.sim.tout) + cfm * (d.kind === 'ahu' ? 0.35 : 0.08) : 0;
+      case 'heatpump': case 'ahu': return u ? S.heatPumpDraw(u, tin, state.sim.tout) + cfm * (d.kind === 'ahu' ? 0.35 : 0.08) : 0;
       case 'fan': return cfm * 0.05;
       default: return 0;
     }
@@ -855,10 +855,16 @@
     return u.out > u.cap * 0.02 ? 'heat' : u.out < -u.cap * 0.02 ? 'cool' : 'idle';
   }
   function unitText(u, d) {
+    const pump = d && u.hp;
+    if (pump && u.hp.cycle && u.level != null) {
+      // an on-and-off unit at normal speed: every start and stop is followed (S.control)
+      if (!u.run) return Math.abs(u.setpoint - u.lag) > S.HP_IDLE ? 'Stopped between runs' : 'Stopped until the room needs it';
+      return (u.run > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out)) + (Math.abs(u.out) < 0.9 * Math.abs(u.level) ? ', just started' : '');
+    }
     if (Math.abs(u.out) < u.cap * 0.02) return 'Resting';
-    // a heat pump asked for less than it can turn down to runs on and off (and pays for it: S.heatPumpPower)
-    const onOff = d && (d.kind === 'heatpump' || d.kind === 'ahu') && S.heatPumpCycling(u.out, u.cap) > 0;
-    return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out)) + (onOff ? ', on and off' : '');
+    // a heat pump asked for less than it gives while it runs is on for part of the time (and pays for the starts: S.heatPumpPower)
+    const share = pump ? S.heatPumpRunShare(u, state.sim.tout) : 1;
+    return (u.out > 0 ? 'Heating ' : 'Cooling ') + fmt.heat(Math.abs(u.out)) + (share < 1 ? ', on ' + Math.max(1, Math.round(100 * share)) + '% of the time' : '');
   }
   // The air a fan set through a wall is really moving, m3/s (flat air; with 3D air the picture's one layer cannot say: null).
   // A fan pushes the air in its hole toward its rated speed, and the rest of the building has to let that air
@@ -947,6 +953,75 @@
   const USES_POWER = { heater: 1, cooler: 1, heatpump: 1, ahu: 1, fan: 1, rack: 1, baseboard: 1, radiant: 1, appliance: 1, ceilfan: 1 };
   const materialOptions = () => Object.entries(S.MATERIALS).map(([k, m]) => [k, m.label]);
 
+  // A heat pump's own settings: how it runs, and its maker's data sheet.
+  function heatPumpFields(body, obj) {
+    const cycle = obj.run === 'cycle';
+    selectField(body, { label: 'Runs', wide: true, value: cycle ? 'cycle' : 'vary', options: [['vary', 'At varying speed'], ['cycle', 'On and off']], onChange: (v) => { if (v === 'cycle') { obj.run = 'cycle'; if (!(obj.onShare > 0)) obj.onShare = 1; if (!(obj.cph > 0)) obj.cph = S.HP_CPH; } else { delete obj.run; delete obj.onShare; delete obj.cph; } commit(); } });
+    if (cycle) {
+      numField(body, { label: 'While on, of its most', conv: CONV.pct(), value: Math.round(100 * (obj.onShare || 1)), min: 30, max: 100, slider: true, sliderStep: 5, onChange: (v, final) => { obj.onShare = Math.round(v) / 100; if (final) commit(); else markDirty(); } });
+      numField(body, { label: 'Starts an hour, at most', unit: '', step: 1, digits: 0, value: obj.cph || S.HP_CPH, min: 1, max: 8, slider: true, sliderStep: 1, onChange: (v, final) => { obj.cph = Math.round(v); if (final) commit(); else markDirty(); } });
+      body.append(el('p', 'hintline', 'It runs in turns, as on a thermostat set for so many starts an hour (3 is usual for a heat pump): that many when it is needed half the time, fewer when it is needed more or less. After each start the heat takes a minute or so to come up while the electricity is drawn in full, so short runs cost more. At 1× to Max you see every start; Fast-forward works with the average.'));
+    } else body.append(el('p', 'hintline', 'It turns itself down to match the room, as far as ' + (obj.sheet ? 'the least its data sheet gives (30% of its most where the sheet does not say)' : '30% of its capacity') + '. Asked for less than that it runs on and off, and the starts cost it.'));
+    checkField(body, 'Set from its data sheet', !!obj.sheet, (v) => { if (v) obj.sheet = S.blankSheet(); else delete obj.sheet; commit(); });
+    if (obj.sheet) sheetFields(body, obj);
+  }
+  // The table a data sheet is typed into: for each outdoor temperature, the heat (or cooling) the unit gives and
+  // the electricity it draws, at the least it turns down to, at its rated point and at its most.
+  function sheetFields(body, obj) {
+    const sh = obj.sheet, heat = CONV.heat(), temp = CONV.temp(), box = el('div', 'sheet');
+    // (the panel is drawn again after every change: put the pointer back in the box it had moved to)
+    const later = () => setTimeout(() => {
+      const a = document.activeElement, k = a && a.dataset ? a.dataset.k : null;
+      commit();
+      const n = k ? $('selBody').querySelector('[data-k="' + k + '"]') : null;
+      if (n) { n.focus(); n.select(); }
+    }, 0);
+    const input = (key, value, label) => { const i = el('input'); i.type = 'number'; i.dataset.k = key; i.value = value; i.setAttribute('aria-label', label); return i; };
+    body.append(el('p', 'hintline', 'From the maker\'s data sheet (the submittal, or a listing of cold-climate heat pumps): for each outdoor temperature it gives, the ' + (us() ? 'BTU/h' : 'heat') + ' the unit gives and the watts of electricity it draws for that. Fill in what the sheet has and leave the rest empty.'));
+    // which unit it is: for your own notes, kept with the layout
+    const nm = el('input', 'sheet-name'); nm.type = 'text'; nm.maxLength = 60; nm.value = sh.name || ''; nm.placeholder = 'Make and model (for your notes)'; nm.dataset.k = 'name'; nm.setAttribute('aria-label', 'Make and model');
+    nm.addEventListener('change', () => { const v = nm.value.trim(); if (v) sh.name = v; else delete sh.name; later(); });
+    box.append(nm);
+    for (const [side, title] of [['heat', 'Heating'], ['cool', 'Cooling']]) {
+      box.append(el('div', 'sheet-title', title));
+      sh[side].forEach((r, i) => {
+        const at = el('div', 'sheet-at'), tIn = input(side + i + 't', String(+temp.to(r.t).toFixed(1)), title + ', outdoor temperature');
+        tIn.addEventListener('change', () => { const v = parseFloat(tIn.value); if (Number.isFinite(v)) r.t = Math.max(-60, Math.min(60, Math.round(temp.from(v) * 1e4) / 1e4)); later(); });
+        const rm = el('button', 'sheet-x', '×'); rm.type = 'button'; rm.title = 'Take this temperature off the sheet'; rm.setAttribute('aria-label', rm.title);
+        rm.addEventListener('click', () => { sh[side].splice(i, 1); commit(); });
+        at.append(el('span', null, 'Outdoors'), tIn, el('span', 'unit', temp.unit), rm);
+        const grid = el('div', 'sheet-grid');
+        grid.append(el('span'), el('span', 'col', 'Least'), el('span', 'col', 'Rated'), el('span', 'col', 'Most'));
+        for (const n of [0, 1]) {
+          grid.append(el('span', 'rowl', n ? (us() ? 'Watts' : 'Electricity, W') : us() ? heat.unit : side === 'heat' ? 'Heat, W' : 'Cooling, W'));
+          for (const k of ['least', 'rated', 'most']) {
+            const v = r[k] && r[k][n], inp = input(side + i + k + n, v > 0 ? String(n ? Math.round(v) : +heat.to(v).toFixed(0)) : '', title + ' at ' + fmt.temp(r.t, 0) + ', ' + k + ', ' + (n ? 'watts of electricity' : heat.unit));
+            inp.min = 0;
+            inp.addEventListener('change', () => {
+              const raw = parseFloat(inp.value), ok = Number.isFinite(raw) && raw > 0;
+              const q = ok ? Math.round(heat.from(raw) * 10) / 10 : 0;
+              if (!n) { if (ok) r[k] = r[k] && r[k][1] > 0 ? [q, r[k][1]] : [q]; else delete r[k]; }
+              else if (!r[k]) { inp.value = ''; if (ok) toast('Fill in the ' + (us() ? 'BTU/h' : 'heat') + ' above it first.'); return; }
+              else r[k] = ok ? [r[k][0], raw] : [r[k][0]];
+              later();
+            });
+            grid.append(inp);
+          }
+        }
+        box.append(at, grid);
+      });
+      const add = el('button', 'btn sheet-add', '+ Another outdoor temperature'); add.type = 'button';
+      add.addEventListener('click', () => { if (sh[side].length >= 12) { toast('A sheet holds up to twelve temperatures a side.'); return; } sh[side].push({ t: side === 'heat' ? 0 : 30 }); commit(); });
+      box.append(add);
+    }
+    body.append(box);
+    const pump = S.heatPumpSpec(obj), empty = !pump.heat && !pump.cool;
+    if (empty) body.append(el('p', 'hintline warn', 'Nothing to go by yet: the sheet needs, at one temperature at least, a heat and the watts drawn for it. Until then the unit goes by its Capacity.'));
+    else if (!pump.heat || !pump.cool) body.append(el('p', 'hintline', (pump.heat ? 'Cooling' : 'Heating') + ' is not on the sheet yet: for that it goes by the Capacity above and a typical efficiency.'));
+    actionRow(body, [['Fill in an example', () => { obj.sheet = S.SHEET_EXAMPLE(); commit(); toast('Filled in: a 15,000 BTU/h cold-climate ductless unit, from its maker\'s data sheet.', 4500); }, '', 'Fill in an example|The figures of a real 15,000 BTU/h cold-climate ductless unit, to see how a sheet is filled in. It replaces what is in the table.']]);
+    body.append(el('p', 'hintline', 'Between the sheet\'s points the app draws straight lines; a room warmer or cooler than the rating\'s changes the efficiency as the ideal cycle\'s would. Defrosting is not counted. A sheet\'s cooling includes drying the air; here all of it cools.'));
+  }
+
   function deviceFields(body, obj, def) {
     for (let key of def.fields) {
       if (key === 'mode') { selectField(body, { label: 'Mode', wide: true, value: obj.mode, options: MODES, onChange: (v) => { obj.mode = v; commit(); } }); continue; }
@@ -958,8 +1033,11 @@
       const f = DEVICE_FIELDS[key];
       const max = typeof f.max === 'function' ? f.max(obj) : f.max;
       if (key === 'jet' && suppliesByDuct(obj)) continue;   // its air leaves at the registers
+      // a heat pump with a data sheet: the sheet says what it can give, for the side (heating, cooling) it covers
+      const pump = key === 'capacity' ? S.heatPumpSpec(obj) : null;
+      if (pump && pump.heat && pump.cool) continue;
       numField(body, {
-        label: (key === 'power' || key === 'cooling') && obj.tstat ? f.label + ', at most' : key === 'thru' && unitSys(obj) ? 'Rated airflow' : key === 'exflow' && obj.kind === 'stove' ? 'Air up the chimney' : f.label,
+        label: pump && pump.heat ? 'Capacity, cooling' : pump && pump.cool ? 'Capacity, heating' : (key === 'power' || key === 'cooling') && obj.tstat ? f.label + ', at most' : key === 'thru' && unitSys(obj) ? 'Rated airflow' : key === 'exflow' && obj.kind === 'stove' ? 'Air up the chimney' : f.label,
         conv: f.conv(), value: f.get(obj), min: f.min, max, slider: true, sliderStep: f.sliderStep,
         onChange: (v, final) => { f.set(obj, v); if (final) commit(); else markDirty(); },
       });
@@ -1220,6 +1298,7 @@
     }
     checkField(body, 'Switched on', obj.on, (v) => { obj.on = v; commit(); });
     deviceFields(body, obj, def);
+    if (obj.kind === 'heatpump' || obj.kind === 'ahu') heatPumpFields(body, obj);
     const sys0 = unitSys(obj);
     if (sys0) {
       // an air handler with ducts on it
@@ -1264,15 +1343,22 @@
     }
     if (USES_POWER[obj.kind]) {
       const thermo = def.thermostat || obj.tstat;
-      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr'], ['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Electricity, about', 'e']]
-        : thermo ? [['Doing', 'o'], ['Room it senses', 't'], ['Electricity, about', 'e']] : [['Electricity, about', 'e']]);
+      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr'], ['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Most it can give now', 'm'], ['Heat moved per watt', 'c'], ['Electricity, about', 'e']]
+        : thermo ? [['Doing', 'o'], ['Room it senses', 't']].concat(obj.kind === 'heatpump' || obj.kind === 'ahu' ? [['Most it can give now', 'm'], ['Heat moved per watt', 'c']] : [], [['Electricity, about', 'e']]) : [['Electricity, about', 'e']]);
       const before = liveSel;      // (a fan through a wall has its own live line above)
       liveSel = () => {
         if (before) before();
         const g = getSelected(); if (!g) return;
         const u = unitOf(g);
-        set('o', !g.on ? 'Switched off' : u ? unitText(u, g) + (u.ducted && u.capH < g.capacity - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
+        set('o', !g.on ? 'Switched off' : u ? unitText(u, g) + (u.ducted && u.capH < (u.mostH == null ? g.capacity : u.mostH) - 1 && u.out >= u.capH - 1 && u.out > 0 ? ' (all this little air can carry)' : '') : '–');
         set('t', u && u.sense === u.sense ? fmt.temp(u.sense) : '–');
+        if (u && u.hp && g.on) {
+          // a heat pump: what the weather lets it give (its data sheet), and the heat it moves for each watt its compressor draws
+          const mh = u.capH == null ? u.cap : u.capH, mc = u.capC == null ? u.cap : u.capC;
+          set('m', g.mode === 'heat' ? fmt.heat(mh) : g.mode === 'cool' ? fmt.heat(mc) : Math.abs(mh - mc) < 1 ? fmt.heat(mh) : fmt.heat(mh) + ' heating, ' + fmt.heat(mc) + ' cooling');
+          const w = S.heatPumpDraw(u, u.sense === u.sense ? u.sense : state.scene.env.tinit, state.sim.tout);
+          set('c', w > 1 && Math.abs(u.out) > 1 ? (Math.abs(u.out) / w).toFixed(1) : '–');
+        } else { set('m', '–'); set('c', '–'); }
         set('e', fmt.power(electric(g)));
         const sys = unitSys(g);
         if (!sys) return;

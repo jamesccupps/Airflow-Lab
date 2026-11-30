@@ -96,8 +96,14 @@ known limit. This file is what to keep in mind when changing or publishing it.
   then holds `S.leakHumidity(...)`, not the outdoor air's moisture. `updateLeak` sets `sim.humLeak`; `ventStep` and
   the leak term in both `assemble`s use it for humidity only (heat still goes by the outdoor temperature). Check
   group 39 in both physics files.
-- A heat pump's electricity is `S.heatPumpPower` (the efficiency for the weather, and the on-and-off loss below
-  30% of the unit's size), not `heatPumpCop` alone.
+- A heat pump's electricity is `S.heatPumpDraw(unit, tin, tout)` (or `S.heatPumpPower` with the unit's `hp` as its
+  last argument), not `heatPumpCop` alone. A unit carries `u.hp = S.heatPumpSpec(device)`: its size, how it runs
+  (`d.run === 'cycle'`: on and off at `d.onShare` of its most) and its data sheet (`d.sheet`, compiled by
+  `sheetSide`; `sheetMost`, `sheetLeast`, `sheetCop` read it). `control` sets what it can give from the weather every
+  call (`u.capH`, `u.capC`, `u.mostH`), follows an on-and-off unit start by start at normal speed (`u.run`,
+  `u.level`, `u.lag`; `HP_CPH`, `HP_REST`, `HP_START`) and leaves fast-forward to the averaged sum in `heatPumpPower`
+  (`cycleShare`): both are the same two rules, turns and starts, so keep them in step.
+  How a sheet's points are joined is written above `sheetSide`; a new rule there needs a hand sum in check group D11.
 - Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room
   as a block every few sweeps (`blockCorrect`). Keep it when changing the long step.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice

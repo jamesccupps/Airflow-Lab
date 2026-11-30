@@ -108,7 +108,14 @@ reading; the **Guide** button explains the rest.
   cooking, humidifiers and dehumidifiers with their latent heat.
 - **Heat pumps.** Electricity by the outdoor temperature, and by how hard the
   unit works: asked for less than about a third of its size it runs on and
-  off, and uses more for the same heat.
+  off, and uses more for the same heat. Or set one **from its maker's data
+  sheet**: type in the heat it gives and the watts it draws at each outdoor
+  temperature (at its least, its rated point and its most), and it gives and
+  draws that, with less to give in the cold as the sheet says. A unit set to
+  run **on and off** starts and stops like a single-speed one: in turns, so
+  many starts an hour as a thermostat is set for, with a rest before each
+  start, and a start during which the electricity is drawn in full while the
+  heat is still coming up.
 - **Sun and sky.** Sun on each wall and roof slope by how squarely it faces
   the sun, through glass onto the floor where the sun's height throws it, and
   heat lost to a clear night sky.
@@ -125,7 +132,7 @@ reading; the **Guide** button explains the rest.
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-252 checks run on every change (`npm test`), among them the energy books of a
+265 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -133,15 +140,22 @@ roof's books of heat and water.
 It has also been set against one real building: the apartment in the Examples
 list, which has a sensor in every room. With its leakiness and what its heat
 pump head really holds picked to fit, the model puts the six rooms within 1 to
-3 °F of a night's readings and draws about a seventh less than the real heat
-pump is estimated to have used (it has no meter of its own). The same home run hour by hour
+3 °F of a night's readings. Its heat pump is set from the data sheet of the unit
+that is really there and runs on and off as that one's recordings show (about
+four starts an hour, all night); with that it draws about a fifth more than
+the real one is estimated to have used (it has no meter of its own). With the
+app's typical heat pump it had drawn a seventh less: that one was too
+efficient at part load, which hid that the model's building loses somewhat
+more heat than the real one. The same home run hour by hour
 through a recorded winter day, with the real weather, kept five of the six rooms within about
 2 °F of their sensors and one room 5 °F too warm, with the bedroom's CO₂
 within about 140 ppm, and its air came out too dry. That is a fit to one
 home, not a proof. It is how the missing air leaks and floor loss were found,
 a bug with them, and then three more faults: rooms that let go of their heat
 far too fast, humidity that moved in minutes, and a heat pump that kept
-getting more efficient as its load fell.
+getting more efficient as its load fell. The heat pump's label and its
+recordings at full detail then led to heat pumps set from a data sheet and to
+on-and-off running.
 
 It is still a model on a coarse grid, and best for seeing *why* and comparing
 *this against that*. Known limits:
@@ -172,8 +186,12 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   worth, and the moisture they hold is one figure for every building.
   Furniture does not block air, and a real room's first minutes after the
   heating stops have not been checked against a measured one yet.
-- **A heat pump running on and off** follows the rating standards' rule;
-  field studies find ductless units doing worse than that in mild weather.
+- **Heat pumps.** A data sheet gives a few points and the app joins them with
+  straight lines. Defrosting and the draw while resting are not counted. A
+  sheet's cooling figure includes drying the air; here all of it cools. What
+  a start costs an on-and-off unit is the rating standards' figure, not a
+  measurement of that unit, and Fast-forward works with the average, not with
+  each start.
 - **What is under the floor is not drawn.** A crawl space or basement is taken
   to sit part of the way to the outdoor temperature, and a slab loses a
   handbook amount per foot of outside wall; the ground does not store heat.

@@ -225,5 +225,106 @@ console.log('D10. a heat pump asked for little');
     `${P(750).toFixed(0)} W for 750 W of heat where steady running would take ${(750 / cop).toFixed(0)} W; cooling the same way`);
 }
 
+console.log('D11. a heat pump set from its data sheet');
+{
+  // The example sheet: a real 15,000 BTU/h cold-climate unit. Its published points must come back as published,
+  // and what lies between them must be the straight lines the hand sums below give.
+  const B = 0.29307107, C = (f) => (f - 32) / 1.8, sheet = S.SHEET_EXAMPLE();
+  const hp = S.heatPumpSpec({ kind: 'heatpump', capacity: 3000, sheet });
+  const P = (btu, outF, inF) => S.heatPumpPower(Math.round(btu * B), 0, C(inF == null ? 70 : inF), C(outF), hp);
+  const most = (outF) => S.heatPumpMost(hp, true, C(outF)) / B;
+  const pts = [[24000, 47, 3360], [16000, 47, 1155], [22730, 17, 3090], [10000, 17, 830]];
+  check('the sheet\'s own points come back: the watts it publishes for the heat it publishes', pts.every(([q, t, w]) => Math.abs(P(q, t) / w - 1) < 2e-3) && Math.abs(most(5) - 19360) < 2 && Math.abs(most(47) - 24000) < 2,
+    pts.map(([q, t, w]) => `${q} BTU/h at ${t} F: ${P(q, t).toFixed(0)} W (sheet ${w})`).join(', '));
+  // halfway between the rated point and the most at 47 F: halfway between their watts
+  const mid = 1155 + 0.5 * (3360 - 1155), got = P(20000, 47);
+  // halfway between 17 F and 47 F at full output: the mean of the two temperatures' heat per watt
+  const most32 = (22730 + 24000) / 2, cop32 = (22730 * B / 3090 + 24000 * B / 3360) / 2, got32 = P(most32, 32);
+  check('between its points: straight lines (between two outputs at one temperature, between two temperatures at full output)', Math.abs(got / mid - 1) < 2e-3 && Math.abs(most(32) / most32 - 1) < 1e-3 && Math.abs(got32 / (most32 * B / cop32) - 1) < 2e-3,
+    `20,000 BTU/h at 47 F: ${got.toFixed(0)} W (by hand ${mid.toFixed(0)}); all it has at 32 F, ${most(32).toFixed(0)} BTU/h: ${got32.toFixed(0)} W (by hand ${(most32 * B / cop32).toFixed(0)})`);
+  // a temperature with one published point (5 F: only its most) takes the 17 F curve's shape, through its own point
+  const cop = (btu, outF) => btu * B / P(btu, outF), k5 = cop(19360, 5) / cop(22730, 17);
+  check('a temperature with one point takes the shape of the nearest full one, through its own point', Math.abs(cop(19360, 5) - 2.01) < 0.01 && Math.abs(cop(19360 * 10000 / 22730, 5) / (k5 * cop(10000, 17)) - 1) < 2e-3,
+    `at 5 F: ${cop(19360, 5).toFixed(2)} per watt flat out (sheet 2.01), ${cop(19360 * 10000 / 22730, 5).toFixed(2)} at the share of its most that is the 17 F rated point (${cop(10000, 17).toFixed(2)} there)`);
+  // colder than a sheet goes, the most it gives keeps falling along its last two points. Tried on the sheet cut
+  // off at 5 F: the line gives 14,305 BTU/h at -13 F, and the maker's own figure there is 14,400.
+  const short = S.heatPumpSpec({ kind: 'heatpump', capacity: 3000, sheet: { heat: sheet.heat.slice(0, 3), cool: [] } });
+  const m13 = S.heatPumpMost(short, true, C(-13)) / B, hand13 = 19360 - (22730 - 19360) / 12 * 18;
+  check('colder than the sheet goes, its most keeps falling along the last two points (within 1% of the maker\'s own figure at -13 F); milder, it stays', Math.abs(m13 / hand13 - 1) < 1e-3 && Math.abs(m13 / 14400 - 1) < 0.01 && Math.abs(most(60) - 24000) < 2 && S.heatPumpMost(short, false, 30) === 3000,
+    `${m13.toFixed(0)} BTU/h at -13 F by the line (by hand ${hand13.toFixed(0)}, the maker says 14,400); ${most(60).toFixed(0)} at 60 F; cooling, not on this sheet, goes by its capacity`);
+  // below the least it turns down to (5,150 BTU/h at 47 F) it runs on and off: half of that is a seventh more electricity
+  const least = P(5150, 47), half = P(2575, 47);
+  check('down to the least on its sheet it runs steadily at the rated point\'s efficiency; asked for half of that, a seventh more electricity for the heat', Math.abs(least / (5150 * B / (16000 * B / 1155)) - 1) < 2e-3 && Math.abs(half / (0.5 * least / 0.875) - 1) < 2e-3 && Math.abs(S.heatPumpOn(hp, true, C(47)) / B - 5150) < 2,
+    `${least.toFixed(0)} W for 5,150 BTU/h, ${half.toFixed(0)} W for 2,575 (steady running would take ${(0.5 * least).toFixed(0)})`);
+  // a room warmer than the rating's 70 F: efficiency by the ideal cycle's ratio (coils 10 K beyond the air on each side)
+  const ideal = (tin, tout) => (tin + 283.15) / (tin - tout + 20), r80 = ideal(C(80), C(47)) / ideal(C(70), C(47));
+  check('a warmer room costs efficiency as the ideal cycle says; cooling reads its own side of the sheet', Math.abs(P(16000, 47) / P(16000, 47, 80) - r80) < 1e-3 && r80 < 0.9 && Math.abs(S.heatPumpPower(-Math.round(14000 * B), 0, C(80), C(95), hp) / 1000 - 1) < 2e-3,
+    `16,000 BTU/h at 47 F: ${P(16000, 47).toFixed(0)} W with the room at 70 F, ${P(16000, 47, 80).toFixed(0)} W at 80 F (the ideal cycle: ${(100 * (1 - r80)).toFixed(0)}% less heat per watt); cooling 14,000 BTU/h at 95 F: ${S.heatPumpPower(-Math.round(14000 * B), 0, C(80), C(95), hp).toFixed(0)} W (sheet 1,000)`);
+  // in a room: weather too cold for it. It gives all its sheet says it has at that temperature, and no more.
+  const scene = room({ tout: C(-13) }, (s) => { s.walls.forEach((w) => { w.mat = 'metal'; }); S.addDevice(s, 'heatpump', 3.4, 4, 0, { mode: 'heat', setpoint: 30, sheet }); });
+  const sim = S.createSim(scene);
+  run(scene, sim, 6 * 3600);
+  const u = sim.units[0];
+  check('in a room it cannot keep up with, it gives what its sheet says it has in that weather and no more', Math.abs(u.out / (14400 * B) - 1) < 2e-3 && u.sense < 29 && Math.abs(S.heatPumpDraw(u, u.sense, sim.tout) / (u.out / (2.01 * ideal(u.sense, C(-13)) / ideal(C(70), C(-13)))) - 1) < 5e-3,
+    `at -13 F: giving ${(u.out / B).toFixed(0)} BTU/h (sheet 14,400), the room at ${u.sense.toFixed(1)} C of the 30 asked for, drawing ${S.heatPumpDraw(u, u.sense, sim.tout).toFixed(0)} W`);
+  // saved and opened again, the sheet is the same
+  const again = S.normalize(JSON.parse(JSON.stringify(scene))).devices.find((d) => d.kind === 'heatpump');
+  check('the sheet is saved with the layout', JSON.stringify(again.sheet.heat) === JSON.stringify(sheet.heat) && JSON.stringify(again.sheet.cool) === JSON.stringify(sheet.cool));
+}
+
+console.log('D12. a heat pump that runs on and off');
+{
+  // The sums (what fast-forward uses). It runs in turns, as the rating standards' thermostat does: needed a share
+  // X of the time it starts 4 N X (1 - X) times an hour, so a run lasts 900 / (N (1 - X)) seconds; and of a run's
+  // heat, what reaches the air is 1 - tau / t (1 - exp(-t / tau)) while the electricity is drawn in full.
+  const size = 5000, cop = S.heatPumpCop(true, 21, 5), tau = S.HP_START;
+  const one = S.heatPumpSpec({ kind: 'heatpump', capacity: size, run: 'cycle', onShare: 1 }), part = S.heatPumpSpec({ kind: 'heatpump', capacity: size, run: 'cycle', onShare: 0.6 });
+  const P = (q, hp) => S.heatPumpPower(q, size, 21, 5, hp);
+  // by hand: on half the time at 3 starts an hour is ten minutes on, of which 1 - 72.5 / 600 x (1 - exp(-600 / 72.5)) = 0.8792 reaches the air
+  const reach = 1 - tau / 600 * (1 - Math.exp(-600 / tau)), X = S.cycleShare(0.5 * reach, 3);
+  check('over a stretch of time: the share of the time it runs follows from its turns and its starts (by hand: half the time for 44% of its level); at or above its level it runs on',
+    Math.abs(reach - 0.8792) < 1e-4 && Math.abs(X - 0.5) < 1e-6 && Math.abs(P(size * 0.5 * reach, one) - 0.5 * size / cop) < 1e-3 && Math.abs(P(5000, one) - 5000 / cop) < 1e-9 && Math.abs(P(3000 * 0.5 * reach, part) - 0.5 * 3000 / cop) < 1e-3 && Math.abs(P(4000, part) - 4000 / cop) < 1e-9 && S.heatPumpOn(part, true, 5) === 3000,
+    `a 5000 W unit giving ${(size * 0.5 * reach).toFixed(0)} W on average runs ${(100 * X).toFixed(0)}% of the time and draws ${P(size * 0.5 * reach, one).toFixed(0)} W (running steadily at that heat would take ${(size * 0.5 * reach / cop).toFixed(0)})`);
+  // the start: the time it takes the heat to come up is the one that gives the rating standards' on-and-off test
+  // (six minutes on in every thirty, loss coefficient 0.25: a fifth less heat per watt than running steadily)
+  const cyc = 1 - tau / 360 * (1 - Math.exp(-360 / tau));
+  const line = [0.1, 0.3, 0.5, 0.8].map((r) => [r, S.cycleShare(r, 3) / r, 1 / (1 - 0.25 * (1 - r))]);
+  check('its start gives the standards\' test loss, and turns and starts together give the standards\' straight line within 3% at every load', Math.abs(cyc - (1 - 0.25 * (1 - 0.2))) < 1e-3 && line.every(([, got, want]) => Math.abs(got / want - 1) < 0.03),
+    `six minutes on: ${(100 * cyc).toFixed(1)}% of the steady heat per watt (the test: 80%); electricity over steady running at ${line.map(([r, got, want]) => `${100 * r}% load ${got.toFixed(3)} (line ${want.toFixed(3)})`).join(', ')}`);
+  // In a room, at normal speed: every start and stop. A 700 W unit set for 8 starts an hour in a room that
+  // needs about half of that. The room is first settled (fast-forward) where the thermostat will hold it.
+  const scene = room({ tout: 0, tinit: 20.4, mass: 'medium' }, (s) => S.addDevice(s, 'heatpump', 3.4, 4, 0, { mode: 'heat', setpoint: 21, capacity: 700, run: 'cycle', onShare: 1, cph: 8 }));
+  const sim = S.createSim(scene);
+  S.control(sim, DT);
+  const u = sim.units[0];
+  u.setpoint = 20.4; run(scene, sim, 6 * 3600);
+  const avg0 = u.out, t0 = u.sense;
+  u.setpoint = 21;
+  const turns = [];
+  let was = 0, started = 0, stopped = NaN, heat = 0, el = 0, sumT = 0, n = 0;
+  const end = sim.time + 40 * 60;
+  while (sim.time < end) {
+    S.control(sim, DT); sim.step(DT);
+    const draw = S.heatPumpDraw(u, u.sense, sim.tout), now = sim.time - DT;
+    if (u.run && !was) {
+      if (turns.length) { const t = turns[turns.length - 1]; t.heat = heat; t.el = el; t.len = now - t.at; t.mean = sumT / n; t.rest = now - stopped; }
+      turns.push({ at: now, level: u.level, pw: draw }); heat = 0; el = 0; sumT = 0; n = 0; started = now;
+    }
+    if (!u.run && was) { stopped = now; turns[turns.length - 1].run = now - started; }
+    was = u.run; heat += u.out * DT; el += draw * DT; sumT += u.sense; n++;
+  }
+  const done = turns.filter((t) => t.len), T = done.reduce((a, t) => a + t.len, 0), H = done.reduce((a, t) => a + t.heat, 0) / T, E = done.reduce((a, t) => a + t.el, 0) / T, on = done.reduce((a, t) => a + t.run, 0) / T, mean = done.reduce((a, t) => a + t.mean * t.len, 0) / T;
+  check('it runs in turns: never a start within three minutes of a stop, and about 4 N X (1 - X) starts an hour', done.length >= 3 && done.every((t) => t.rest >= S.HP_REST - 3 * DT) && Math.abs(done.length / (T / 3600) / (4 * 8 * on * (1 - on)) - 1) < 0.2,
+    `${done.length} whole turns in ${(T / 60).toFixed(0)} minutes: on ${done.map((t) => (t.run / 60).toFixed(1)).join(', ')} min, off ${done.map((t) => (t.rest / 60).toFixed(1)).join(', ')} min; running ${(100 * on).toFixed(0)}% of the time, ${(done.length / (T / 3600)).toFixed(1)} starts an hour (the rule: ${(4 * 8 * on * (1 - on)).toFixed(1)})`);
+  // each run by hand: heat = level x (time on - tau (1 - exp(-time on / tau))), electricity = the steady draw x time on
+  const handH = done.reduce((a, t) => a + t.level * (t.run - tau * (1 - Math.exp(-t.run / tau))), 0) / T, handE = done.reduce((a, t) => a + t.pw * t.run, 0) / T;
+  check('the heat and the electricity of those turns are what their starts add up to by hand', Math.abs(H / handH - 1) < 0.02 && Math.abs(E / handE - 1) < 0.02,
+    `${H.toFixed(0)} W of heat and ${E.toFixed(0)} W of electricity on average (by hand ${handH.toFixed(0)} and ${handE.toFixed(0)}): ${(H / E).toFixed(2)} of heat per watt, where running steadily gives ${(done[0].level / done[0].pw).toFixed(2)}`);
+  // the same heat by the sum fast-forward uses, and the room's books: the heat is what the room loses at the temperature it sits at
+  const sumE = S.heatPumpPower(H, 0, mean, sim.tout, u.hp), lose = avg0 * (mean - sim.tout) / (t0 - sim.tout);
+  check('fast-forward\'s sum gives the same electricity for that heat, and the heat is what the room loses', Math.abs(E / sumE - 1) < 0.06 && Math.abs(H / lose - 1) < 0.1,
+    `start by start ${E.toFixed(0)} W for ${H.toFixed(0)} W of heat; the sum says ${sumE.toFixed(0)} W; the room, at ${mean.toFixed(2)} C, loses ${lose.toFixed(0)} W`);
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

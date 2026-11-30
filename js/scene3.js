@@ -506,11 +506,12 @@
       const speed = S.defOf(d).through ? (d.thru || 0) / (holeArea.get(d.id) || face) : d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
-        const cap = def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
+        const hp = S.heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
+        const cap = hp ? Math.max(S.heatPumpMost(hp, true, s3.tout), S.heatPumpMost(hp, false, s3.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
         const old = prevOut.get(d.id);
         power = Math.max(-cap, Math.min(cap, old ? old.out : 0));
         const sense = senseOf(d.x, d.y);
-        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN,
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN, hp,
           heatCap: AIR.rhoCp * (sense.room >= 0 ? s3.rooms[sense.room].length : cells.length) * cellVol });
       }
       totalPower += power;
@@ -589,9 +590,10 @@
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) s3.src[c] -= t.Q / vol;
         }
-        const capH = Math.min(d.capacity, sys.capH), capC = Math.min(d.capacity, sys.capC), old = prevOut.get(d.id);
+        const hp = S.heatPumpSpec(d), mostH = S.heatPumpMost(hp, true, s3.tout), mostC = S.heatPumpMost(hp, false, s3.tout);
+        const capH = Math.min(mostH, sys.capH), capC = Math.min(mostC, sys.capC), old = prevOut.get(d.id);
         const out = Math.max(-capC, Math.min(capH, old ? old.out : 0));
-        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: d.capacity, capH, capC, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
         const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
         const sc = sensor ? s3.cellAt(sensor.x, sensor.y, 0.5 * (S.deviceSpan(sensor, depth)[0] + S.deviceSpan(sensor, depth)[1])) : -1;
         if (sc >= 0) u.senseCells = Int32Array.of(sc);
@@ -624,7 +626,7 @@
       }
       u.massG = g * cellVol; u.massCap = cap * cellVol; u.massCells = Int32Array.from(lst);
       const old = prevOut.get(u.id);
-      if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; }
+      if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; }
     }
     s3.units = units; s3.hunits = hunits; s3.totalPower = totalPower;
     if (s3.hasSmokeSrc) s3.smokeActive = true;

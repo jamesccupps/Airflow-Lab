@@ -804,10 +804,11 @@
       const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (d.h * sim.depth)) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
-        const cap = def.thermostat ? d.capacity : Math.abs(d.power);
+        const hp = heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
+        const cap = hp ? Math.max(heatPumpMost(hp, true, sim.tout), heatPumpMost(hp, false, sim.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power);
         const mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
         power = Math.max(-cap, Math.min(cap, prevOut.get(d.id) || 0));
-        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: AIR.rhoCp * vol, store: !!def.store });
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: AIR.rhoCp * vol, store: !!def.store, hp });
       }
       if (def.humid) {
         // takes water out of the air, or adds it, on a humidity setting (see control)
@@ -896,9 +897,10 @@
           for (const c of t.cells) sim.src[c] -= t.Q / vol;
         }
         // its thermostat: output kept from before, held to what this much air can carry
-        const capH = Math.min(d.capacity, sys.capH), capC = Math.min(d.capacity, sys.capC);
+        const hp = heatPumpSpec(d), mostH = heatPumpMost(hp, true, sim.tout), mostC = heatPumpMost(hp, false, sim.tout);
+        const capH = Math.min(mostH, sys.capH), capC = Math.min(mostC, sys.capC);
         const out = Math.max(-capC, Math.min(capH, prevOut.get(d.id) || 0));
-        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: d.capacity, capH, capC, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
         // what it reads: a chosen sensor, or else the air coming back at the returns
         const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
         const sc = sensor ? sim.cellAt(sensor.x, sensor.y) : -1;
@@ -947,7 +949,7 @@
       if (u.room >= 0) u.heatCap = AIR.rhoCp * sim.rooms[u.room].length * dx * dx * sim.depth;   // J/K of the air it conditions
     }
     // carry over what each thermostat has learned about its room
-    for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; } }
+    for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; } }
     sim.units = units;
     for (const hu of hunits) { const c = sim.cellAt(hu.x, hu.y); hu.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1; }
     sim.hunits = hunits;
@@ -1241,12 +1243,41 @@
       const cells = u.senseCells || (u.room >= 0 && sim.rooms[u.room] ? sim.rooms[u.room] : u.cells);
       if (!cells.length) continue;
       // most it can give: its size, and for a ducted unit what the air passing through can carry
+      const hp = u.hp;
+      if (hp) {
+        // a heat pump: the most it can give in this weather (its data sheet, or its size), within what its air can carry
+        u.mostH = heatPumpMost(hp, true, sim.tout); u.mostC = heatPumpMost(hp, false, sim.tout);
+        u.capH = Math.min(u.airH == null ? Infinity : u.airH, u.mostH); u.capC = Math.min(u.airC == null ? Infinity : u.airC, u.mostC);
+        u.cap = Math.max(u.mostH, u.mostC, 1e-3);
+      }
       const capH = u.capH == null ? u.cap : u.capH, capC = u.capC == null ? u.cap : u.capC;
       let sum = 0;
       for (let k = 0; k < cells.length; k++) sum += T[cells[k]];
       u.sense = sum / cells.length;
       let out;
-      if (u.store) {
+      if (hp && hp.cycle && !long) {
+        // On and off, start by start (see HP_CPH above). The thermostat goes by a reading that follows the room
+        // slowly (as its own body does: over one turn's length), so that the room's swing with every run does not
+        // chop the turns short. What the room asks for is reckoned from it as the plain rule below does: all the
+        // unit has at 1 K from the set point. That, over what it gives while running, is the share X of the time it
+        // is needed; a run then lasts 900 / (N (1 - X)) seconds and a rest 900 / (N X).
+        const now = sim.time, was = u.run || 0;
+        u.lag = u.lag == null || u.lag !== u.lag ? u.sense : u.lag + (u.sense - u.lag) * (1 - Math.exp(-dt * hp.cph / 3600));
+        let f = u.setpoint - u.lag;
+        if (f > 1) f = 1; else if (f < -1) f = -1;
+        if (f > 0 ? u.mode === 'cool' : u.mode === 'heat') f = 0;
+        const dir = f >= 0 ? 1 : -1, most = dir > 0 ? capH : capC, want = Math.abs(f) * most, on = Math.min(most, heatPumpOn(hp, dir > 0, sim.tout)), X = on > 0 ? want / on : 0;
+        let run = 0, level = on;                                // run: +1 heating, -1 cooling, 0 stopped
+        if (X >= 1) { run = dir; level = want; }                // asked for all it gives while running, or more: it runs on, and gives what is asked
+        else if (X >= HP_IDLE) {
+          if (was === dir) run = now - u.startAt < 900 / (hp.cph * (1 - X)) ? dir : 0;
+          else run = now - u.stopAt < 900 / (hp.cph * X) ? 0 : dir;
+        }
+        if (run && was !== run && (was || now - u.stopAt < HP_REST)) run = 0;      // its rest before any start (and it stops before it turns from heating to cooling)
+        if (run && !was) u.startAt = now; else if (!run && was) u.stopAt = now;
+        u.run = run; u.level = run * level;
+        out = run ? u.level * (1 - Math.exp(-(now + dt - u.startAt) / HP_START)) : 0;
+      } else if (u.store) {
         // a heated floor answers over hours: a plain proportional rule, full output 1.5 K below the set point
         let frac = (u.setpoint - u.sense) / 1.5;
         if (frac > 1) frac = 1; else if (frac < 0) frac = 0;
@@ -1291,6 +1322,7 @@
         }
         if (out > capH) out = capH; else if (out < -capC) out = -capC;
         if (u.mode === 'heat' && out < 0) out = 0; else if (u.mode === 'cool' && out > 0) out = 0;
+        u.level = null; u.run = 0; u.lag = null;       // (an on-and-off unit: over a long step its starts are not followed one by one)
       } else {
         let frac = u.setpoint - u.sense;
         if (frac > 1) frac = 1; else if (frac < -1) frac = -1;
@@ -1369,11 +1401,182 @@
   // by a quarter as the load nears nothing. So in mild weather a unit much too big for its load does
   // worse than its rated efficiency says, which is what field studies of ductless units find.
   const HP_TURNDOWN = 0.3, HP_CYCLING = 0.25;
-  const heatPumpCycling = (out, size) => { const q = Math.abs(out), low = HP_TURNDOWN * size; return q > 0 && q < low ? 1 - q / low : 0; };
-  function heatPumpPower(out, size, tin, tout) {
+
+  // A heat pump set from its maker's data sheet. A sheet gives, at a few outdoor temperatures, the heat the
+  // unit gives (or takes) and the electricity it draws: at the most it can do, at its rated point and at the
+  // least it turns down to.
+  //   d.sheet = { heat: [{ t, least: [q, p], rated: [q, p], most: [q, p] }, ...], cool: [...] }
+  //   t: outdoor temperature, C; q: W of heat (or of cooling); p: W of electricity. Any pair, or its p, may be missing.
+  // How it is read (the sheet gives points; these join them):
+  //   - at a sheet temperature the electricity runs in straight lines between the published points; below the
+  //     lowest point that has a draw, that point's efficiency holds
+  //   - a temperature with one such point takes the shape of the nearest temperature with more, through its own point
+  //   - between sheet temperatures: straight lines, at the same share of the most the unit can give
+  //   - beyond them: toward harsher weather the most it can give keeps falling as between the last two, toward
+  //     milder it stays; the efficiency changes as the ideal cycle's does
+  //   - a room warmer or cooler than the rating's (70 F heating, 80 F cooling): the efficiency changes as the
+  //     ideal cycle's does; the most it can give is left as published
+  // Not in it: defrosting, the draw while resting.
+  const SHEET_ROOM = { heat: 21.111, cool: 26.667 };
+  const idealCop = (heating, tin, tout) => { const hot = (heating ? tin : tout) + 283.15, cold = (heating ? tout : tin) + 263.15; return (heating ? hot : cold) / Math.max(5, hot - cold); };
+  function sheetSide(list, heating) {
+    const pair = (a) => (Array.isArray(a) && a[0] > 0 ? [+a[0], a[1] > 0 ? +a[1] : 0] : null);
+    const rows = [];
+    for (const r of Array.isArray(list) ? list : []) {
+      if (!r || !Number.isFinite(r.t)) continue;
+      const least = pair(r.least), pts = [least, pair(r.rated), pair(r.most)].filter(Boolean);
+      if (!pts.length) continue;
+      const most = Math.max(...pts.map((p) => p[0])), pw = [];
+      for (const p of pts.filter((x) => x[1] > 0).sort((a, b) => a[0] - b[0])) { if (pw.length && p[0] - pw[pw.length - 1][0] < 1e-6) pw.pop(); pw.push(p); }
+      rows.push({ t: +r.t, most, least: least ? Math.min(1, least[0] / most) : null, pw, donor: null });
+    }
+    rows.sort((a, b) => a.t - b.t);
+    const cr = rows.filter((r) => r.pw.length);
+    if (!cr.length) return null;
+    for (const r of cr) {
+      if (r.pw.length > 1) continue;
+      for (const o of cr) if (o.pw.length > 1 && (!r.donor || Math.abs(o.t - r.t) < Math.abs(r.donor.t - r.t))) r.donor = o;
+    }
+    return { heating, rows, cr, lr: rows.filter((r) => r.least != null), room: heating ? SHEET_ROOM.heat : SHEET_ROOM.cool };
+  }
+  // heat per watt on one row of a sheet, at a share f of the most that row gives
+  const sheetOwn = (r, f) => {
+    const q = f * r.most, pw = r.pw;
+    if (q <= pw[0][0]) return pw[0][0] / pw[0][1];
+    for (let i = 1; i < pw.length; i++) if (q <= pw[i][0]) { const a = pw[i - 1], b = pw[i]; return q / (a[1] + (b[1] - a[1]) * (q - a[0]) / (b[0] - a[0])); }
+    return pw[pw.length - 1][0] / pw[pw.length - 1][1];
+  };
+  const sheetRow = (r, f) => { if (!r.donor) return sheetOwn(r, f); const f0 = r.pw[0][0] / r.most; return sheetOwn(r.donor, f) * sheetOwn(r, f0) / sheetOwn(r.donor, f0); };
+  // the most a sheet's unit can give at an outdoor temperature, W
+  function sheetMost(side, tout) {
+    const R = side.rows, n = R.length;
+    if (n === 1) return R[0].most;
+    if (tout <= R[0].t || tout >= R[n - 1].t) {
+      const cold = tout <= R[0].t, a = cold ? R[0] : R[n - 1], b = cold ? R[1] : R[n - 2];
+      if (cold !== side.heating) return a.most;                                        // milder than the sheet goes
+      return Math.max(0, Math.min(a.most, a.most + (a.most - b.most) / (a.t - b.t) * (tout - a.t)));
+    }
+    for (let i = 1; i < n; i++) if (tout <= R[i].t) return R[i - 1].most + (R[i].most - R[i - 1].most) * (tout - R[i - 1].t) / (R[i].t - R[i - 1].t);
+    return R[n - 1].most;
+  }
+  // the least it turns down to, W: the share of its most that the nearest sheet temperature gives (30% where the sheet does not say)
+  function sheetLeast(side, tout) {
+    let near = null;
+    for (const r of side.lr) if (!near || Math.abs(r.t - tout) < Math.abs(near.t - tout)) near = r;
+    return (near ? near.least : HP_TURNDOWN) * sheetMost(side, tout);
+  }
+  // heat per watt of a sheet's unit running steadily at q W
+  function sheetCop(side, q, tin, tout) {
+    const most = sheetMost(side, tout), f = most > 0 ? Math.min(1, q / most) : 1, C = side.cr, n = C.length, h = side.heating;
+    let c, at = tout;
+    if (tout <= C[0].t) { c = sheetRow(C[0], f); at = C[0].t; }
+    else if (tout >= C[n - 1].t) { c = sheetRow(C[n - 1], f); at = C[n - 1].t; }
+    else for (let i = 1; i < n; i++) if (tout <= C[i].t) { const a = sheetRow(C[i - 1], f); c = a + (sheetRow(C[i], f) - a) * (tout - C[i - 1].t) / (C[i].t - C[i - 1].t); break; }
+    return Math.max(h ? 1 : 0.5, c * idealCop(h, tin, tout) / idealCop(h, side.room, at));
+  }
+  // A data sheet as it is kept in a layout: only numbers that make sense, at most a dozen temperatures a side.
+  // (a row may hold a temperature and nothing else yet: it is being filled in)
+  function cleanSheet(sh) {
+    if (!sh || typeof sh !== 'object') return null;
+    const ok = (v) => Number.isFinite(+v) && +v > 0 && +v < 1e6;
+    const side = (list) => (Array.isArray(list) ? list : []).slice(0, 12).map((r) => {
+      if (!r || !Number.isFinite(+r.t) || Math.abs(+r.t) > 80) return null;
+      const o = { t: +r.t };
+      for (const k of ['least', 'rated', 'most']) if (Array.isArray(r[k]) && ok(r[k][0])) o[k] = ok(r[k][1]) ? [+r[k][0], +r[k][1]] : [+r[k][0]];
+      return o;
+    }).filter(Boolean);
+    const out = { heat: side(sh.heat), cool: side(sh.cool) };
+    if (typeof sh.name === 'string' && sh.name.trim()) out.name = sh.name.trim().slice(0, 60);
+    return out;
+  }
+  // The usual temperatures of a North American data sheet (47, 17 and 5 F heating; 95 and 82 F cooling), empty.
+  const blankSheet = () => ({ heat: [{ t: 8.3333 }, { t: -8.3333 }, { t: -15 }], cool: [{ t: 35 }, { t: 27.7778 }] });
+  // An example to fill a sheet in with: a 15,000 BTU/h cold-climate ductless unit, the figures of one maker's
+  // data sheet (2021). Where the sheet gives the heat per watt and not the draw (5 F and colder: 2.01), the draw is worked from it.
+  const SHEET_EXAMPLE = () => {
+    const B = 0.29307107, q = (btu) => Math.round(btu * B), at = (f) => Math.round((f - 32) / 1.8 * 1e4) / 1e4;
+    return {
+      name: 'A 15,000 BTU/h cold-climate ductless unit',
+      heat: [
+        { t: at(47), least: [q(5150)], rated: [q(16000), 1155], most: [q(24000), 3360] },
+        { t: at(17), rated: [q(10000), 830], most: [q(22730), 3090] },
+        { t: at(5), most: [q(19360), Math.round(q(19360) / 2.01)] },
+        { t: at(-5), most: [q(16000), Math.round(q(16000) / 2.01)] },
+        { t: at(-13), most: [q(14400), Math.round(q(14400) / 2.01)] },
+      ],
+      cool: [{ t: at(95), least: [q(6450)], rated: [q(14000), 1000], most: [q(19000), 2010] }],
+    };
+  };
+  // What a heat pump is, for the sums below: its size, how it runs, and its data sheet when it has one.
+  // (run 'cycle': on and off, giving `onShare` of the most it can when on, at most `cph` starts an hour; otherwise it varies its speed)
+  function heatPumpSpec(d) {
+    if (!d || (d.kind !== 'heatpump' && d.kind !== 'ahu')) return null;
+    const sh = d.sheet && typeof d.sheet === 'object' ? d.sheet : null;
+    return { size: d.capacity, cycle: d.run === 'cycle', share: Math.max(0.2, Math.min(1, d.onShare > 0 ? d.onShare : 1)), cph: Math.max(1, Math.min(8, d.cph > 0 ? d.cph : HP_CPH)), heat: sh ? sheetSide(sh.heat, true) : null, cool: sh ? sheetSide(sh.cool, false) : null };
+  }
+  const hpSide = (hp, heating) => (hp ? (heating ? hp.heat : hp.cool) : null);
+  // the most it can give in this weather, W (its size, where no sheet says)
+  const heatPumpMost = (hp, heating, tout) => { const s = hpSide(hp, heating); return s ? sheetMost(s, tout) : hp.size; };
+  // the heat it gives while it runs, when asked for less: the least a variable-speed unit turns down to,
+  // or the level an on-and-off unit runs at. Asked for less than this, it runs part of the time.
+  function heatPumpOn(hp, heating, tout) {
+    const s = hpSide(hp, heating), most = s ? sheetMost(s, tout) : hp.size, least = s ? sheetLeast(s, tout) : HP_TURNDOWN * hp.size;
+    return hp.cycle ? Math.max(least, hp.share * most) : least;
+  }
+  // electricity while it runs steadily at q W, W
+  const heatPumpSteady = (hp, q, heating, tin, tout) => { const s = hpSide(hp, heating); return q / (s ? sheetCop(s, q, tin, tout) : heatPumpCop(heating, tin, tout)); };
+  const plainPump = (size) => ({ size, cycle: false, share: 1, cph: HP_CPH, heat: null, cool: null });
+  // how far below that level it is asked to run: 0 running steadily, toward 1 as it runs less and less of the time
+  const heatPumpCycling = (out, size, tout, hp) => { const q = Math.abs(out), low = heatPumpOn(hp || plainPump(size), out >= 0, tout); return q > 0 && q < low ? 1 - q / low : 0; };
+  // An on-and-off unit (run 'cycle'). The same physics at every speed:
+  //   - It runs in turns, as the thermostat of the rating standards does (the NEMA thermostat behind AHRI
+  //     210/240's on-and-off figures): needed a share X of the time, it starts 4 N X (1 - X) times an hour,
+  //     where N is the most starts an hour (at half the time; 3 for a heat pump, the usual thermostat setting).
+  //     So a run lasts 900 / (N (1 - X)) seconds and a rest 900 / (N X): five minutes on when it is hardly
+  //     needed, ten on and ten off at half the time, long runs with five-minute rests when it is needed nearly always.
+  //   - It rests at least three minutes before any start (these units' own protection).
+  //   - After a start the heat reaching the air climbs to its level as 1 - exp(-t / HP_START), while the
+  //     electricity is drawn in full from the first moment. HP_START is the time that gives the standards'
+  //     loss in their own on-and-off test (six minutes on in every thirty, a quarter loss coefficient: a
+  //     fifth less heat per watt than running steadily): 72.5 s. With N = 3 these two rules together give
+  //     the standards' straight line to within 3% at every load (check group D12).
+  // At normal speed every start is followed (control, below): there the room's own swing with each run
+  // reaches the thermostat a little, so runs come out somewhat shorter than the rule's. Over a stretch of
+  // time (fast-forward) the same two rules give the share of the time it runs and so its electricity: heatPumpPower.
+  const HP_CPH = 3, HP_REST = 180, HP_START = 72.5, HP_IDLE = 0.02;
+  // of the heat a run would give at its level, the share that reaches the air: a run of t seconds
+  const startShare = (t) => 1 - HP_START / t * (1 - Math.exp(-t / HP_START));
+  // the share of the time an on-and-off unit must run to give a share r of its running level
+  function cycleShare(r, cph) {
+    if (!(r > 0)) return 0;
+    if (r >= 1) return 1;
+    let lo = r, hi = 1;
+    for (let k = 0; k < 40; k++) { const X = (lo + hi) / 2; if (X * startShare(900 / (cph * (1 - X))) < r) lo = X; else hi = X; }
+    return (lo + hi) / 2;
+  }
+  // The electricity a heat pump draws to move `out` W of heat (negative: cooling) over a stretch of time, W.
+  // At or above the level it runs at, it runs steadily. Below, it runs at that level for part of the time:
+  // an on-and-off unit by the rules above; a variable-speed one at its least output, by the standards' straight line.
+  function heatPumpPower(out, size, tin, tout, hp) {
     const q = Math.abs(out);
     if (!(q > 0)) return 0;
-    return q / (heatPumpCop(out >= 0, tin, tout) * (1 - HP_CYCLING * heatPumpCycling(out, size)));
+    hp = hp || plainPump(size);
+    const heating = out >= 0, low = heatPumpOn(hp, heating, tout);
+    if (q >= low) return heatPumpSteady(hp, q, heating, tin, tout);
+    if (hp.cycle) return cycleShare(q / low, hp.cph) * heatPumpSteady(hp, low, heating, tin, tout);
+    return (q / low) * heatPumpSteady(hp, low, heating, tin, tout) / (1 - HP_CYCLING * (1 - q / low));
+  }
+  // electricity a thermostat unit's heat pump draws now, W (compressor only)
+  function heatPumpDraw(u, tin, tout) {
+    const hp = u.hp;
+    if (hp && hp.cycle && u.level != null) return u.level ? heatPumpSteady(hp, Math.abs(u.level), u.level > 0, tin, tout) : 0;
+    return heatPumpPower(u.out, u.cap, tin, tout, hp);
+  }
+  // the share of the time it runs, giving what it gives now (1: steadily)
+  function heatPumpRunShare(u, tout) {
+    const hp = u.hp || plainPump(u.cap), low = heatPumpOn(hp, u.out >= 0, tout), q = Math.abs(u.out);
+    if (!(q > 0) || q >= low) return 1;
+    return hp.cycle ? cycleShare(q / low, hp.cph) : (q / low) / (1 - HP_CYCLING * (1 - q / low));
   }
 
   // Size and state of a room: floor area (m2), air volume (m3), mean temperature and CO2,
@@ -1613,6 +1816,12 @@
       if (def.defaults.mode) nd.mode = ['auto', 'heat', 'cool'].includes(d.mode) ? d.mode : def.defaults.mode;
       if (def.defaults.filter) nd.filter = Ducts.FILTERS[d.filter] ? d.filter : def.defaults.filter;
       if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); }
+      if (d.kind === 'heatpump' || d.kind === 'ahu') {
+        // how it runs, and its data sheet when it has one
+        if (d.run === 'cycle') { nd.run = 'cycle'; nd.onShare = num(d.onShare, 1, 0.2, 1); nd.cph = num(d.cph, HP_CPH, 1, 8); }
+        const sh = cleanSheet(d.sheet);
+        if (sh) nd.sheet = sh;
+      }
       if (d.kind === 'sensor') {
         if (out.devices.filter((x) => x.kind === 'sensor').length >= MAX_SENSORS) continue;
         nd.name = String(d.name || 'S').slice(0, 16); nd.slot = num(d.slot, 0, 0, MAX_SENSORS - 1) | 0;
@@ -1885,13 +2094,14 @@
       // A real one-bedroom apartment, drawn from its floor plan on the 4 inch grid, and set up as it was on a
       // night its room sensors were read: 43 F outdoors, everyone asleep, the bath fan left running. The
       // settings that are not known for sure (how leaky, how the head is controlled) were picked so that the
-      // model's heat pump draws about what the real one is estimated to have (it has no meter of its own); the room
-      // temperatures then follow by themselves.
+      // model's heat pump drew about what the real one is estimated to have (it has no meter of its own); the room
+      // temperatures then follow by themselves. Since then the head has been given the real unit's data sheet and
+      // its real on-and-off running, and with those it draws about a fifth more than the estimate (886 W for 720 to 750 W).
       id: 'apartment', label: 'A real apartment, checked against its sensors (3D air)', view: '3d',
       build() {
         const s = newScene('plan'); s.name = 'A real apartment';
         s.grid = 'ft'; s.dx = GRID_UNIT.ft; s.depth = 7.5 * FT;
-        s.note = 'A one-bedroom apartment drawn from its real floor plan, on a 43 °F night. No doors inside, only openings. One heat pump head in the kitchen holds 78 °F there; the bath fan was left running; the walls are older and leaky, and the floor is bare over a crawl space. The rooms far from the head run cooler: the living room, two openings away, is the coldest. Press Fast and give it a day (about a minute): the six rooms then read within 1 to 3 °F of what the real room sensors read on such a night (kitchen 78, living room 70), and the heat pump draws about a seventh less than the real one is estimated to have used. Try the bath fan off, Tight under Air leaks, an insulated floor, or the head on another wall.';
+        s.note = 'A one-bedroom apartment drawn from its real floor plan, on a 43 °F night. No doors inside, only openings. One heat pump head in the kitchen holds 78 °F there: it is set from the data sheet of the unit that is really there and runs on and off the way that one does, about four starts an hour (click it to see); the bath fan was left running; the walls are older and leaky, and the floor is bare over a crawl space. The rooms far from the head run cooler: the living room, two openings away, is the coldest. Press Fast and give it a day (about a minute): the six rooms then read within 1 to 3 °F of what the real room sensors read on such a night (kitchen 78, living room 70), and the heat pump draws about a fifth more than the real one is estimated to have used. Try the bath fan off, Tight under Air leaks, an insulated floor, or the head on another wall.';
         s.env = Object.assign(s.env, { tout: 6.111, tinit: 22.778, wind: 0.67, windFrom: 'W', rhOut: 97, rhIn: 49, mass: 'medium', ceiling: 'r19', leak: 'leaky', floor: 'crawl' });
         s.air3d = true;
         const U = GRID_UNIT.ft, m = (cells) => r4(cells * U);
@@ -1917,7 +2127,9 @@
         const onWall = (kind, x, y, over) => { const at = mountAt(s, kind, m(x), m(y)); return addDevice(s, kind, at.x, at.y, at.angle, over); };
         const mid = (a, b) => (a + b) / 2;
         // the kitchen: the heat pump head on the outside wall (18,000 BTU/h), range, refrigerator, a TV, the plugs
-        onWall('heatpump', X.v3 - 12, Y.bottom - 2, { capacity: 5275, setpoint: 25.556, mode: 'heat' });
+        // the head: set from the data sheet of the unit that is really there, and run the way its recordings show
+        // (it starts about four times an hour all night, each time climbing to about 1,550 W, which by its sheet is 70% of what it can give)
+        onWall('heatpump', X.v3 - 12, Y.bottom - 2, { setpoint: 25.556, mode: 'heat', sheet: SHEET_EXAMPLE(), run: 'cycle', onShare: 0.7, cph: 4 });
         onWall('range', X.v1 + 2, Y.bath + 10, { on: false });
         dev('fridge', X.v3 - 4, Y.bed + 8.5, 180, { power: 60 });                 // in the nook past the bedroom corner
         dev('appliance', X.v3 - 5, Y.bottom - 5, 180, { power: 150 });
@@ -1984,7 +2196,7 @@
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
-    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
+    control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
   };
 });

@@ -201,6 +201,26 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .live { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 3px; margin-bottom: 10px; }
 .live .readings { margin-bottom: 5px; }
 .live-title { font-size: 11px; color: var(--dim); margin-bottom: 6px; }
+/* a heat pump's data sheet: one small table for each outdoor temperature */
+.sheet { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 10px; margin-bottom: 10px; }
+.sheet-title { font-size: 11px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--dim); margin: 2px 0 7px; }
+.sheet-add + .sheet-title { margin-top: 14px; }
+.sheet-at { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.sheet .sheet-at input[type=number] { width: 58px; flex: none; }
+.sheet-at .unit { color: var(--dim); font-size: 11px; flex: 1; }
+.sheet-x { font: inherit; width: 22px; height: 22px; padding: 0; line-height: 1; color: var(--dim); background: none; border: 1px solid transparent; border-radius: 5px; cursor: pointer; }
+.sheet-x:hover { color: var(--danger); border-color: var(--line); }
+.sheet-grid { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 58px); gap: 4px; align-items: center; margin-bottom: 10px; }
+.sheet-grid .col { color: var(--dim); font-size: 11px; text-align: center; }
+.sheet-grid .rowl { color: var(--dim); font-size: 11px; }
+.sheet input[type=number] {
+  font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; height: 24px;
+  padding: 0 5px; width: 100%; min-width: 0; user-select: text; -moz-appearance: textfield; appearance: textfield; font-variant-numeric: tabular-nums;
+}
+.sheet input[type=number]::-webkit-outer-spin-button, .sheet input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.sheet-add { height: 24px; padding: 0 8px; font-size: 12px; }
+.sheet-name { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; height: 24px; padding: 0 6px; width: 100%; min-width: 0; margin-bottom: 8px; user-select: text; }
+.sheet-name::placeholder { color: var(--dim); }
 
 /* status bar */
 #status {
