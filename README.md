@@ -149,6 +149,13 @@ reading; the **Guide** button explains the rest.
   of ASHRAE 62.2 for a home and 62.1 for offices, classrooms, meeting rooms,
   shops and dining rooms, or an amount you set; straight from outdoors, or
   through a heat or energy recovery ventilator.
+- **A year of energy and cost.** With a weather file in, the same window works
+  through its whole year hour by hour: what the building needs to stay between
+  your heating and cooling temperatures, what the heat pumps and electric
+  heat in the layout draw to give it (each heat pump from its data sheet, at
+  that hour's outdoor temperature), and what that costs at your price for a
+  kWh. It comes month by month and by outdoor temperature, with the hours the
+  equipment cannot keep up.
 - **Trace a blueprint.** Pick **Blueprint**, choose a picture of the floor
   plan (a scan, a photo, a screenshot of a PDF page), click the two ends of a
   length you know and type it: the picture is then to scale under the drawing,
@@ -174,7 +181,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-356 checks run on every change (`npm test`), among them the energy books of a
+380 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

@@ -5,9 +5,9 @@
 // latitude, longitude, hours from Greenwich, height above the sea). A DESIGN CONDITIONS line may hold the
 // published design temperatures for the station. After the DATA PERIODS line comes one line an hour: year, month,
 // day, hour (1 to 24, the hour that ends then), minute, flags, then the readings; the ones used here are
-// dry-bulb temperature (7th, C), dew point (8th, C), humidity (9th, %), direct sun on a face square to it
-// (15th, Wh/m2), wind direction (21st, degrees) and wind speed (22nd, m/s). A missing reading is written as
-// 99.9, 999 or 9999.
+// dry-bulb temperature (7th, C), dew point (8th, C), humidity (9th, %), the sun on level ground (14th, Wh/m2),
+// direct sun on a face square to it (15th), the sky's own light on level ground (16th), wind direction (21st,
+// degrees) and wind speed (22nd, m/s). A missing reading is written as 99.9, 999 or 9999.
 //
 // The design days, from the hours:
 //   - Winter: the temperature that 99% of the year's hours stay above, with the mean wind of the hours colder.
@@ -27,7 +27,8 @@
   const MONTH_START = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-  // Read an EPW file. Gives { place, lat, lon, tz, elev, n, t, dew, wind, sun, doy, hour, published } or { error }.
+  // Read an EPW file. Gives { place, lat, lon, tz, elev, n, t, dew, wind, sun, level, sky, doy, hour, published }
+  // or { error }. sun: direct, on a face square to it; level: all of it on level ground; sky: the sky's share of that.
   function parseEpw(text) {
     const lines = String(text == null ? '' : text).split(/\r?\n/);
     if (!/^\s*LOCATION\s*,/i.test(lines[0] || '')) return { error: 'This is not an EPW weather file (its first line should start with LOCATION).' };
@@ -45,7 +46,8 @@
       }
       if (/^\s*DATA PERIODS\s*,/i.test(l)) { start = i + 1; break; }
     }
-    const t = [], dew = [], wind = [], sun = [], doy = [], hour = [];
+    const t = [], dew = [], wind = [], sun = [], level = [], sky = [], doy = [], hour = [];
+    const light = (v) => (Number.isFinite(v) && v >= 0 && v < 2000 ? v : NaN);
     for (let i = start; i < lines.length; i++) {
       const f = lines[i].split(',');
       if (f.length < 22) continue;
@@ -53,12 +55,32 @@
       if (!Number.isFinite(tt) || tt > 70 || tt < -90 || !(m >= 1 && m <= 12) || !(d >= 1 && d <= 31)) continue;
       let dp = +f[7]; const rh = +f[8];
       if (!Number.isFinite(dp) || dp > 70) dp = Number.isFinite(rh) && rh > 0 && rh <= 110 ? psy.dewPoint(psy.wFromRh(tt, Math.min(1, rh / 100))) : NaN;
-      const w = +f[21], s = +f[14];
-      t.push(tt); dew.push(Math.min(dp, tt)); wind.push(Number.isFinite(w) && w >= 0 && w < 100 ? w : NaN); sun.push(Number.isFinite(s) && s >= 0 && s < 2000 ? s : NaN);
+      const w = +f[21];
+      t.push(tt); dew.push(Math.min(dp, tt)); wind.push(Number.isFinite(w) && w >= 0 && w < 100 ? w : NaN); sun.push(light(+f[14])); level.push(light(+f[13])); sky.push(light(+f[15]));
       doy.push(MONTH_START[m - 1] + d); hour.push(Number.isFinite(h) ? h - 0.5 : 12);      // (the middle of the hour that ends at h)
     }
     if (t.length < 7000) return { error: t.length ? 'This weather file holds only ' + t.length + ' hours. A whole year is needed.' : 'No hourly readings could be read from this file.' };
-    return Object.assign(out, { n: t.length, t, dew, wind, sun, doy, hour });
+    return Object.assign(out, { n: t.length, t, dew, wind, sun, level, sky, doy, hour });
+  }
+
+  // A year as it is kept between visits and in a saved layout: whole numbers (tenths of a degree and of a m/s,
+  // -9999 for a missing reading), about a quarter of a megabyte as text. unpackYear gives it back, or null.
+  const PACKED = [['t', 10], ['dew', 10], ['wind', 10], ['sun', 1], ['level', 1], ['sky', 1], ['doy', 1], ['hour', 2]];
+  function packYear(wx) {
+    if (!wx || !(wx.n > 0)) return null;
+    const out = { v: 1, place: wx.place, lat: wx.lat, lon: wx.lon, tz: wx.tz, n: wx.n };
+    for (const [k, by] of PACKED) out[k] = Array.from(wx[k] || [], (x) => (Number.isFinite(x) ? Math.round(x * by) : -9999));
+    return out;
+  }
+  function unpackYear(p) {
+    if (!p || typeof p !== 'object' || p.v !== 1 || !(p.n >= 7000 && p.n <= 9000)) return null;
+    const fin = (v) => (Number.isFinite(v) ? v : null);
+    const out = { place: typeof p.place === 'string' ? p.place.slice(0, 80) : '', lat: fin(p.lat), lon: fin(p.lon), tz: fin(p.tz), n: p.n, published: null };
+    for (const [k, by] of PACKED) {
+      if (!Array.isArray(p[k]) || p[k].length !== p.n) return null;
+      out[k] = p[k].map((x) => (Number.isFinite(x) && x > -9000 && Math.abs(x) < 1e5 ? x / by : NaN));
+    }
+    return out;
   }
 
   // Where the sun stands: latitude and longitude in degrees (east positive), tz hours from Greenwich, the day of
@@ -99,5 +121,5 @@
     return { place: wx.place, heat, cool, how };
   }
 
-  return { parseEpw, sunPlace, compassOf, designDays, MONTHS };
+  return { parseEpw, sunPlace, compassOf, designDays, packYear, unpackYear, MONTHS, MONTH_START };
 });

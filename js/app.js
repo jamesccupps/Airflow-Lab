@@ -1,7 +1,7 @@
 // Airflow Lab: wires the simulation, the editor, the chart and the panels together.
 (function () {
   'use strict';
-  const S = window.AirScene, S3 = window.AirScene3, Loads = window.AirLoads, WxFile = window.AirWeatherFile, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
+  const S = window.AirScene, S3 = window.AirScene3, Loads = window.AirLoads, WxFile = window.AirWeatherFile, Season = window.AirSeason, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
   const $ = (id) => document.getElementById(id);
   const BUDGET_MS = 11;                 // simulation time allowed per frame
   const STORE_KEY = 'airflowlab.scene.v1', PREF_KEY = 'airflowlab.prefs.v2', GUIDE_KEY = 'airflowlab.guideSeen.v2';
@@ -309,6 +309,8 @@
   }
   function loadScene(scene) {
     const picture = scene && typeof scene.blueprintImage === 'string' && /^data:image\//.test(scene.blueprintImage) ? scene.blueprintImage : '';
+    const year = scene && scene.weatherYear ? WxFile.unpackYear(scene.weatherYear) : null;      // (a saved file carries its year of weather)
+    if (year) keepWeather(year);
     state.scene = S.normalize(scene);
     S.convertGrid(state.scene, wantGrid());
     adoptBlueprint(picture);
@@ -2063,6 +2065,105 @@
     tip.style.left = Math.max(4, x) + 'px'; tip.style.top = Math.max(4, y) + 'px';
   }
 
+  // --- a year of weather: energy and cost (season.js) ---
+  // The hours of the weather file that gave the design days are held here, not in the layout (an undo step would
+  // copy all of them). They are kept between visits in this browser's storage and written into the layout's
+  // file beside the numbers, and they count as this layout's year while its design days still name that place.
+  const WX_KEY = 'airflowlab.weather.v1';
+  const weather = { wx: null, looked: false }, seasonMemo = { key: '', r: null };
+  function keepWeather(wx) {
+    weather.wx = wx; weather.looked = true; seasonMemo.key = '';
+    try { localStorage.setItem(WX_KEY, JSON.stringify(WxFile.packYear(wx))); } catch (e) { try { localStorage.removeItem(WX_KEY); } catch (e2) { /* storage is off */ } }
+  }
+  function yearFor(place) {
+    if (!weather.looked) { weather.looked = true; try { weather.wx = WxFile.unpackYear(JSON.parse(localStorage.getItem(WX_KEY) || 'null')); } catch (e) { weather.wx = null; } }
+    return weather.wx && place && weather.wx.place === place ? weather.wx : null;
+  }
+  // the year's sums for the layout as it stands (worked out again only when the layout, the units or the year change)
+  function seasonNow(D) {
+    const wx = yearFor(D.place);
+    if (!wx) return null;
+    const key = lastCommitted + '|' + (us() ? 'us' : 'm') + '|' + wx.n + '|' + wx.place + '|' + state.sim.rooms.length;
+    if (seasonMemo.key !== key) { seasonMemo.key = key; seasonMemo.r = Season.season(state.scene, state.sim, D, wx, { us: us() }); }
+    return seasonMemo.r;
+  }
+  function renderYear(body, D) {
+    const sc = state.scene, usu = us();
+    body.append(el('h2', null, 'A year of weather: energy and cost'));
+    if (sc.mode !== 'plan' || !state.sim.rooms.length) {
+      const p = el('p', 'small', sc.mode !== 'plan' ? 'The year is worked out for a building drawn from above, not for a side view.' : 'Once there is a closed room, and a weather file is in, its whole year is worked through here.');
+      p.id = 'yearNone'; body.append(p);
+      return;
+    }
+    const r = seasonNow(D);
+    if (!r) {
+      const p = el('p', 'small', D.place ? 'The design days came from the weather file for ' + D.place + ', but its hours are not held in this browser. Choose that file again (the button at the top) to see the year.'
+        : 'Choose a weather file (the button at the top) and its whole year is worked through here, hour by hour: what the building needs, what the heating and cooling in the layout draw to give it, and what that costs.');
+      p.id = 'yearNone'; body.append(p);
+      return;
+    }
+    const eu = usu ? 'million BTU' : 'kWh', E = (kwh) => (usu ? (kwh * 0.003412142).toFixed(kwh * 0.003412142 < 99.95 ? 1 : 0) : commas(kwh));
+    const money = (v) => '$' + (v < 99.995 ? v.toFixed(2) : commas(v)), hours = (h) => (h < 0.5 ? '0' : commas(h));
+    const per = (heat, elec) => (elec > 0.05 ? (heat / elec).toFixed(2) : '–');
+    const p0 = el('p', 'small', 'The weather file for ' + r.place + ', hour by hour through its year (' + commas(r.hours) + ' hours, ' + fmt.temp(r.meanOut, 0) + ' outdoors on average): what the building needs to stay between '
+      + fmt.temp(r.heatTo, 0) + ' and ' + fmt.temp(r.coolTo, 0) + ' (the indoor temperatures of the two design days above), and what the heating and cooling in the layout draw to give it.');
+    body.append(p0);
+    const dy = el('div', 'loads-design'); body.append(dy);
+    numField(dy, { label: 'Electricity, for each kWh', unit: '$', step: 0.01, digits: 3, value: D.price, min: 0, max: 10, onChange: (v, final) => { if (final) { const d = Loads.cleanDesign(sc.design); d.price = v; sc.design = d; commit(); } } }).querySelector('input').dataset.k = 'price';
+    selectField(dy, { label: 'On a mild day', wide: true, value: D.mild, options: [['open', 'Windows are opened: no cooling counted'], ['shut', 'Everything stays shut: the cooling runs']],
+      onChange: (v) => { const d = Loads.cleanDesign(sc.design); d.mild = v; sc.design = d; commit(); } }).querySelector('select').dataset.k = 'mild';
+    const table = (id, heads, rows) => {
+      const wrap = el('div', 'loads-wrap'), t = el('table', 'loads-table'), hr = el('tr'), tb = el('tbody');
+      t.id = id;
+      heads.forEach((h, i) => hr.append(el('th', i === heads.main ? 'main' : null, h)));
+      t.append(el('thead')); t.tHead.append(hr); t.append(tb);
+      for (const row of rows) {
+        const tr = el('tr', row.all ? 'all' : null);
+        row.cells.forEach((v, i) => tr.append(el('td', (i === heads.main ? 'main' : '') + (v === '0' || v === '0.0' || v === '–' || v === '$0.00' ? ' zero' : '') + (row.warn === i ? ' short' : ''), v)));
+        tb.append(tr);
+      }
+      wrap.append(t); body.append(wrap);
+    };
+    const H = r.heat, C = r.cool, coolNeed = C.need + C.needWet, coolGiven = C.given + C.wet;
+    const heads = ['', 'Needed, ' + eu, 'Given, ' + eu, 'Electricity, kWh', 'Heat for each unit of electricity', 'Cost', 'Hours it falls short']; heads.main = 3;
+    table('yearTable', heads, [
+      { cells: ['Heating', E(H.need), E(H.given), commas(H.elec), per(H.given, H.elec), money(r.cost.heat), hours(H.short)], warn: H.short >= 0.5 ? 6 : -1 },
+      { cells: ['Cooling', E(coolNeed), E(coolGiven), commas(C.elec), per(coolGiven, C.elec), money(r.cost.cool), hours(C.short)], warn: C.short >= 0.5 ? 6 : -1 },
+      { cells: ['Both', '', '', commas(H.elec + C.elec), '', money(r.cost.both), ''], all: true },
+    ]);
+    {
+      const p = el('p', 'sum'); p.id = 'yearSum';
+      let t = 'Over the year the heating and cooling draw ' + commas(H.elec + C.elec) + ' kWh: ' + money(r.cost.both) + ' at ' + money(r.price) + ' a kWh, about ' + money(r.cost.both / 12) + ' a month.';
+      if (H.elec > 0.05) t += ' The heating gives ' + per(H.given, H.elec) + ' units of heat for each unit of electricity over the year' + (H.backup > 0.05 * H.given && H.pumps > 0 ? ' (the heat pumps ' + per(H.pumps, H.elecPumps) + ', with electric heat making up ' + Math.round(100 * H.backup / H.given) + '% of it one for one)' : '') + '.';
+      if (H.peak > 0) t += ' The most heat it needed in any hour was ' + fmt.heat(H.peak) + ', with ' + fmt.temp(H.peakAt, 0) + ' outdoors.';
+      if (C.peak > 0) t += ' The most cooling, ' + fmt.heat(C.peak) + ', with ' + fmt.temp(C.peakAt, 0) + ' outdoors.';
+      p.textContent = t; body.append(p);
+    }
+    const notes = [], P = r.plant, plural = (n, one, many) => (n === 1 ? one : many);
+    if (r.mild && r.aired >= 0.5) notes.push('On ' + commas(r.aired) + ' hours of the year the rooms would get warmer than ' + fmt.temp(r.coolTo, 0) + ' while it is under ' + fmt.temp(r.airingBelow, 0) + ' outdoors. The windows are taken to be opened then, so no cooling is counted for those hours.');
+    if (!P.canHeat && H.need > 0.5) notes.push('No heat pump or electric heat in the layout heats it, so no heating is counted: the rooms would be under ' + fmt.temp(r.heatTo, 0) + ' for ' + commas(H.short) + ' hours of the year and fall as low as ' + fmt.temp(H.lowest, 0) + '.');
+    else if (H.short >= 0.5) notes.push('The heating cannot keep up for ' + commas(H.short) + ' ' + plural(Math.round(H.short), 'hour', 'hours') + ' of the year: the rooms slip as low as ' + fmt.temp(H.lowest, 0) + '.');
+    if (!P.canCool && coolNeed > 0.5) notes.push('No heat pump or air conditioner in the layout cools it, so no cooling is counted: the rooms would be over ' + fmt.temp(r.coolTo, 0) + ' for ' + commas(C.short) + ' hours of the year and reach ' + fmt.temp(C.highest, 0) + '.');
+    else if (C.short >= 0.5) notes.push('The cooling cannot keep up for ' + commas(C.short) + ' ' + plural(Math.round(C.short), 'hour', 'hours') + ' of the year: the rooms reach ' + fmt.temp(C.highest, 0) + '.');
+    if (P.pumps > P.sheets) notes.push((P.pumps === 1 ? 'The heat pump has' : P.pumps - P.sheets + ' of the ' + P.pumps + ' heat pumps ' + plural(P.pumps - P.sheets, 'has', 'have')) + ' no data sheet, so its electricity goes by a rough rule for a typical unit. Click the unit and fill in its data sheet for its own figures.');
+    if (P.wood) notes.push('A wood stove is in the layout. Its heat is not counted here: these sums are for electricity.');
+    if (r.equipment > 0.5) notes.push('The equipment switched on in the layout would use ' + commas(r.equipment) + ' kWh a year if it ran all the time (' + money(r.cost.equipment) + '). That is not in the sums above, but its heat is: it helps in winter and adds to the cooling in summer.');
+    for (const n of notes) body.append(el('p', 'small', '• ' + n));
+    // month by month
+    body.append(el('h2', null, 'The year, month by month'));
+    const mh = ['Month', 'Outdoors, mean', 'Heating needed, ' + eu, 'Heating, kWh', 'Cooling needed, ' + eu, 'Cooling, kWh', 'Cost']; mh.main = 6;
+    table('yearMonths', mh, r.months.map((m, i) => ({ cells: [WxFile.MONTHS[i], m.tout == null ? '–' : fmt.temp(m.tout, 0), E(m.needHeat), commas(m.elecHeat), E(m.needCool), commas(m.elecCool), money((m.elecHeat + m.elecCool) * r.price)] })));
+    // by outdoor temperature
+    body.append(el('h2', null, 'The year, by outdoor temperature'));
+    const band = (b) => (usu ? Math.round(b.lo * 1.8 + 32) + ' to ' + Math.round(b.hi * 1.8 + 32) + ' °F' : +b.lo.toFixed(1) + ' to ' + +b.hi.toFixed(1) + ' °C');
+    const bh = ['Outdoors', 'Hours', 'Heating needed, ' + eu, 'Heating, kWh', 'Heat for each unit of electricity', 'Cooling needed, ' + eu, 'Cooling, kWh', 'Cooling for each unit of electricity']; bh.main = -1;
+    table('yearBands', bh, r.bands.map((b) => ({ cells: [band(b), commas(b.hours), E(b.needHeat), commas(b.elecHeat), per(b.heat, b.elecHeat), E(b.needCool), commas(b.elecCool), per(b.cool, b.elecCool)] })));
+    body.append(el('p', 'small', 'How the year is worked out: the building is the same shell as in the tables above, with the sun where it stands each hour and the heat of the people and equipment that are switched on. Indoors is one temperature that holds the heat of the rooms\' air and of what is in them'
+      + (r.holds > 0 ? ' (this building holds its heat for about ' + (r.holds < 10 ? r.holds.toFixed(1) : Math.round(r.holds)) + ' hours)' : '') + ': it drifts between the two settings and is held at them, so a sunny afternoon carries into the evening. '
+      + 'A heat pump counts for heating and for cooling, whichever it is set to now. The heat pumps give what is needed first and electric heat makes up the rest; a heat pump\'s electricity is what its data sheet says for what it is asked to give that hour at that outdoor temperature, with its turndown and its turns on and off. '
+      + 'Left out: defrosting, fans, shade, sun on the roof, rooms at different temperatures, and people coming and going (what is switched on in the layout is on all year). Set it beside a real bill before trusting the dollars.'));
+  }
+
   // --- the loads report: what each room loses and gains on the design days (loads.js) ---
   let loadsRep = null;
   function renderLoads() {
@@ -2170,6 +2271,7 @@
       + 'A heat pump set from its data sheet is counted at what its sheet says it gives at the design temperature; an air handler is counted in the room it stands in. '
       + 'Ventilation air is taken as coming to every room, with as much going out again, so it adds to the air leaks rather than taking their place. '
       + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses. Press Play to see the same building as moving air.'));
+    renderYear(body, D);
     if (keep) { const n = body.querySelector('[data-k="' + keep + '"]'); if (n) n.focus(); }
   }
   // A weather file chosen or dropped: the design days are worked out of its hours and put in the report.
@@ -2186,6 +2288,7 @@
       }
       const wx = WxFile.parseEpw(text);
       if (wx.error) { toast(wx.error, 7000); return; }
+      keepWeather(wx);      // (its hours stay, for the year's sums)
       const dd = WxFile.designDays(wx), d = Loads.cleanDesign(state.scene.design);
       Object.assign(d.heat, dd.heat); Object.assign(d.cool, dd.cool); d.place = dd.place;
       state.scene.design = Loads.cleanDesign(d);
@@ -2441,7 +2544,11 @@
   function saveFile() {
     // (a blueprint's picture goes into the file beside the layout, so the file opens with it anywhere)
     const out = blueprintShown() ? Object.assign({}, state.scene, { blueprintImage: blueprint.src }) : state.scene;
-    download(JSON.stringify(out, null, 1), 'application/json', fileBase() + '.airflow.json');
+    // (and the year of weather its design days came from, as one line of whole numbers at the end)
+    let text = JSON.stringify(out, null, 1);
+    const year = yearFor(Loads.cleanDesign(state.scene.design).place);
+    if (year) text = text.slice(0, text.lastIndexOf('}')).replace(/\s+$/, '') + ',\n "weatherYear": ' + JSON.stringify(WxFile.packYear(year)) + '\n}';
+    download(text, 'application/json', fileBase() + '.airflow.json');
   }
   function openFile(file) {
     const rd = new FileReader();
@@ -2565,7 +2672,7 @@
 
   // --- wiring ----------------------------------------------------------------
   const app = {
-    state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected, rec, sensorRead,
+    state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected, rec, sensorRead, seasonNow, yearFor,
     removeItem, removeSelected, toggleSelected, duplicateSelected, nudgeSelected, rotateSelected, canAddSensor,
     picked, isPicked, itemOf, pickMany, togglePick, pickBox, selectAll, copySelected, cutSelected, pasteClip,
     setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,

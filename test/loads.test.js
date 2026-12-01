@@ -1,6 +1,6 @@
 // Headless checks of what makes the app a tool for sizing a real building: the loads report (js/loads.js), room
-// names, the large field, sizes that are typed, a blueprint under the drawing, ventilation air and design days
-// from a weather file (js/weatherfile.js). node test/loads.test.js
+// names, the large field, sizes that are typed, a blueprint under the drawing, ventilation air, design days
+// from a weather file (js/weatherfile.js) and a year's energy and cost (js/season.js). node test/loads.test.js
 // The report is hand sums from the drawing. Here each sum is done again, by hand, from the sizes the
 // layout was drawn with, and one building is set against the running model.
 'use strict';
@@ -370,6 +370,181 @@ console.log('L11. design days from a weather file');
   Object.assign(d.heat, dd.heat); Object.assign(d.cool, dd.cool); d.place = dd.place;
   const c = Loads.cleanDesign(d);
   check('put into the report: outdoors from the file, indoors and the ventilation as they were', c.heat.tout === t99 && c.heat.tin === 20 && c.cool.tout === t1 && c.cool.tin === 25 && c.cool.rhIn === 45 && c.cool.sunFrom === dd.cool.sunFrom && c.vent.kind === 'home' && c.place === 'Testville, XX, USA');
+}
+
+console.log('L12. a year: energy and cost from the hours of a weather file');
+{
+  const Wx = require(path.join(__dirname, '..', 'js', 'weatherfile.js')), Season = require(path.join(__dirname, '..', 'js', 'season.js'));
+  const step = Season.hourStep, E = Math.exp(-0.1);
+  // One hour of a body that holds 3.6 MJ/K and passes 100 W/K (so it follows the weather over 36,000 s: a tenth
+  // of that in an hour), 10 C outdoors, 500 W coming in (it would settle at 15 C), heating to 20 C, cooling to 25 C.
+  const a1 = step(22, 10, 100, 500, 3.6e6, 20, 25, 5000, 5000), a2 = step(20, 10, 100, 500, 3.6e6, 20, 25, 5000, 5000), a3 = step(20.3, 10, 100, 500, 3.6e6, 20, 25, 5000, 5000);
+  const t3 = 36000 * Math.log(5.3 / 5);
+  check('an hour of drifting, an hour held at the setting, and an hour that reaches the setting part of the way through: each by hand',
+    Math.abs(a1.T - (15 + 7 * E)) < 1e-9 && a1.heat === 0 && a1.low === 0 && a2.T === 20 && Math.abs(a2.heat - 500 * 3600) < 1e-6 && a3.T === 20 && Math.abs(a3.heat - 500 * (3600 - t3)) < 1e-6,
+    `from 22 C it drifts to ${a1.T.toFixed(3)} (by hand ${(15 + 7 * E).toFixed(3)}); held at 20 C it takes ${(a2.heat / 3600).toFixed(0)} W; from 20.3 C it gets there after ${(t3 / 60).toFixed(1)} minutes`);
+  // heating that cannot keep up (300 W where 500 are needed): it runs flat out and the temperature slips toward 18 C;
+  // the next hour, with 2,000 W, it climbs back (heading for 35 C) and then holds
+  const b1 = step(20, 10, 100, 500, 3.6e6, 20, 25, 300, 5000), b2 = step(b1.T, 10, 100, 500, 3.6e6, 20, 25, 2000, 5000), tb = 36000 * Math.log((35 - b1.T) / 15);
+  check('heating that cannot keep up runs flat out while the temperature slips, and the time below the setting is counted; with more it climbs back and holds',
+    Math.abs(b1.T - (18 + 2 * E)) < 1e-9 && Math.abs(b1.heat - 300 * 3600) < 1e-6 && b1.low === 3600 && b2.T === 20 && Math.abs(b2.low - tb) < 1e-6 && Math.abs(b2.heat - (2000 * tb + 500 * (3600 - tb))) < 1e-6,
+    `to ${b1.T.toFixed(3)} C in the hour (by hand ${(18 + 2 * E).toFixed(3)}); back at 20 C after ${(tb / 60).toFixed(1)} minutes`);
+  // summer: 35 C outdoors, it would settle at 40 C; held at 25 C that takes 1,500 W; with 1,000 W it slips toward 30 C
+  const c1 = step(25, 35, 100, 500, 3.6e6, 20, 25, 5000, 5000), c2 = step(25, 35, 100, 500, 3.6e6, 20, 25, 5000, 1000), c3 = step(19, 10, 100, 500, 3.6e6, 20, 25, Infinity, Infinity);
+  check('cooling the same way round; and with all the heating it could want, a cold start is made up at once',
+    c1.T === 25 && Math.abs(c1.cool - 1500 * 3600) < 1e-6 && c1.onC === 3600 && c1.high === 0 && Math.abs(c2.T - (30 - 5 * E)) < 1e-9 && Math.abs(c2.cool - 1000 * 3600) < 1e-6 && c2.high === 3600
+    && c3.T === 20 && Math.abs(c3.heat - (3.6e6 + 500 * 3600)) < 1e-6);
+  // a whole day, hour by hour, against the same thing stepped a twentieth of a second at a time
+  {
+    const brute = (T, tout, H, G, C, Th, Tc, Ph, Pc) => {
+      const dt = 0.05; let heat = 0, cool = 0;
+      for (let t = 0; t < 3600 - 1e-9; t += dt) { const free = T + dt * (G - H * (T - tout)) / C; let P = 0; if (free < Th) P = Math.min(Ph, (Th - free) * C / dt); else if (free > Tc) P = -Math.min(Pc, (free - Tc) * C / dt); T = free + P * dt / C; if (P > 0) heat += P * dt; else cool -= P * dt; }
+      return { T, heat, cool };
+    };
+    let Ta = 22, Tb = 22, ha = 0, hb = 0, ca = 0, cb = 0, worst = 0;
+    for (let h = 0; h < 24; h++) {
+      const tout = 15 + 14 * Math.cos(2 * Math.PI * (h - 15) / 24), G = 300 + (h >= 9 && h < 17 ? 1500 : 0);
+      const x = step(Ta, tout, 120, G, 2e6, 20, 25, 1500, 1200), y = brute(Tb, tout, 120, G, 2e6, 20, 25, 1500, 1200);
+      Ta = x.T; Tb = y.T; ha += x.heat; hb += y.heat; ca += x.cool; cb += y.cool; worst = Math.max(worst, Math.abs(Ta - Tb));
+    }
+    check('a day of changing weather and sun, each hour solved in one go, against the same day stepped a twentieth of a second at a time', ha > 1e6 && ca > 1e6 && near(ha, hb, 0.002) && near(ca, cb, 0.002) && worst < 0.01,
+      `heating ${(ha / 3.6e6).toFixed(3)} against ${(hb / 3.6e6).toFixed(3)} kWh, cooling ${(ca / 3.6e6).toFixed(3)} against ${(cb / 3.6e6).toFixed(3)} kWh; the temperatures never more than ${worst.toFixed(4)} K apart`);
+  }
+
+  // The shell in a few sums, against the report: the two-room building with its windows and door, a person and
+  // a 300 W appliance, on the two design days as they come (a wind in both; in summer the sun from the west, 45 degrees up).
+  const lived = (s, a, b) => { openings(s, a, b); S.addDevice(s, 'person', 4, 4, 0, {}); S.addDevice(s, 'appliance', 9, 4, 0, { power: 300 }); };
+  {
+    const scene = build({ mass: 'medium' }, lived), sim = S.createSim(scene), rep = Loads.report(scene, sim, {}), sh = Loads.shell(scene, sim, {}), D = rep.design;
+    const dTh = D.heat.tin - D.heat.tout, dTc = D.cool.tout - D.cool.tin, Lh = Loads.shellLoss(sh, dTh, D.heat.wind), Lc = Loads.shellLoss(sh, dTc, D.cool.wind);
+    const sun = Loads.shellSun(sh, D.cool.sun, S.COMPASS[D.cool.sunFrom], D.cool.sunHeight, 0, D.cool.wind);
+    check('the shell as a few sums gives the report\'s own winter loss and summer gain, the sun and the people and equipment with it',
+      near(Lh.total * dTh, rep.heat.total, 1e-9) && near(Lc.total * dTc + sun + sh.people + sh.equipment, rep.cool.total, 1e-9) && near(sun, rep.cool.sunGlass + rep.cool.sunWalls, 1e-9) && near(Lh.leakFlow, rep.heat.leakFlow, 1e-9) && sh.people === 75 && sh.equipment === 300,
+      `winter ${(Lh.total * dTh).toFixed(0)} W (the report ${rep.heat.total.toFixed(0)}), summer ${(Lc.total * dTc + sun + sh.people + sh.equipment).toFixed(0)} W (${rep.cool.total.toFixed(0)}); ${Lh.total.toFixed(1)} W for each degree in the winter wind`);
+    // light from the sky and the ground, the same on every side: 100 W/m2 on all the glass, walls and the door, by hand
+    const ho = FILM_STILL + FILM_PER_SPEED * 2, U = (r) => 1 / (1 / FILM_STILL + r + 1 / ho), wallArea = (13.4 + 11.4) * 2.5 - 2 * glass - door, takes = S.MATERIALS.stud2x4.sun == null ? 0.6 : S.MATERIALS.stud2x4.sun;
+    const hand = 100 * (0.7 * glass + 0.85 * glass + (U(2.0) * wallArea * takes + U(1 / 3.0) * door * 0.6) / ho), got = Loads.shellSun(sh, 0, 0, 0, 100, 2);
+    check('light from the sky and the ground falls on every side alike: through the glass, and what the walls and the door pass on, by hand', near(got, hand, 0.01) && Loads.shellSun(sh, 800, 90, -5, 0, 2) === 0,
+      `${got.toFixed(1)} W for 100 W/m2 (by hand ${hand.toFixed(1)})`);
+    // what it holds: the air, and medium floors, ceilings and linings as the moving model has them
+    let store = AIR.rhoCp * (areaA + areaB) * 2.5; const cell = sim.dx * sim.dx * scene.depth;
+    for (let c = 0; c < sim.massC.length; c++) if (sim.roomOf[c] >= 0) store += sim.massC[c] * cell;
+    check('it holds the heat of the rooms\' air and of the stores the moving model ties to them', near(sh.store, store, 1e-9) && sh.store > 3 * AIR.rhoCp * (areaA + areaB) * 2.5 && near(Loads.shell(build({}, lived), S.createSim(build({}, lived)), {}).store, AIR.rhoCp * (areaA + areaB) * 2.5, 0.01),
+      `${(sh.store / 1e6).toFixed(2)} MJ for each degree; bare air ${(AIR.rhoCp * (areaA + areaB) * 2.5 / 1e6).toFixed(3)}`);
+  }
+
+  // A year made of hours: fn(day 1..365, hour 0..23) gives { t, dew, wind, sun, level, sky }
+  const year = (fn) => {
+    const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+    for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { const x = fn(d, h); wx.t.push(x.t); wx.dew.push(x.dew == null ? x.t - 30 : x.dew); wx.wind.push(x.wind == null ? 3 : x.wind); wx.sun.push(x.sun || 0); wx.level.push(x.level || 0); wx.sky.push(x.sky || 0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+    return wx;
+  };
+  // The same cold hour all year (the winter design day, no sun): what the report says the building loses, times the hours.
+  {
+    const cold = year(() => ({ t: -8.333, wind: 6.7 })), design = { price: 0.2 };
+    const run = (more, env) => { const scene = build(Object.assign({ mass: 'medium' }, env || {}), (s, a, b) => { openings(s, a, b); if (more) more(s); }), sim = S.createSim(scene); return { r: Season.season(scene, sim, design, cold, {}), rep: Loads.report(scene, sim, design), scene }; };
+    const base = run((s) => S.addDevice(s, 'baseboard', 4, 4, 0, { power: 9000 })), load = base.rep.heat.total, kWh = load * 8760 / 1000;
+    check('the same cold hour all year: the heat needed is the report\'s winter loss times the hours; electric baseboards draw one for one; the cost is the kWh times the price',
+      near(base.r.heat.need, kWh, 1e-6) && near(base.r.heat.given, kWh, 1e-6) && near(base.r.heat.elec, kWh, 1e-6) && near(base.r.heat.backup, kWh, 1e-6) && base.r.heat.cop === null && near(base.r.cost.heat, 0.2 * kWh, 1e-6) && base.r.heat.short === 0
+      && base.r.cool.need === 0 && base.r.cool.elec === 0 && near(base.r.heat.peak, load, 1e-6) && base.r.hours === 8760 && base.r.price === 0.2,
+      `${load.toFixed(0)} W all year: ${kWh.toFixed(0)} kWh, ${(0.2 * kWh).toFixed(0)} at 0.20 a kWh`);
+    // a heat pump from the example data sheet: at 17 F it gives up to 22,730 BTU/h, more than this building loses
+    const pump = (s) => S.addDevice(s, 'heatpump', 4, 4, 0, { capacity: 4690, mode: 'heat', sheet: S.SHEET_EXAMPLE() });
+    const hp = run(pump), spec = S.heatPumpSpec(hp.scene.devices.find((d) => d.kind === 'heatpump')), draw = S.heatPumpPower(load, 4690, 21.111, -8.333, spec);
+    check('a heat pump set from a data sheet: its electricity is what the sheet says it draws giving that much at that temperature, hour after hour',
+      S.heatPumpMost(spec, true, -8.333) > load && near(hp.r.heat.elec, draw * 8.76, 1e-6) && near(hp.r.heat.cop, load / draw, 1e-6) && hp.r.heat.backup === 0 && hp.r.heat.short === 0 && hp.r.heat.cop > 2 && hp.r.heat.cop < 4 && hp.r.plant.sheets === 1,
+      `${draw.toFixed(0)} W for ${load.toFixed(0)} W of heat: ${hp.r.heat.cop.toFixed(2)} for one, ${hp.r.heat.elec.toFixed(0)} kWh where baseboards take ${kWh.toFixed(0)}`);
+    // a heat pump too small (1,500 W, no sheet) with baseboards behind it: the pump gives all it can, the baseboards the rest
+    const small = (s) => S.addDevice(s, 'heatpump', 4, 4, 0, { capacity: 1500, mode: 'heat' });
+    const both = run((s) => { small(s); S.addDevice(s, 'baseboard', 9, 4, 0, { power: 9000 }); }), sp = S.heatPumpSpec(both.scene.devices.find((d) => d.kind === 'heatpump')), d15 = S.heatPumpPower(1500, 1500, 21.111, -8.333, sp);
+    check('a heat pump too small, with baseboards behind it: the pump gives all it can and the baseboards make up the rest, one for one',
+      load > 1500 && near(both.r.heat.pumps, 1500 * 8.76, 1e-6) && near(both.r.heat.backup, (load - 1500) * 8.76, 1e-6) && near(both.r.heat.elec, (d15 + load - 1500) * 8.76, 1e-6) && near(both.r.heat.cop, 1500 / d15, 1e-6) && both.r.heat.short === 0,
+      `${(1500 * 8.76).toFixed(0)} kWh from the pump for ${(d15 * 8.76).toFixed(0)}, ${((load - 1500) * 8.76).toFixed(0)} from the baseboards`);
+    // the same small pump alone: the rooms slip to where 1,500 W is all the shell loses (the leaks ease as they cool)
+    const alone = run(small), sh = Loads.shell(alone.scene, S.createSim(alone.scene), design), low = alone.r.heat.lowest, bal = Loads.shellLoss(sh, low + 8.333, 6.7).total * (low + 8.333);
+    check('the same small pump alone: every hour is short, and the rooms settle where its 1,500 W is all the building loses',
+      alone.r.heat.short === 8760 && low < 21.111 - 5 && near(bal, 1500, 1e-4) && near(alone.r.heat.given, 1500 * 8.76, 1e-6) && near(alone.r.heat.need, kWh, 1e-6) && alone.r.heat.backup === 0,
+      `${low.toFixed(2)} C indoors, where the shell loses ${bal.toFixed(0)} W`);
+    // what the building is made of makes no difference to steady weather; nothing that heats: nothing given, every hour short
+    const bare = run((s) => S.addDevice(s, 'baseboard', 4, 4, 0, { power: 9000 }), { mass: 'none' }), none = run(null), wood = run((s) => S.addDevice(s, 'stove', 4, 4, 0, {}));
+    check('in steady weather the stored heat changes nothing; with nothing that heats (a wood stove is not electricity) nothing is given and every hour is short',
+      near(bare.r.heat.need, base.r.heat.need, 1e-6) && bare.r.store < 0.3 * base.r.store && none.r.heat.given === 0 && none.r.heat.elec === 0 && none.r.heat.short === 8760 && !none.r.plant.canHeat && wood.r.plant.wood === 1 && !wood.r.plant.canHeat && wood.r.heat.elec === 0 && near(none.r.heat.need, kWh, 1e-6));
+  }
+  // The same hot, damp hour all year (35 C with a 24 C dew point, a 3.35 m/s wind, no sun): the report's summer gain without
+  // its sun, and its moisture; a room air conditioner goes by the rough rule
+  {
+    const wOut = psy.wFromRh(35, 0.5), dew = psy.dewPoint(wOut), hot = year(() => ({ t: 35, dew, wind: 3.35 })), design = { cool: { sun: 0 }, price: 0.15 };
+    const scene = build({ mass: 'medium' }, (s, a, b) => { lived(s, a, b); S.addDevice(s, 'cooler', 4, 3, 0, { power: -6000 }); }), sim = S.createSim(scene);
+    const r = Season.season(scene, sim, design, hot, {}), rep = Loads.report(scene, sim, design), all = rep.cool.total + rep.cool.latent, cop = S.heatPumpCop(false, rep.design.cool.tin, 35);
+    check('the same hot, damp hour all year: the report\'s summer gain and its moisture, times the hours; a room air conditioner takes both out at the rough rule\'s efficiency',
+      near(r.cool.need, rep.cool.total * 8.76, 1e-6) && near(r.cool.needWet, rep.cool.latent * 8.76, 1e-4) && near(r.cool.given + r.cool.wet, all * 8.76, 1e-4) && near(r.cool.elec, all / cop * 8.76, 1e-4) && r.cool.cop === null && r.heat.need === 0 && r.cool.short === 0
+      && near(r.cost.cool, 0.15 * all / cop * 8.76, 1e-4) && near(r.equipment, 300 * 8.76, 1e-9) && near(r.cost.equipment, 0.15 * 300 * 8.76, 1e-9) && near(r.cost.both, r.cost.cool + r.cost.heat, 1e-9),
+      `${rep.cool.total.toFixed(0)} W of heat and ${rep.cool.latent.toFixed(0)} W as moisture: ${r.cool.elec.toFixed(0)} kWh at ${cop.toFixed(2)} for one`);
+    // cooling too small for the moisture alone takes no heat out: the rooms go above the setting
+    const tiny = build({ mass: 'medium' }, (s, a, b) => { lived(s, a, b); S.addDevice(s, 'cooler', 4, 3, 0, { power: -200 }); }), rt = Season.season(tiny, S.createSim(tiny), design, hot, {});
+    check('cooling that is too small leaves the rooms above the setting, and the hours are counted', rt.cool.short === 8760 && rt.cool.highest > rep.design.cool.tin + 3 && rt.cool.given < 0.2 * r.cool.given);
+    // a heat pump that is set to heat at the moment still cools in summer: over a year it does both
+    const hs = build({ mass: 'medium' }, (s, a, b) => { lived(s, a, b); S.addDevice(s, 'heatpump', 4, 3, 0, { capacity: 6000, mode: 'heat' }); }), rh = Season.season(hs, S.createSim(hs), design, hot, {});
+    const spec = S.heatPumpSpec(hs.devices.find((d) => d.kind === 'heatpump')), drawC = S.heatPumpPower(-all, 6000, rep.design.cool.tin, 35, spec);
+    check('a heat pump counts for cooling too, whichever it is set to at the moment: its electricity by the model\'s own rule', rh.plant.canCool && rh.cool.short === 0 && near(rh.cool.elec, drawC * 8.76, 1e-4) && near(rh.cool.cop, all / drawC, 1e-4),
+      `${drawC.toFixed(0)} W for ${all.toFixed(0)} W of cooling`);
+  }
+  // Every day alike, 22.5 C in the middle (between the settings) and 12 K either way: a building that holds heat rides through more of it
+  {
+    const swing = year((d, h) => ({ t: 22.5 + 12 * Math.cos(2 * Math.PI * (h - 15) / 24) }));
+    const run = (mass) => { const scene = build({ mass }, (s, a, b) => { openings(s, a, b); S.addDevice(s, 'heatpump', 4, 4, 0, { capacity: 6000, sheet: S.SHEET_EXAMPLE() }); }); return Season.season(scene, S.createSim(scene), {}, swing, {}); };
+    const air = run('none'), light = run('light'), heavy = run('heavy');
+    check('days that swing either side of the settings: the more heat a building holds, the less heating and cooling it needs', heavy.heat.need < light.heat.need && light.heat.need < air.heat.need && heavy.cool.need < light.cool.need && light.cool.need < air.cool.need && air.heat.need > 0 && heavy.holds > 3 * air.holds,
+      `heating ${air.heat.need.toFixed(0)}, ${light.heat.need.toFixed(0)} and ${heavy.heat.need.toFixed(0)} kWh a year for bare air, a light and a heavy building (which holds its heat ${heavy.holds.toFixed(0)} hours)`);
+  }
+  // A year with seasons, days and sun (the made-up year of L11, as hours): the months and the bands add up; a window to the
+  // south (the sun's side in winter at 44 N) saves heating that the same window to the north does not
+  {
+    let n = 0;
+    const wx = year((d, h) => { const hr = h + 1, day = hr >= 9 && hr <= 17, t = 8 - 16 * Math.cos(2 * Math.PI * (d - 25) / 365) + 5 * Math.cos(2 * Math.PI * (hr - 0.5 - 15) / 24); n++; return { t, dew: Math.min(t - 12, 16), wind: day ? 5 : 2, sun: day ? 800 : 0, level: day ? 500 : 0, sky: day ? 100 : 0 }; });
+    const house = (wall) => build({ mass: 'medium', leak: 'average' }, (s, a, b) => { S.addOpening(s, a[wall], 2.5, 2.4, 'window', false, 'double'); S.addDevice(s, 'heatpump', 4, 4, 0, { capacity: 4690, sheet: S.SHEET_EXAMPLE() }); S.addDevice(s, 'appliance', 9, 4, 0, { power: 200 }); });
+    const north = house(0), south = house(2), rn = Season.season(north, S.createSim(north), {}, wx, { us: true }), rs = Season.season(south, S.createSim(south), {}, wx, { us: true }), rm = Season.season(south, S.createSim(south), {}, wx, {});
+    const add = (list, k) => list.reduce((a, x) => a + x[k], 0);
+    check('the twelve months and the bands of outdoor temperature each add up to the year: hours, heat needed and electricity',
+      add(rs.months, 'hours') === 8760 && add(rs.bands, 'hours') === 8760 && near(add(rs.months, 'needHeat'), rs.heat.need, 1e-9) && near(add(rs.bands, 'needHeat'), rs.heat.need, 1e-9) && near(add(rs.months, 'elecHeat'), rs.heat.elec, 1e-9) && near(add(rs.bands, 'elecCool'), rs.cool.elec, 1e-9)
+      && near(add(rs.bands, 'needCool'), rs.cool.need + rs.cool.needWet, 1e-9) && rs.months[0].hours === 744 && rs.months[1].hours === 672 && rs.months[0].needHeat > rs.months[3].needHeat && rs.months[6].needHeat === 0 && rs.months[6].needCool > 0,
+      `${rs.heat.need.toFixed(0)} kWh of heat for ${rs.heat.elec.toFixed(0)} kWh (${rs.heat.cop.toFixed(2)} for one over the year), ${rs.cool.need.toFixed(0)} of cooling for ${rs.cool.elec.toFixed(0)}`);
+    check('bands 5 F wide in US units and 2.5 C wide in metric, in order, every hour in its own',
+      rs.bands.every((b, i) => near((b.hi - b.lo) * 1.8, 5, 1e-9) && Math.abs(((b.lo * 1.8 + 32) / 5) - Math.round((b.lo * 1.8 + 32) / 5)) < 1e-9 && b.tout >= b.lo && b.tout < b.hi && (i === 0 || b.lo > rs.bands[i - 1].lo))
+      && rm.bands.every((b) => near(b.hi - b.lo, 2.5, 1e-9) && Math.abs(b.lo / 2.5 - Math.round(b.lo / 2.5)) < 1e-9 && b.tout >= b.lo && b.tout < b.hi) && near(rm.heat.elec, rs.heat.elec, 1e-9),
+      `${rs.bands.length} bands from ${(rs.bands[0].lo * 1.8 + 32).toFixed(0)} to ${(rs.bands[rs.bands.length - 1].hi * 1.8 + 32).toFixed(0)} F`);
+    check('a window to the south lets the winter sun in: less heating than the same window to the north, and more cooling', rs.heat.need < 0.97 * rn.heat.need && rs.cool.need > rn.cool.need && near(rs.loss, rn.loss, 1e-6),
+      `heating ${rs.heat.need.toFixed(0)} against ${rn.heat.need.toFixed(0)} kWh, cooling ${rs.cool.need.toFixed(0)} against ${rn.cool.need.toFixed(0)}`);
+    // over a year of real seasons the pump's heat for each kWh lies between what its sheet gives in the coldest and the mildest heating weather
+    check('over the year a heat pump gives more for each kWh than in the coldest hour and less than in the mildest', rs.heat.cop > 2.0 && rs.heat.cop < 6 && rs.heat.short === 0 && rs.cool.short === 0 && rs.heat.peakAt < -5 && rs.cool.peakAt > 25);
+    // the year as it is kept between visits: whole numbers, about a quarter of a megabyte, and the same answer
+    const packed = Wx.packYear(wx), text = JSON.stringify(packed), back = Wx.unpackYear(JSON.parse(text)), rb = Season.season(south, S.createSim(south), {}, back, { us: true });
+    check('the year kept between visits: small, and the same answer when it is read back; a damaged one is turned down',
+      text.length < 400e3 && back.n === 8760 && back.place === 'Made up' && back.lat === 44 && near(rb.heat.elec, rs.heat.elec, 0.003) && near(rb.cool.elec, rs.cool.elec, 0.003)
+      && Wx.unpackYear(null) === null && Wx.unpackYear({ v: 1, n: 8760 }) === null && Wx.unpackYear(Object.assign({}, packed, { t: packed.t.slice(0, 100) })) === null && Wx.unpackYear(Object.assign({}, packed, { v: 2 })) === null,
+      `${(text.length / 1000).toFixed(0)} thousand characters; ${rb.heat.elec.toFixed(1)} against ${rs.heat.elec.toFixed(1)} kWh`);
+  }
+  // a mild day: 15 C outdoors, sun enough to settle it at 35 C. Shut, holding 25 C takes 1,000 W of cooling; with the
+  // windows opened it stays at 25 C and nothing runs. Warmer than the setting to begin with, opening them brings it straight down.
+  {
+    const shut = step(25, 15, 100, 2000, 3.6e6, 20, 25, 5000, 5000), open = step(25, 15, 100, 2000, 3.6e6, 20, 25, 5000, 5000, 3600, true), hot = step(27, 15, 100, 2000, 3.6e6, 20, 25, 5000, 0, 3600, true);
+    check('a mild, sunny hour: shut, the cooling runs; with the windows opened the rooms stay at the setting and nothing runs',
+      Math.abs(shut.cool - 1000 * 3600) < 1e-6 && shut.aired === 0 && open.cool === 0 && open.onC === 0 && open.T === 25 && open.aired === 3600 && open.high === 0 && hot.T === 25 && hot.cool === 0 && hot.aired === 3600);
+    // in a year: the made-up one, in the house with the window to the south, and the same with everything kept shut
+    const wx = year((d, h) => { const hr = h + 1, day = hr >= 9 && hr <= 17, t = 8 - 16 * Math.cos(2 * Math.PI * (d - 25) / 365) + 5 * Math.cos(2 * Math.PI * (hr - 0.5 - 15) / 24); return { t, dew: Math.min(t - 12, 16), wind: day ? 5 : 2, sun: day ? 800 : 0, level: day ? 500 : 0, sky: day ? 100 : 0 }; });
+    const scene = build({ mass: 'medium', leak: 'average' }, (s, a, b) => { S.addOpening(s, a[2], 2.5, 2.4, 'window', false, 'double'); S.addDevice(s, 'heatpump', 4, 4, 0, { capacity: 4690, sheet: S.SHEET_EXAMPLE() }); S.addDevice(s, 'appliance', 9, 4, 0, { power: 200 }); });
+    const ro = Season.season(scene, S.createSim(scene), {}, wx, { us: true }), rs = Season.season(scene, S.createSim(scene), { mild: 'shut' }, wx, { us: true }), edge = ro.coolTo - Season.AIRING;
+    check('over a year: no cooling is counted in any band that is 5 F or more under the cooling setting, the hours with the windows open are counted, and kept shut the cooling runs more',
+      ro.mild && !rs.mild && ro.aired > 100 && rs.aired === 0 && ro.cool.elec < rs.cool.elec && ro.bands.every((b) => b.hi > edge + 1e-9 || (b.needCool === 0 && b.elecCool === 0)) && rs.bands.some((b) => b.hi <= edge && b.needCool > 0)
+      && ro.bands.some((b) => b.needCool > 0) && near(ro.airingBelow, edge, 1e-12) && Loads.cleanDesign({}).mild === 'open' && Loads.cleanDesign({ mild: 'shut' }).mild === 'shut' && S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { design: { mild: 'shut' } })).design.mild === 'shut',
+      `windows open ${ro.aired.toFixed(0)} hours; cooling ${ro.cool.elec.toFixed(0)} kWh, or ${rs.cool.elec.toFixed(0)} with everything shut`);
+  }
+  // the price of a kWh is kept with the layout
+  {
+    const scene = build({}, openings), kept = S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { design: { price: 0.31 } }));
+    check('the price of a kWh: 17 cents until it is set, kept with the layout, never below nothing',
+      Loads.cleanDesign({}).price === 0.17 && Loads.cleanDesign(kept.design).price === 0.31 && Loads.cleanDesign({ price: -1 }).price === 0 && Loads.cleanDesign({ price: 'x' }).price === 0.17 && S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { design: { price: -2 } })).design.price === undefined);
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

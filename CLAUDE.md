@@ -132,6 +132,17 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds
   a made-up year in the same layout. L10 is ventilation air.
+- `js/season.js` is the year's energy and cost (`season`): the weather file's hours, one at a time, through the
+  building's shell as a few sums (`Loads.shell`, `shellLoss`, `shellSun`: the same parts and figures as `report`,
+  and check group L12 holds them to it, so a loss added to the report goes into `shell` too). Indoors is one
+  temperature with the rooms' heat stores (`sim.massC`), solved exactly for each hour by `hourStep` (drifting,
+  held at a setting, or flat out and slipping); two passes run side by side, one with all the heating and cooling it
+  could want (what is needed) and one with what the layout has. Electricity is `S.heatPumpPower` for what each pump
+  is asked to give that hour: change that rule and the year follows. `design.price` and `design.mild` ('open':
+  windows opened on mild days, no cooling counted) live with the design days. The year's hours are not in the scene:
+  `weather` in `app.js` holds them, the browser's storage keeps them (`WX_KEY`) and a saved file carries them as
+  `weatherYear` (`Wx.packYear` / `unpackYear`); they count for a layout while `design.place` names the same place.
+  The window's section is `renderYear`; `seasonNow` works the sums out again only when the layout or the year changes.
 - A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
   middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
   `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each

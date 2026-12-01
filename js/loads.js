@@ -36,6 +36,7 @@
     heat: { tout: -8.333, tin: 21.111, wind: 6.7 },
     cool: { tout: 35, tin: 23.889, rhOut: 50, rhIn: 50, wind: 3.35, sun: 850, sunFrom: 'W', sunHeight: 45 },
     supplyHeat: 16.667, supplyCool: 11.111,      // K between supply air and room air (30 F heating, 20 F cooling)
+    price: 0.17,                                 // of a kWh of electricity (about what a US home paid in 2025)
   };
   // Outdoor air brought in on purpose, for the people (ventilation). How much, by what the building is used for:
   // so much a person plus so much for each bit of floor, the two figures of ASHRAE 62.2 (homes) and of the
@@ -72,6 +73,8 @@
       // people: null means the usual number for that use; flow (m3/s) is for 'An amount I set'; keep: the share of the heat a recovery ventilator hands over
       vent: { kind: VENT[v.kind] ? v.kind : 'none', people: num(v.people, null, 0, 2000), flow: num(v.flow, 0, 0, 50), via: VENT_VIA[v.via] ? v.via : 'straight', keep: num(v.keep, 0.7, 0, 0.95) },
       place: typeof d.place === 'string' ? d.place.slice(0, 80) : '',      // where the design days were taken from, when a weather file gave them
+      price: num(d.price, DEFAULTS.price, 0, 10),                            // of electricity, for each kWh (the season's sum)
+      mild: d.mild === 'shut' ? 'shut' : 'open',                             // on a mild day: windows opened (no cooling counted), or everything shut
     };
   }
 
@@ -212,6 +215,65 @@
     };
   }
 
+  // The whole building's shell as a few sums, for working out what it loses or gains in any weather (the season's
+  // sum goes through a year hour by hour with it: season.js). The same parts and figures as the report.
+  //   faces: every piece of outside wall, glass and door: its resistance without the air films, its area, which
+  //          way it looks, the share of the sun its glass lets through, the share a wall or door takes up
+  //   still: W/K through the ceiling and the floor (no wind in them)
+  //   store: J/K held by the rooms' air and by what is in them (floors, ceilings, linings, furnishings)
+  function shell(scene, sim, design) {
+    const D = cleanDesign(design), env = scene.env, plan = scene.mode === 'plan';
+    const rooms = takeoff(scene, sim);
+    const ceil = S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
+    const uCeil = plan && ceil.rsi < Infinity ? 1 / (ceil.rsi + 2 / FILM_STILL) : 0;
+    const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
+    const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0;
+    const faces = [], units = [];
+    let people = 0, peopleWater = 0, equipment = 0;
+    for (const rm of rooms) {
+      for (const p of rm.pieces) {
+        const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
+        if (p.wallArea > 0) faces.push({ r: S.wallRsi(p.mat, p.t), area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
+        if (p.doorArea > 0) faces.push({ r: 1 / S.DOOR.c, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
+        for (const g of Object.keys(p.windows)) faces.push({ r: 1 / S.GLAZING[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: S.GLAZING[g].sun, takes: 0 });
+      }
+      people += rm.people; peopleWater += rm.peopleWater; equipment += rm.equipment;
+      for (const d of rm.units) units.push(d);
+    }
+    let store = AIR.rhoCp * volume;
+    if (sim.massC && sim.roomOf) { const cell = sim.dx * sim.dx * scene.depth; for (let c = 0; c < sim.massC.length; c++) if (sim.roomOf[c] >= 0 && sim.massC[c] > 0) store += sim.massC[c] * cell; }
+    return {
+      design: D, faces, still: uCeil * area + (floor.edge ? floor.edge * outside : S.floorU(floor) * area), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
+      viaFloor: floor.air ? 1 - floor.air * (1 - floor.share) : 1, ground: floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null,
+      vent: ventilation(rooms, D), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
+    };
+  }
+  // What the shell passes for each degree between indoors and outdoors, W/K, with this wind and this many degrees
+  // between them (the air leaks go by both). ua: through walls, glass, doors, ceiling and floor; leakFlow: m3/s.
+  function shellLoss(sh, dT, wind) {
+    const ho = FILM_STILL + FILM_PER_SPEED * wind;
+    let ua = sh.still;
+    for (const f of sh.faces) ua += f.area / (1 / FILM_STILL + f.r + 1 / ho);
+    const natural = S.leakFlow(sh.ela, dT, wind), q = Math.sqrt(natural * natural + sh.fans * sh.fans);
+    const leaks = AIR.rhoCp * q * sh.viaFloor, vent = AIR.rhoCp * sh.vent.flow * (1 - sh.vent.keepHeat);
+    return { ua, leakFlow: q, leaks, vent, total: ua + leaks + vent };
+  }
+  // The sun's heat that reaches indoors, W. direct: its strength on a face square to it, coming from `from`
+  // (degrees round from north) at `height` degrees up; spread: light from the sky and the ground on an upright
+  // face, the same on every side. Glass lets its share through; a wall or door passes on what its sun-warmed
+  // face does not lose to the outdoor air.
+  function shellSun(sh, direct, from, height, spread, wind) {
+    const ho = FILM_STILL + FILM_PER_SPEED * wind, a = from * Math.PI / 180, e = height * Math.PI / 180, lx = -Math.sin(a), ly = Math.cos(a);
+    const beam = direct > 0 && height > 0 ? direct * Math.cos(e) : 0;
+    let g = 0;
+    for (const f of sh.faces) {
+      const on = beam * Math.max(0, -(lx * f.ox + ly * f.oy)) + (spread > 0 ? spread : 0);
+      if (!(on > 0)) continue;
+      g += f.glass ? f.glass * f.area * on : f.area / (1 / FILM_STILL + f.r + 1 / ho) * f.takes * on / ho;
+    }
+    return g;
+  }
+
   // The report as a table of text, for a spreadsheet: one row a room, then the whole building. Heat in the units asked for.
   function csv(rep, us) {
     const k = us ? 3.412142 : 1, u = us ? 'BTU/h' : 'W', a = us ? 10.7639 : 1, au = us ? 'sq ft' : 'm2', f = us ? 2118.88 : 1000, fu = us ? 'CFM' : 'L/s';
@@ -225,5 +287,5 @@
     return [head].concat(rep.rooms.map((r) => row(r.name, r.area, r.heat, r.cool)), [row('Whole building', rep.area, rep.heat, rep.cool)]).map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
   }
 
-  return { DEFAULTS, VENT, VENT_VIA, cleanDesign, ventilation, roomName, takeoff, report, csv, unitMost };
+  return { DEFAULTS, VENT, VENT_VIA, cleanDesign, ventilation, roomName, takeoff, report, csv, unitMost, shell, shellLoss, shellSun };
 });
