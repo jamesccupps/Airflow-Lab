@@ -28,6 +28,9 @@
     beta: 1 / 293.15,    // 1/K, thermal expansion of an ideal gas near 20 C
     rhoCp: 1.2 * 1005,   // J/m3.K
   };
+  // An economizer cools with outdoor air while that air is this much cooler than the air coming back to the unit
+  // (2 F) and no warmer than the high limit (75 F: the usual fixed dry-bulb limit). It goes by temperature alone.
+  const ECON = { margin: 2 / 1.8, high: (75 - 32) / 1.8 };
   const GRAV = 9.81;
   const BC_CLOSED = 0, BC_OPEN = 1, BC_INFLOW = 2;
 
@@ -938,6 +941,12 @@
     // its path (which receives that heat), or the outdoors when the run is marked as outside.
     //   T leaving a run = T around + (T entering - T around) * exp(-UA / (rho cp Q))
     // Moisture, smoke and CO2 ride along unchanged.
+    // Outdoor air (s.oa, a share of the unit's air): that share of the air coming back is let out at the unit and
+    // as much outdoor air taken in its place, so nothing changes in the room's pressure. The air that reaches the
+    // coil is the mix: T = T back + share x (T outdoors - T back), and so for moisture, smoke and CO2.
+    // An economizer (s.econ) is the first step of cooling: while the unit is asked to cool and the outdoor air is
+    // cool enough (ECON), it opens to more outdoor air, up to all of it, and the coil only does what is left
+    // (s.free, W: the cooling the outdoor air did, which the compressor is spared).
     updateDucts() {
       const list = this.ducts;
       if (!list || !list.length) return;
@@ -966,6 +975,7 @@
           for (const e of s.retEdges) give(e, 0, s);
           for (const e of s.supEdges) give(e, 0, s);
           s.lossIn = 0; s.lossOut = 0; s.lossAttic = 0; s.tReturn = NaN; s.tSupply = NaN;
+          s.oaFrac = 0; s.oaW = 0; s.free = 0; s.tMixed = NaN; if (s.unit) s.unit.free = 0;
           continue;
         }
         const H = s.nodeH, M = s.nodeM, Tn = s.nodeT;
@@ -990,7 +1000,17 @@
         for (const r of s.retRoots) { h += H[r]; m += M[r]; }
         const tMix = m > 0 ? h / m : this.tout;
         const out = s.unit ? s.unit.out : 0;
-        const tSup = tMix + (out + s.fanW) / (rc * s.Q);
+        let f = s.oa > 0 ? Math.min(1, s.oa) : 0, free = 0;
+        if (s.econ && out < 0 && f < 1) {
+          const dT = tMix - this.tout;
+          if (dT > ECON.margin && this.tout <= ECON.high) {
+            const can = rc * s.Q * (1 - f) * dT;          // W of cooling in going all the way to outdoor air
+            free = Math.min(-out, can); f += (1 - f) * free / can;
+          }
+        }
+        const tIn = tMix + f * (this.tout - tMix);
+        s.oaFrac = f; s.oaW = rc * s.Q * f * (this.tout - tMix); s.free = free; s.tMixed = tIn; if (s.unit) s.unit.free = free;
+        const tSup = tIn + (out + free + s.fanW) / (rc * s.Q);
         for (const r of s.supRoots) Tn[r] = tSup;
         for (const e of s.supEdges) {          // nearest the unit first
           const tin = Tn[e.up];
@@ -1000,7 +1020,8 @@
           e.tin = tin; e.tout = tout; e.ta = ta;
           Tn[e.down] = tout;
         }
-        const wm = q > 0 ? w / q : this.humOut, smm = q > 0 ? sm / q : 0, ccm = q > 0 ? cc / q : 0;
+        let wm = q > 0 ? w / q : this.humOut, smm = q > 0 ? sm / q : 0, ccm = q > 0 ? cc / q : 0;
+        if (f > 0) { wm += f * (this.humOut - wm); smm *= 1 - f; ccm *= 1 - f; }      // (CO2 is counted above outdoors: outdoor air brings none)
         for (const t of s.supTerms) {
           const cells = t.cells, tt = Tn[t.node];
           t.temp = tt;
@@ -1780,5 +1801,5 @@
     }
   }
 
-  return { Sim, AIR, GRAV, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, FILM_PER_SPEED, FILM_CONV, psy, kSnow, L_FUS, RHO_ICE, RHO_WATER };
+  return { Sim, AIR, ECON, GRAV, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, FILM_PER_SPEED, FILM_CONV, psy, kSnow, L_FUS, RHO_ICE, RHO_WATER };
 });

@@ -179,7 +179,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .check input { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
 .row3 { display: grid; grid-template-columns: 1fr 62px 62px; gap: 6px; align-items: center; margin-bottom: 8px; }
 .row3 .check { margin: 0; }
-.field { display: grid; grid-template-columns: minmax(0, 1fr) 104px; gap: 4px 8px; align-items: center; margin-bottom: 8px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) 116px; gap: 4px 8px; align-items: center; margin-bottom: 8px; }
 .field > label { color: var(--text); }
 .field .with-unit { display: flex; align-items: center; gap: 5px; }
 .field .unit { color: var(--dim); font-size: 11px; min-width: 30px; }

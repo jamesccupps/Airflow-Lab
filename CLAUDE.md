@@ -145,6 +145,19 @@ known limit. This file is what to keep in mind when changing or publishing it.
   `weather` in `app.js` holds them, the browser's storage keeps them (`WX_KEY`) and a saved file carries them as
   `weatherYear` (`Wx.packYear` / `unpackYear`); they count for a layout while `design.place` names the same place.
   The window's section is `renderYear`; `seasonNow` works the sums out again only when the layout or the year changes.
+- Outdoor air through an air handler is part of the duct sum (`updateDucts` in `sim.js`, which 3D air shares): `d.oa`
+  percent of the unit's air is let out at the unit and outdoor air taken in its place (so no pressure changes), and
+  the mix goes to the coil. `d.econ` is an economizer: while the unit cools and outdoors passes `AirSim.ECON`, it
+  opens further, the outdoor air does `s.free` watts of the cooling, and `S.heatPumpDraw` spares the compressor
+  that much (`u.free`). The supply air comes out the same either way. Only a unit with a duct has this: a bare
+  unit just heats and cools the air it stands in. The loads report's ventilation kind `units` is the sum of
+  `oa x Q` over `sim.ducts`. Checks: group D14 in `test/devices.test.js`.
+- The commercial things (`rtu`, `makeupair`, `unitheater`, `roofexhaust`, `bigfan` in `NAMED`) carry `big: true`:
+  their sliders reach `bigMax` in `DEVICE_FIELDS` (`app.js`); `hard` there is the most anyone can type. A rooftop
+  unit is drawn on the roof (`S.seenSpan`, used by the 3D and Side views) and meets the room's air under the
+  ceiling (`S.deviceSpan`, which the solvers use): keep the two apart. A make-up air unit hands in outdoor air
+  warmed to its setting; its cells are in `sim.warmed`, set again by `updateLeak` as the weather changes. A unit
+  heater is a `rack` on a thermostat: the loads report and the year count it as heating, not as a heat gain.
 - A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
   middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
   `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each

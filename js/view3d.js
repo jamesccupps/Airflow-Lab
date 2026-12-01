@@ -97,7 +97,7 @@
           default: return [0.2 * dp, 0.8 * dp];
         }
       }
-      return S.deviceSpan(d, dp);
+      return S.seenSpan(d, dp);      // (a rooftop unit is drawn on the roof)
     }
     // A box given the way the flat picture gives it: centre, the angle it points, its length
     // along that and width across it, and its span in the third direction.
@@ -938,7 +938,7 @@
       const see = (color, o) => new T.MeshBasicMaterial({ color, transparent: true, opacity: o == null ? 0.45 : o, depthWrite: false });
       const GOOD = 0x7dffb0, BAD = 0xff6b6b;
       if (g.type === 'device') {
-        const d = g.d, [t0, t1] = S.deviceSpan(d, dp);
+        const d = g.d, [t0, t1] = S.seenSpan(d, dp);
         if (!this.ghostDev) {
           const grp = new T.Group();
           if (d.kind === 'sensor') grp.add(new T.Mesh(new T.SphereGeometry(0.09, 16, 12), see(0xffffff, 0.85)));

@@ -703,7 +703,7 @@
     const clamp = (v) => Math.max(o.min == null ? -Infinity : o.min, Math.min(o.max == null ? Infinity : o.max, v));
     let slider = null;
     if (o.slider) {
-      slider = el('input'); slider.type = 'range'; slider.min = o.min; slider.max = o.max; slider.step = o.sliderStep || (o.max - o.min) / 200;
+      slider = el('input'); slider.type = 'range'; slider.min = o.min; slider.max = o.sliderMax == null ? o.max : o.sliderMax; slider.step = o.sliderStep || (o.max - o.min) / 200;
       slider.value = o.value; slider.setAttribute('aria-label', o.label);
       slider.addEventListener('input', () => { const v = parseFloat(slider.value); show(v); o.onChange(v, false); });
       slider.addEventListener('change', () => o.onChange(parseFloat(slider.value), true));
@@ -878,7 +878,8 @@
     switch (d.kind) {
       case 'heater': case 'baseboard': return u ? u.out : d.power;
       case 'radiant': return u ? u.out : 0;
-      case 'rack': case 'appliance': return d.power;
+      case 'rack': return d.tstat && u ? u.out : d.power;      // (a unit heater: what it gives now, counted like electric heat)
+      case 'appliance': return d.power;
       case 'ceilfan': return 15 + 45 * (d.speed || 0);
       case 'dehum': case 'humid': { const hu = hunitOf(d); return hu ? hu.frac * hu.watts : 0; }
       case 'cooler': return (u ? -u.out : -d.power) / S.heatPumpCop(false, tin, state.sim.tout);
@@ -927,7 +928,7 @@
       case 'heatpump': return set();
       case 'ahu': return unitSys(d) ? set() + ' · ' + fmt.flow(unitSys(d).Q) : set();
       case 'register': { const t = registerTerm(d); return t ? fmt.flow(t.Q) : 'no duct'; }
-      case 'rack': return fmt.power(d.power);
+      case 'rack': return d.tstat ? set() : fmt.power(d.power);
       case 'fan': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(S.defOf(d).through ? throughFlow(d) || 0 : deviceFlow(d));
       case 'supply': return fanStarved(d) ? 'no way for air to leave' : fmt.flow(d.flow * fanShare(d)) + ' at ' + fmt.temp(d.temp, 0);
       case 'exhaust': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(-d.flow * fanShare(d));
@@ -967,18 +968,22 @@
   }
 
   // --- panels ----------------------------------------------------------------
+  // max: where the slider of an ordinary thing ends; bigMax: where a commercial thing's does (and anything typed past
+  // max); hard: the most that can be typed.
   const DEVICE_FIELDS = {
-    power: { label: 'Heat output', conv: CONV.watts, get: (d) => d.power, set: (d, v) => { d.power = v; }, min: 0, max: 10000, sliderStep: 50 },
-    cooling: { label: 'Cooling', conv: CONV.heat, get: (d) => -d.power, set: (d, v) => { d.power = -v; }, min: 0, max: 10000, sliderStep: 50 },
+    power: { label: 'Heat output', conv: CONV.watts, get: (d) => d.power, set: (d, v) => { d.power = v; }, min: 0, max: 10000, bigMax: 60000, hard: 150000, sliderStep: 50 },
+    heatout: { label: 'Heat output', conv: CONV.heat, get: (d) => d.power, set: (d, v) => { d.power = v; }, min: 0, max: 10000, bigMax: 60000, hard: 150000, sliderStep: 50 },      // (the same in BTU/h, for a unit heater)
+    cooling: { label: 'Cooling', conv: CONV.heat, get: (d) => -d.power, set: (d, v) => { d.power = -v; }, min: 0, max: 10000, bigMax: 60000, hard: 150000, sliderStep: 50 },
     speed: { label: 'Air speed', conv: CONV.speed, get: (d) => d.speed, set: (d, v) => { d.speed = v; }, min: 0, max: 8, sliderStep: 0.05 },
     cfm: { label: 'Airflow', conv: CONV.flow, get: (d) => d.speed * d.h * depth(), set: (d, v) => { d.speed = v / (d.h * depth()); }, min: 0, max: (d) => 8 * d.h * depth(), sliderStep: 0.01 },
     throw: { label: 'Throw speed', conv: CONV.speed, get: (d) => d.speed, set: (d, v) => { d.speed = v; }, min: 0, max: 8, sliderStep: 0.1 },
-    flow: { label: 'Airflow', conv: CONV.flow, get: (d) => d.flow, set: (d, v) => { d.flow = v; }, min: 0, max: 2, sliderStep: 0.01 },
-    exflow: { label: 'Airflow', conv: CONV.flow, get: (d) => -d.flow, set: (d, v) => { d.flow = -v; }, min: 0, max: 2, sliderStep: 0.01 },
-    thru: { label: 'Airflow', conv: CONV.flow, get: (d) => d.thru, set: (d, v) => { d.thru = v; }, min: 0.02, max: 3, sliderStep: 0.01 },
+    flow: { label: 'Airflow', conv: CONV.flow, get: (d) => d.flow, set: (d, v) => { d.flow = v; }, min: 0, max: 2, bigMax: 8, hard: 15, sliderStep: 0.01 },
+    exflow: { label: 'Airflow', conv: CONV.flow, get: (d) => -d.flow, set: (d, v) => { d.flow = -v; }, min: 0, max: 2, bigMax: 8, hard: 15, sliderStep: 0.01 },
+    thru: { label: 'Airflow', conv: CONV.flow, get: (d) => d.thru, set: (d, v) => { d.thru = v; }, min: 0.02, max: 3, bigMax: 10, hard: 20, sliderStep: 0.01 },
     jet: { label: 'Outlet air speed', conv: CONV.speed, get: (d) => d.jet, set: (d, v) => { d.jet = v; }, min: 0.5, max: 10, sliderStep: 0.1 },
     temp: { label: 'Supply temperature', conv: CONV.temp, get: (d) => d.temp, set: (d, v) => { d.temp = v; }, min: -10, max: 60, sliderStep: 0.5 },
-    capacity: { label: 'Capacity', conv: CONV.heat, get: (d) => d.capacity, set: (d, v) => { d.capacity = v; }, min: 500, max: 30000, sliderStep: 250 },
+    capacity: { label: 'Capacity', conv: CONV.heat, get: (d) => d.capacity, set: (d, v) => { d.capacity = v; }, min: 500, max: 30000, bigMax: 180000, hard: 300000, sliderStep: 250 },
+    oa: { label: 'Outdoor air, of its airflow', conv: CONV.pct, get: (d) => d.oa || 0, set: (d, v) => { d.oa = Math.round(v); }, min: 0, max: 100, sliderStep: 5 },
     setpoint: { label: 'Hold room at', conv: CONV.temp, get: (d) => d.setpoint, set: (d, v) => { d.setpoint = v; }, min: 5, max: 35, sliderStep: 0.5 },
     smoke: { label: 'Smoke', conv: () => plain('g/s', 0.05, 2), get: (d) => d.smoke, set: (d, v) => { d.smoke = v; }, min: 0, max: 2, sliderStep: 0.01 },
     co2: { label: 'CO₂ breathed out', conv: () => plain('L/s', 0.001, 4), get: (d) => d.co2, set: (d, v) => { d.co2 = v; }, min: 0, max: 0.05, sliderStep: 0.0005 },
@@ -1070,16 +1075,24 @@
         key = 'setpoint';
       }
       const f = DEVICE_FIELDS[key];
-      const max = typeof f.max === 'function' ? f.max(obj) : f.max;
+      const max = typeof f.max === 'function' ? f.max(obj) : f.max, hard = f.hard || max;
+      const sliderMax = f.bigMax && (def.big || f.get(obj) > max) ? Math.max(f.bigMax, Math.min(hard, f.get(obj))) : max;
       if (key === 'jet' && suppliesByDuct(obj)) continue;   // its air leaves at the registers
       // a heat pump with a data sheet: the sheet says what it can give, for the side (heating, cooling) it covers
       const pump = key === 'capacity' ? S.heatPumpSpec(obj) : null;
       if (pump && pump.heat && pump.cool) continue;
       numField(body, {
-        label: pump && pump.heat ? 'Capacity, cooling' : pump && pump.cool ? 'Capacity, heating' : (key === 'power' || key === 'cooling') && obj.tstat ? f.label + ', at most' : key === 'thru' && unitSys(obj) ? 'Rated airflow' : key === 'exflow' && obj.kind === 'stove' ? 'Air up the chimney' : f.label,
-        conv: f.conv(), value: f.get(obj), min: f.min, max, slider: true, sliderStep: f.sliderStep,
+        label: pump && pump.heat ? 'Capacity, cooling' : pump && pump.cool ? 'Capacity, heating' : (key === 'power' || key === 'cooling' || key === 'heatout') && obj.tstat ? f.label + ', at most' : key === 'thru' && unitSys(obj) ? 'Rated airflow' : key === 'exflow' && obj.kind === 'stove' ? 'Air up the chimney' : f.label,
+        conv: f.conv(), value: f.get(obj), min: f.min, max: hard, sliderMax, slider: true, sliderStep: f.sliderStep,
         onChange: (v, final) => { f.set(obj, v); if (final) commit(); else markDirty(); },
       });
+      if (key === 'oa') {
+        // an air handler's outdoor air, and its economizer
+        checkField(body, 'Economizer: cool with outdoor air when it is cool enough', !!obj.econ, (v) => { if (v) obj.econ = true; else delete obj.econ; commit(); });
+        if ((obj.oa > 0 || obj.econ) && !unitSys(obj)) body.append(el('p', 'hintline warn', 'The outdoor air comes in once the unit has a duct: run one from its front to a room.'));
+        else if (obj.oa > 0 || obj.econ) body.append(el('p', 'hintline', (obj.oa > 0 ? 'That share of the air the unit moves is let out at the unit and outdoor air taken in its place, so the pressure in the rooms does not change. ' : '')
+          + (obj.econ ? 'While it is cooling, the economizer opens to more outdoor air, up to all of it, as long as outdoors is at least ' + (us() ? '2 °F' : '1 °C') + ' cooler than the air coming back and no warmer than ' + (us() ? '75 °F' : '24 °C') + '. The compressor only does what is left.' : '')));
+      }
     }
   }
 
@@ -1399,7 +1412,7 @@
     }
     if (USES_POWER[obj.kind]) {
       const thermo = def.thermostat || obj.tstat;
-      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr'], ['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Most it can give now', 'm'], ['Heat moved per watt', 'c'], ['Electricity, about', 'e']]
+      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr']].concat(obj.oa > 0 || obj.econ ? [['Outdoor air', 'oa'], ['Air into the coil', 'tm']] : [], [['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Most it can give now', 'm'], ['Heat moved per watt', 'c'], ['Electricity, about', 'e']])
         : thermo ? [['Doing', 'o'], ['Room it senses', 't']].concat(obj.kind === 'heatpump' || obj.kind === 'ahu' ? [['Most it can give now', 'm'], ['Heat moved per watt', 'c']] : [], [['Electricity, about', 'e']]) : [['Electricity, about', 'e']]);
       const before = liveSel;      // (a fan through a wall has its own live line above)
       liveSel = () => {
@@ -1422,6 +1435,8 @@
         set('q', fmt.flow(sys.Q) + ' · ' + Math.round(100 * sys.Q / sys.Qr) + '% of rated');
         set('p', fmt.press(sys.esp)); set('ps', fmt.press(sys.dpSupply)); set('pr', fmt.press(sys.dpReturn)); set('pf', fmt.press(sys.dpFilter));
         set('tr', rt && rt.tReturn === rt.tReturn ? fmt.temp(rt.tReturn) : '–');
+        set('oa', rt && rt.oaFrac > 0 ? fmt.flow(rt.oaFrac * sys.Q) + ' · ' + Math.round(100 * rt.oaFrac) + '% of its air' + (rt.free > 0.5 ? ', cooling ' + fmt.heat(rt.free) + ' for free' : '') : 'none');
+        set('tm', rt && rt.tMixed === rt.tMixed ? fmt.temp(rt.tMixed) : '–');
         set('ts', rt && rt.tSupply === rt.tSupply ? fmt.temp(rt.tSupply) + ' (' + (rt.tSupply >= rt.tReturn ? '+' : '−') + Math.abs((rt.tSupply - rt.tReturn) * (us() ? 1.8 : 1)).toFixed(1) + (us() ? ' °F)' : ' °C)') : '–');
         set('li', rt && Math.abs(rt.lossIn) >= 0.5 ? fmt.heat(Math.abs(rt.lossIn)) + (rt.lossIn < 0 ? ' of cooling' : '') : 'none');
         set('la', rt && Math.abs(rt.lossAttic || 0) >= 0.5 ? fmt.heat(Math.abs(rt.lossAttic)) : 'none');
@@ -1636,6 +1651,11 @@
     ceilfan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c-1-5 5-6 4-2M14 12c5-1 6 5 2 4M12 14c1 5-5 6-4 2M10 12c-5 1-6-5-2-4"/>',
     fan: '<path d="M3 7h12M3 12h17M3 17h12M16 8l4 4-4 4"/>',
     bathfan: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 12h8M8 15h8"/>',
+    rtu: '<path d="M2 20h20"/><rect x="5" y="9" width="14" height="9" rx="1.5"/><circle cx="10" cy="13.5" r="2.6"/><path d="M15 11.5v4M17 11.5v4M8 9V6h8v3"/>',
+    makeupair: '<rect x="3" y="7" width="9" height="10" rx="1.5"/><path d="M5.5 10h4M5.5 12h4M5.5 14h4M13 12h8M18 9l3 3-3 3"/>',
+    unitheater: '<path d="M8 3v3M16 3v3"/><rect x="5" y="6" width="14" height="10" rx="1.5"/><path d="M8 9h8M8 11.5h8M8 14h8M9 19l-1 2M12 19v2M15 19l1 2"/>',
+    roofexhaust: '<path d="M2 19h20M8 19v-4h8v4"/><path d="M5 15h14l-2-5H7z"/><path d="M12 8V3M9.5 5.5L12 3l2.5 2.5"/>',
+    bigfan: '<circle cx="12" cy="12" r="1.6"/><path d="M12 10.4V2.5M13.5 12.8l6.8 3.9M10.5 12.8l-6.8 3.9"/><path d="M12 2.5c1.5 0 2 1 2 2M20.3 16.7c-.7 1.3-1.9 1.2-2.7.7M3.7 16.7c.7 1.3 1.9 1.2 2.7.7"/>',
     housefan: '<path d="M3 11l9-7 9 7M6 10v10h12V10"/><circle cx="12" cy="14" r="1.2"/><path d="M12 12.8c-.5-2.5 2.5-3 2-1M13.2 14c2.5-.5 3 2.5 1 2M12 15.2c.5 2.5-2.5 3-2 1M10.8 14c-2.5.5-3-2.5-1-2"/>',
     windowfan: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M12 10.5c-.7-3.5 3.5-4 3-1.5M13.5 12c3.5-.7 4 3.5 1.5 3M12 13.5c.7 3.5-3.5 4-3 1.5M10.5 12c-3.5.7-4-3.5-1.5-3"/>',
     wallfan: '<path d="M12 3v18" stroke-width="3.5"/><path d="M3 12h6M15 12h6M18 9l3 3-3 3"/>',
@@ -1664,6 +1684,7 @@
     ['Heating', ['radiator', 'spaceheater', 'baseboard', 'hwbaseboard', 'radiant', 'stove', 'fireplace']],
     ['Cooling', ['heatpump', 'windowac', 'cooler']],
     ['Ducted system', ['ahu', 'duct', 'register']],
+    ['Shops and warehouses', ['rtu', 'makeupair', 'unitheater', 'roofexhaust', 'bigfan']],
     ['Fans and vents', ['ceilfan', 'fan', 'windowfan', 'wallfan', 'bathfan', 'hood', 'housefan', 'exhaust', 'supply']],
     ['Moisture', ['shower', 'humid', 'dehum']],
     ['In the room', ['person', 'range', 'fridge', 'dishwasher', 'washer', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
@@ -1727,6 +1748,11 @@
     wallfan: { then: 'It blows into the room you point from. Give the air a way back: an open door, or a Vent in the same wall.' },
     windowfan: { then: 'Pointed at from indoors it blows outdoor air in. Turn it round (R, once placed) to blow room air out.' },
     housefan: { then: 'Open a window or two first: it needs a lot of outdoor air to pull in.' },
+    rtu: { then: 'It stands on the roof over the spot you click. Next: click it and use "Run a supply duct", or pick Duct.' },
+    makeupair: { then: 'Pair it with the exhaust fans: about as much air in as they take out.' },
+    roofexhaust: { then: 'It needs as much outdoor air coming in: a Make-up air unit, an open door, or a leaky building.' },
+    unitheater: { then: 'Turn it (R) to aim its air down the length of the space.' },
+    bigfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions.') },
     bathfan: { then: 'Add a Shower to see the steam it clears.' },
     ceilfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions (or use the button in its settings once it is placed).') },
     sensor: { then: 'Its readings appear in the sensor chart at the bottom.' },
@@ -2213,12 +2239,14 @@
       const people = (n) => (Math.round(n) === 1 ? '1 person' : commas(Math.round(n)) + ' people');
       if (V.kind === 'none') p.textContent = 'None is counted: the only outdoor air in the sums is what leaks in. A building where people live or work needs outdoor air brought in on purpose; choose what it is used for and it gets its own column below.';
       else if (V.kind === 'set') p.textContent = cfm(V.flow) + ' of outdoor air, shared out to the rooms by their floor area and counted on top of the air leaks.';
+      else if (V.kind === 'units') p.textContent = V.flow > 0 ? cfm(V.flow) + ' of outdoor air: what the air handlers and rooftop units in the drawing bring in at the least (their Outdoor air setting, of the air they move). It is shared out to the rooms by their floor area and counted on top of the air leaks.'
+        : 'No air handler in the drawing brings in outdoor air yet. Pick one, give it ducts, and set its Outdoor air.';
       else {
         const rate = us() ? V.person + ' CFM a person and ' + V.perArea + ' CFM per sq ft' : (V.person * 0.4719474).toFixed(1) + ' L/s a person and ' + (V.perArea * 5.08).toFixed(2) + ' L/s per m²';
         const who = V.own ? people(V.people) + ' (the number set here)' : V.kind === 'home' ? people(V.people) + ' (' + (V.bedrooms ? (V.bedrooms === 1 ? 'the 1 room named as a bedroom' : 'the ' + V.bedrooms + ' rooms named as bedrooms') : 'no room is named as a bedroom yet, so one is taken') + ', plus one)'
           : people(V.people) + ' (the usual ' + Loads.VENT[V.kind].density + ' for each 1,000 sq ft of this use)';
         p.textContent = cfm(V.flow) + ' of outdoor air: ' + rate + ', for ' + who + ' and ' + areaText + ' of floor. It is shared out to the rooms by their floor area and counted on top of the air leaks.'
-          + (V.own ? '' : ' Type a number of people to use your own.');
+          + (V.own ? '' : ' Type a number of people to use your own.') + (V.units > 0 ? ' (The equipment in the drawing brings in ' + cfm(V.units) + ' at the least.)' : '');
         if (V.own) { const back = el('button', 'linkish', 'Use the usual number'); back.type = 'button'; back.addEventListener('click', () => setV('people', null)); p.append(' ', back); }
       }
       body.append(p);

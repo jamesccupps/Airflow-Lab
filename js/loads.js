@@ -51,6 +51,7 @@
     classroom: { label: 'Classrooms (ASHRAE 62.1)', person: 10, area: 0.12, density: 35 },
     shop: { label: 'Shops (ASHRAE 62.1)', person: 7.5, area: 0.12, density: 15 },
     dining: { label: 'Dining rooms (ASHRAE 62.1)', person: 7.5, area: 0.18, density: 70 },
+    units: { label: 'What the equipment drawn brings in' },
     set: { label: 'An amount I set' },
   };
   // How it comes in: straight from outdoors, or past the air going out, which hands over part of its heat (HRV)
@@ -79,15 +80,17 @@
   }
 
   // The outdoor air for ventilation: how much, for how many people, and what a recovery ventilator keeps.
-  // rooms as takeoff gives them.
-  function ventilation(rooms, D) {
+  // rooms as takeoff gives them. sim (when given): its ducted air handlers' outdoor air, at the least they bring in.
+  function ventilation(rooms, D, sim) {
     const v = D.vent, def = VENT[v.kind] || VENT.none, via = VENT_VIA[v.via] || VENT_VIA.straight;
     const area = rooms.reduce((a, r) => a + r.area, 0), bedrooms = rooms.filter((r) => /bed/i.test(r.name)).length;
     const usual = v.kind === 'home' ? Math.max(1, bedrooms) + 1 : def.density ? Math.max(1, Math.round(def.density * area / (1000 * FT2))) : 0;      // (whole people, and at least one)
     const people = def.person && v.people != null ? v.people : usual;
     const forPeople = def.person ? def.person * CFM * people : 0, forFloor = def.area ? def.area * CFM * area / FT2 : 0;
-    const flow = v.kind === 'set' ? v.flow : forPeople + forFloor;
-    return { kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area,
+    let units = 0;
+    for (const s of (sim && sim.ducts) || []) if (s.oa > 0 && s.Q > 0) units += s.oa * s.Q;
+    const flow = v.kind === 'set' ? v.flow : v.kind === 'units' ? units : forPeople + forFloor;
+    return { units, kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area,
       forPeople, forFloor, flow, via: v.via, keepHeat: via.heat && flow > 0 ? v.keep : 0, keepMoist: via.moist && flow > 0 ? via.moist : 0 };
   }
 
@@ -128,7 +131,7 @@
       const c = sim.cellAt(d.x, d.y), r = c >= 0 ? roomOf[c] : -1;
       if (!(r >= 0)) continue;
       const rm = rooms[r], def = S.DEVICES[d.kind] || {};
-      if (def.thermostat || d.kind === 'heater' || d.kind === 'baseboard' || d.kind === 'cooler' || d.kind === 'stove') { rm.units.push(d); continue; }
+      if (def.thermostat || d.kind === 'heater' || d.kind === 'baseboard' || d.kind === 'cooler' || d.kind === 'stove' || (d.kind === 'rack' && d.tstat)) { rm.units.push(d); continue; }      // (a rack on a thermostat: a unit heater)
       if (!d.on) continue;
       if (d.kind === 'person') { rm.people += d.power || 0; rm.peopleWater += d.moist || 0; }
       else if ((d.kind === 'appliance' || d.kind === 'rack' || d.kind === 'smoke') && d.power > 0) rm.equipment += d.power;
@@ -160,7 +163,7 @@
     // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
     const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
     // outdoor air for ventilation: shared out to the rooms by their floor area, and counted on top of the leaks
-    const vent = ventilation(rooms, D), floorAll = vent.area;
+    const vent = ventilation(rooms, D, sim), floorAll = vent.area;
     const one = (season) => {
       const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
       const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
@@ -245,7 +248,7 @@
     return {
       design: D, faces, still: uCeil * area + (floor.edge ? floor.edge * outside : S.floorU(floor) * area), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
       viaFloor: floor.air ? 1 - floor.air * (1 - floor.share) : 1, ground: floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null,
-      vent: ventilation(rooms, D), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
+      vent: ventilation(rooms, D, sim), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
     };
   }
   // What the shell passes for each degree between indoors and outdoors, W/K, with this wind and this many degrees

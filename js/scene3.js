@@ -455,6 +455,7 @@
       }
       return mine;
     };
+    s3.warmed = [];
     const blown = [], airFlows = []; // the faces each fan and outlet holds, and the air each fan adds or takes, by device: for the pressures (S.settleAir)
     const net = Ducts.build(scene);
     const prevOut = new Map((s3.units || []).map((u) => [u.id, u]));
@@ -526,6 +527,7 @@
         if (co2) s3.co2Src[c] += co2 * 1000 / vol;
       }
       if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: S.fanPmax(d), outlet: null, perOut: 0 });
+      if (flow > 0 && S.lookOf(d) === 'makeupair') s3.warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp });      // (see S.updateLeak)
       if (speed) {
         // a heat pump or air handler that may heat throws its air down at about 35 degrees, as its vane does
         const tilt = def.thermostat && d.mode !== 'cool' ? 35 * Math.PI / 180 : 0;
@@ -611,6 +613,7 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
+          oa: S.outdoorShare(d), econ: !!d.econ, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
         });
         sys.rt = runtime[runtime.length - 1];
       }

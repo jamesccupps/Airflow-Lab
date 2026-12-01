@@ -108,7 +108,7 @@
     person: { label: 'Person', key: 'P', color: '#ffd166', w: 4, h: 6, fields: ['power', 'co2', 'moist'], defaults: { power: 75, co2: 0.0052, moist: 1.4e-5 }, what: 'Gives off body heat, moisture and CO₂.' },
     rack: { label: 'Server rack', key: 'K', color: '#8d97ff', w: 10, h: 6, fields: ['power', 'speed', 'cfm'], directional: true, defaults: { power: 2000, speed: 1.524 }, what: 'Gives off heat and blows air through itself the way its arrow points.' },
     heatpump: { label: 'Heat pump', key: 'U', color: '#35c9a5', w: 2, h: 8, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 3517, setpoint: 21.111, mode: 'auto', thru: 0.18878, jet: 3.556 }, what: 'Ductless heat pump head. Heats or cools the air it blows out to hold its room at the set temperature.' },
-    ahu: { label: 'Air handler', key: 'A', color: '#4aa3df', w: 6, h: 12, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet'], directional: true, thermostat: true, defaults: { capacity: 10551, setpoint: 21.111, mode: 'auto', thru: 0.56634, jet: 4.064, fan: 100, filter: 'm8', sense: -1 }, what: 'Blower and coil. Pulls air in at the back, heats or cools it, and blows it out the front to hold the set temperature. Run ducts from its front to supply registers and from its back to return grilles, or leave it bare to work on the room it stands in.' },
+    ahu: { label: 'Air handler', key: 'A', color: '#4aa3df', w: 6, h: 12, fields: ['capacity', 'setpoint', 'mode', 'thru', 'jet', 'oa'], directional: true, thermostat: true, defaults: { capacity: 10551, setpoint: 21.111, mode: 'auto', thru: 0.56634, jet: 4.064, fan: 100, filter: 'm8', sense: -1, oa: 0 }, what: 'Blower and coil. Pulls air in at the back, heats or cools it, and blows it out the front to hold the set temperature. Run ducts from its front to supply registers and from its back to return grilles, or leave it bare to work on the room it stands in.' },
     register: { label: 'Register', key: 'Y', color: '#7fd0c2', w: 2, h: 4, fields: [], directional: true, defaults: {}, what: 'The end of a duct. On the supply side of an air handler it blows air into the room the way its arrow points; on the return side it draws room air back to the unit.' },
     baseboard: { label: 'Electric baseboard', color: '#f2a35e', w: 2, h: 14, fields: ['power', 'tstat'], defaults: { power: 1000, tstat: true, setpoint: 21.111 }, what: 'An electric baseboard heater along the foot of a wall, on its own thermostat. About 250 W for every foot of length.' },
     radiant: { label: 'Heated floor', color: '#e58a4a', w: 20, h: 20, fields: ['capacity', 'setpoint'], thermostat: true, store: true, defaults: { capacity: 2000, setpoint: 21.111, mode: 'heat' }, what: 'Tubing or cable in the floor. It warms the floor, and the floor warms the room, slowly and evenly. Set its size with Depth and Width.' },
@@ -171,6 +171,12 @@
     washer: { base: 'appliance', like: 'dryer', label: 'Washing machine', w: 6, h: 6, defaults: { power: 250 }, what: 'A washing machine running: its electricity ends up as heat in the room.' },
     dishwasher: { base: 'smoke', like: 'appliance', label: 'Dishwasher', color: '#dfe4e9', w: 6, h: 6, defaults: { smoke: 0, power: 400, moist: 1e-4 }, what: 'A dishwasher running: heat and some steam.' },
     waterheater: { base: 'appliance', label: 'Water heater', w: 6, h: 6, defaults: { power: 120 }, what: 'A tank water heater: the heat its tank and pipes lose to the room.' },
+    // shops, stores and warehouses (big: their sliders reach commercial sizes)
+    rtu: { base: 'ahu', label: 'Rooftop unit', color: '#8fa3b8', w: 15, h: 21, big: true, defaults: { capacity: 35168.5, thru: 1.88779, oa: 15, econ: true }, what: 'A packaged unit on the roof: 10 tons (120,000 BTU/h) and 4,000 CFM to begin with. It heats and cools as a heat pump, brings in outdoor air, and with its economizer cools with outdoor air when that is cool enough. Run ducts from its front to supply registers and from its back to return grilles: the outdoor air comes in once it has a duct.' },
+    makeupair: { base: 'supply', label: 'Make-up air unit', color: '#6fc3d8', w: 4, h: 12, big: true, defaults: { flow: 1.41584, temp: 18.3333, speed: 2.54 }, what: 'Brings in outdoor air to replace what exhaust fans and hoods take out: 3,000 CFM to begin with, warmed to its set temperature when outdoors is colder (it does not cool or dry the air). Without it a big exhaust fan pulls its air in through doors and cracks, or moves little.' },
+    unitheater: { base: 'rack', label: 'Unit heater', color: '#e0864f', w: 4, h: 6, big: true, fields: ['heatout', 'tstat', 'cfm'], defaults: { power: 17584.3, speed: 2.54, tstat: true, setpoint: 15.5556 }, what: 'A heater with a fan, hung under the roof of a shop or a warehouse: 60,000 BTU/h on a thermostat, blowing the way its arrow points. Its heat is counted like electric heat (gas is not counted yet).' },
+    roofexhaust: { base: 'exhaust', like: 'bathfan', label: 'Roof exhaust fan', color: '#b9a6ef', w: 9, h: 9, big: true, defaults: { flow: -2.35974 }, what: 'A fan on the roof that pulls air out of the space below: 5,000 CFM. As much outdoor air has to come in: through a make-up air unit, open doors, or the cracks of the building.' },
+    bigfan: { base: 'ceilfan', label: 'Big ceiling fan', w: 48, h: 48, defaults: { speed: 1.2 }, what: 'A slow fan 16 ft across under a high roof. It pushes the warm air that gathers up there back down to the floor. It needs air that can move up and down: 3D air in a floor plan.' },
   };
   for (const id of Object.keys(NAMED)) {
     const v = NAMED[id], b = DEVICES[v.base];
@@ -184,7 +190,7 @@
   const defOf = (d) => DEVICES[lookOf(d)];
   const baseOf = (kind) => (DEVICES[kind] && DEVICES[kind].base) || kind;
   // Things that go on the ceiling.
-  const ON_CEILING = { ceilfan: 1, bathfan: 1, housefan: 1, light: 1, register: 1 };
+  const ON_CEILING = { ceilfan: 1, bathfan: 1, housefan: 1, light: 1, register: 1, rtu: 1, roofexhaust: 1, bigfan: 1, unitheater: 1 };
   // A fan set through a wall has its own hole. For the air it is an open vent of the fan's size, where
   // the fan is, through the wall it sits in. (Switched off, it is still a hole: air can drift through.)
   // (depth: the ceiling height the solver works with, when it is not the layout's own)
@@ -209,7 +215,7 @@
   //   'in'  set into a wall, facing the room: a supply or exhaust grille
   //   'by'  usually stood against a wall, so it clicks to one that is close: a radiator, a range
   const MOUNT = { heatpump: 'on', baseboard: 'on', hwbaseboard: 'on', fireplace: 'on', hood: 'on', supply: 'in', exhaust: 'in', windowac: 'in', windowfan: 'in', wallfan: 'in', washer: 'by', dishwasher: 'by',
-    heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
+    makeupair: 'in', heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
   // Where a thing of this kind would sit against the wall nearest (x, y): its centre and the way it
   // faces, which is away from the wall on the side the point is on. null when no wall is close
   // enough or the spot is a doorway. isRoom(x, y) says which side is indoors, for a point on the
@@ -514,6 +520,8 @@
   }
   // Is this sensor above the ceiling (reading the attic, not a room)?
   const inAttic = (scene, d) => d.kind === 'sensor' && d.z != null && d.z + 0.08 >= scene.depth;
+  // Where a thing is drawn, floor to top, when that is not where it meets the room's air: a rooftop unit stands on the roof.
+  const seenSpan = (d, depth) => (lookOf(d) === 'rtu' ? [depth + 0.3, depth + 1.5] : deviceSpan(d, depth));
   function deviceSpanOf(kind, depth) {
     switch (kind) {
       case 'heater': case 'radiator': return [0.05, 0.65];
@@ -521,7 +529,11 @@
       case 'hwbaseboard': return [0.03, 0.25];
       case 'fireplace': return [0, 1.2];
       case 'windowac': return [0.9, 1.3];
-      case 'bathfan': case 'housefan': return [depth - 0.06, depth + 0.02];
+      case 'bathfan': case 'housefan': case 'roofexhaust': return [depth - 0.06, depth + 0.02];
+      case 'rtu': return [depth - 0.35, depth - 0.03];              // (for the air: the opening under it. Drawn on the roof: seenSpan)
+      case 'unitheater': return [Math.max(0.4, depth - 0.95), depth - 0.35];
+      case 'makeupair': return [Math.max(0.3, depth - 1.0), depth - 0.2];
+      case 'bigfan': return [depth - 0.6, depth - 0.4];
       case 'wallfan': return [depth - 0.6, depth - 0.2];
       case 'windowfan': return [0.95, 1.45];
       case 'washer': return [0, 1.0];
@@ -945,7 +957,7 @@
       }
       return true;
     };
-    const net = Ducts.build(scene);
+    const net = Ducts.build(scene), warmed = [];      // (warmed: make-up air units, see updateLeak)
     for (const d of scene.devices) {
       const def = DEVICES[d.kind];
       if (!d.on || !def || def.passive) continue;
@@ -996,8 +1008,9 @@
         portals.push({ from: Int32Array.from(cells), to: Int32Array.from(out) });
       }
       if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: fanPmax(d), outlet: out, perOut: out ? -flow / vo : 0 });
+      if (flow > 0 && lookOf(d) === 'makeupair') warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp });
     }
-    sim.portals = portals;
+    sim.portals = portals; sim.warmed = warmed;
 
     // Ducted air handlers: where every register meets the air, the flow the blower settles at
     // in every run (ducts.js), and from that the air each register gives or takes.
@@ -1079,6 +1092,7 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
+          oa: outdoorShare(d), econ: !!d.econ, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
         });
         sys.rt = runtime[runtime.length - 1];
       }
@@ -1236,7 +1250,9 @@
   // to nothing. In an airtight region with nowhere for air to come from a fan therefore moves nothing; in a
   // leaky house a bath fan loses a few percent. links: [{ a, b, q, pmax }], air from region a to region b
   // (-1: the outdoors, or a region open to it); fixed[k]: other air given to region k, m3/s (duct registers).
-  const PMAX = { fan: 50, exhaust: 125, supply: 125, stove: 15, windowfan: 40, wallfan: 50, bathfan: 125, hood: 175, housefan: 60, fireplace: 8, dryer: 250 };
+  const PMAX = { fan: 50, exhaust: 125, supply: 125, stove: 15, windowfan: 40, wallfan: 50, bathfan: 125, hood: 175, housefan: 60, fireplace: 8, dryer: 250, roofexhaust: 250, makeupair: 250 };
+  // the share of an air handler's air that is outdoor air (its setting is in percent)
+  const outdoorShare = (d) => Math.max(0, Math.min(1, (d.oa || 0) / 100));
   const fanPmax = (d) => PMAX[lookOf(d)] || PMAX[d.kind] || 100;
   const CRACK_N = 0.65;
   function airNetwork(nRegion, isOpen, leak4, links, fixed) {
@@ -1381,6 +1397,19 @@
     // the air the fans draw in through the cracks comes in as outdoor air is right now
     const mc = sim.makeupCells;
     if (mc && mc.length) { const t = sim.tLeak == null ? sim.tout : sim.tLeak; for (let i = 0; i < mc.length; i++) { sim.srcT[mc[i]] = t; sim.srcW[mc[i]] = sim.humLeak; } }
+    // a make-up air unit hands in the outdoor air as it is right now, warmed to its setting when outdoors is colder
+    // (where the cracks let air into the same cells, the two are mixed by how much each brings)
+    const wu = sim.warmed;
+    if (wu && wu.length) {
+      const tC = sim.tLeak == null ? sim.tout : sim.tLeak, src = sim.src, crk = sim.crk;
+      for (const m of wu) {
+        const tM = Math.max(m.temp, sim.tout);
+        for (let i = 0; i < m.cells.length; i++) {
+          const c = m.cells[i], own = crk ? Math.max(0, src[c] - crk[c]) : 1, cracks = crk ? Math.max(0, crk[c]) : 0, k = own + cracks > 0 ? own / (own + cracks) : 1;
+          sim.srcT[c] = k * tM + (1 - k) * tC; sim.srcW[c] = k * sim.humOut + (1 - k) * sim.humLeak;
+        }
+      }
+    }
     if (!(sim.leakEla > 0)) { if (sim.leakQ) sim.setLeak(0); return; }
     const cells = sim.indoorCells, T = sim.T;
     let s = 0;
@@ -1731,9 +1760,9 @@
   }
   // electricity a thermostat unit's heat pump draws now, W (compressor only)
   function heatPumpDraw(u, tin, tout) {
-    const hp = u.hp;
-    if (hp && hp.cycle && u.level != null) return u.level ? heatPumpSteady(hp, Math.abs(u.level), u.level > 0, tin, tout) : 0;
-    return heatPumpPower(u.out, u.cap, tin, tout, hp);
+    const hp = u.hp, free = u.free > 0 && u.out < 0 ? Math.min(u.free, -u.out) : 0;      // (cooling an economizer's outdoor air did: the compressor is spared it)
+    if (hp && hp.cycle && u.level != null) return u.level ? heatPumpSteady(hp, Math.abs(u.level), u.level > 0, tin, tout) * (free ? 1 + free / u.out : 1) : 0;
+    return heatPumpPower(u.out + free, u.cap, tin, tout, hp);
   }
   // the share of the time it runs, giving what it gives now (1: steadily)
   function heatPumpRunShare(u, tout) {
@@ -2011,15 +2040,15 @@
       const as = d.as && DEVICES[d.as] && DEVICES[d.as].base === d.kind ? d.as : null, sz = deviceSize(out, as || d.kind);
       const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, sz.w, 0.1, 10), h: num(d.h, sz.h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
       if (as) nd.as = as;
-      for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water']) {
+      for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water', 'oa']) {
         const dv = (as ? DEVICES[as] : def).defaults[k];       // (a named thing may have a setting its plain kind does not)
-        if (dv != null) nd[k] = num(d[k], dv, -1e5, 1e5);
+        if (dv != null) nd[k] = num(d[k], dv, -1e6, 1e6);
       }
       if (Number.isFinite(d.z)) nd.z = num(d.z, 0, 0, 50);       // its bottom above the floor, when set by hand
-      if ('tstat' in def.defaults) nd.tstat = !!d.tstat;
+      if ('tstat' in (as ? DEVICES[as] : def).defaults) nd.tstat = !!d.tstat;
       if (def.defaults.mode) nd.mode = ['auto', 'heat', 'cool'].includes(d.mode) ? d.mode : def.defaults.mode;
       if (def.defaults.filter) nd.filter = Ducts.FILTERS[d.filter] ? d.filter : def.defaults.filter;
-      if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); }
+      if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); nd.oa = Math.max(0, Math.min(100, nd.oa)); if (d.econ) nd.econ = true; }
       if (d.kind === 'heatpump' || d.kind === 'ahu') {
         // how it runs, and its data sheet when it has one
         if (d.run === 'cycle') { nd.run = 'cycle'; nd.onShare = num(d.onShare, 1, 0.2, 1); nd.cph = num(d.cph, HP_CPH, 1, 8); }
@@ -2416,6 +2445,41 @@
         return s;
       },
     },
+    {
+      id: 'shop', label: 'A shop with a rooftop unit (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'A shop with a rooftop unit';
+        setField(s, true);
+        s.note = 'A shop on a mild, sunny day, seen from above: 59 ft by 33 ft under a flat roof, with 12 ft ceilings, glass along the front and a stock room at the back. The rooftop unit (the big grey box: it stands on the roof) blows through a trunk duct to five ceiling registers and draws the air back at the grille beside it. A sixth of its air is outdoor air, for the people. The sun through the glass, the lights and eight people make the shop need cooling though it is only 57 °F outdoors, so the unit\'s economizer opens to more outdoor air and the compressor rests. Click the unit and read "Outdoor air" under Right now. Then make the day warmer than 75 °F under Conditions: the economizer goes back to its least, and the compressor takes over.';
+        s.env = Object.assign(s.env, { tout: 13.889, tinit: 23.889, wind: 2, windFrom: 'W', rhOut: 55, rhIn: 45, sun: 650, sunFrom: 'S', sunHeight: 45, ceiling: 'r19', leak: 'average', mass: 'medium' });
+        s.depth = 3.6576;
+        s.roof = { kind: 'flat' };
+        s.design = { vent: { kind: 'units' } };
+        const [, right, front] = addRoom(s, 3, 2.5, 21, 12.5, 'insulated', 0.2);
+        const part = addWall(s, 17, 2.5, 17, 12.5, 'drywall', 0.1);      // the stock room behind it
+        for (const pos of [2.6, 6.6, 15.2]) addOpening(s, front, pos, 3.0, 'window', false, 'double');      // the shop front
+        addOpening(s, front, 10.9, 1.8, 'door', false);
+        addOpening(s, right, 7.5, 1.0, 'door', false);
+        addOpening(s, part, 5.0, 1.2, 'gap', true);
+        const unit = addDevice(s, 'rtu', 7.5, 7.5, 0, { setpoint: 23.333, mode: 'cool', sense: 0 });      // (cooling only: with one setting for both, it would heat and cool by turns around it)
+        addDevice(s, 'sensor', 12.0, 8.6, 0, { name: 'Shop floor' });
+        addDevice(s, 'sensor', 19.0, 4.5, 0, { name: 'Stock room' });
+        const sp = Ducts.portPoint(unit, 'S'), rp = Ducts.portPoint(unit, 'R');
+        // supply: a trunk down the middle, a branch to each side twice, and on into the stock room
+        addRun(s, [[sp.x, sp.y], [10.0, 7.5], [14.0, 7.5], [19.0, 7.5]]);
+        addRun(s, [[10.0, 7.5], [10.0, 4.5]]);
+        addRun(s, [[10.0, 7.5], [10.0, 10.5]]);
+        addRun(s, [[14.0, 7.5], [14.0, 4.5]]);
+        addRun(s, [[14.0, 7.5], [14.0, 10.5]]);
+        for (const [x, y, a] of [[10.0, 4.5, 270], [10.0, 10.5, 90], [14.0, 4.5, 270], [14.0, 10.5, 90], [19.0, 7.5, 0]]) addDevice(s, 'register', x, y, a);
+        // return: a grille in the ceiling beside the unit
+        addRun(s, [[rp.x, rp.y], [5.0, 7.5]]);
+        addDevice(s, 'register', 5.0, 7.5, 180);
+        for (const [x, y] of [[5.5, 4.5], [9.0, 5.8], [12.5, 4.0], [15.5, 6.0], [6.0, 10.5], [9.5, 9.0], [13.0, 10.8], [15.0, 9.4]]) addDevice(s, 'person', x, y, 0);
+        for (const [x, y] of [[6.0, 5.0], [11.0, 5.0], [15.5, 5.0], [6.0, 10.0], [11.0, 10.0], [15.5, 10.0], [19.0, 5.0], [19.0, 10.0]]) addDevice(s, 'light', x, y, 0, { power: 200 });
+        return s;
+      },
+    },
     { id: 'empty-plan', label: 'Empty floor plan', build() { const s = newScene('plan'); s.name = 'Floor plan'; s.env.wind = 1.5; s.note = 'An empty field seen from above, with a light wind. Pick Room on the left and drag a box to make four walls, then add a window, a door and a heater.'; return s; } },
     { id: 'empty-section', label: 'Empty side view', build() { const s = newScene('section'); s.name = 'Side view'; s.note = 'An empty slice seen from the side. The bottom edge is the ground. Draw walls up from it and a roof across the top, then add a heater and watch the warm air rise.'; return s; } },
   ];
@@ -2423,7 +2487,7 @@
   return {
     SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
     newScene, sceneW, sceneH, roomName, nameRoom, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
-    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
+    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,

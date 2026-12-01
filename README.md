@@ -156,6 +156,14 @@ reading; the **Guide** button explains the rest.
   that hour's outdoor temperature), and what that costs at your price for a
   kWh. It comes month by month and by outdoor temperature, with the hours the
   equipment cannot keep up.
+- **Shops and warehouses.** A group of things for commercial buildings: a
+  **rooftop unit** that brings in outdoor air and has an economizer (while it
+  is cool enough outdoors it cools with outdoor air, and the compressor only
+  does what is left), a **make-up air unit**, a **unit heater**, a **roof
+  exhaust fan** and a **big ceiling fan**. Any air handler with ducts can
+  take a share of outdoor air, and the loads report can count it as the
+  ventilation air. Sizes go up to about 1,000,000 BTU/h and 42,000 CFM. The
+  example "A shop with a rooftop unit" shows it at work.
 - **Trace a blueprint.** Pick **Blueprint**, choose a picture of the floor
   plan (a scan, a photo, a screenshot of a PDF page), click the two ends of a
   length you know and type it: the picture is then to scale under the drawing,
@@ -181,7 +189,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-380 checks run on every change (`npm test`), among them the energy books of a
+400 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

@@ -2,7 +2,9 @@
 // (the air and heat checks are in physics.test.js, the 3D air in physics3d.test.js)
 'use strict';
 const path = require('path');
-const { AIR, psy } = require(path.join(__dirname, '..', 'js', 'sim.js'));
+const { AIR, ECON, psy } = require(path.join(__dirname, '..', 'js', 'sim.js'));
+const Ducts = require(path.join(__dirname, '..', 'js', 'ducts.js'));
+const Loads = require(path.join(__dirname, '..', 'js', 'loads.js'));
 const S = require(path.join(__dirname, '..', 'js', 'scene.js'));
 const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js'));
 const DT = S.SIM_DT;
@@ -368,6 +370,121 @@ console.log('D13. a sensor that reads like a room sensor');
     `${S.roomSurfaceT(sim, cells[0]).toFixed(2)} C`);
   const kept = S.normalize(JSON.parse(JSON.stringify(scene))).devices[0], odd = S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { devices: [Object.assign({}, scene.devices[0], { reads: 'fast' }), { kind: 'heater', x: 5, y: 4, reads: 'room' }] }));
   check('the choice is kept with the layout, only on a sensor, and only the one the app knows', kept.reads === 'room' && odd.devices.every((d) => d.reads === undefined) && bare.devices[0].reads === undefined);
+}
+
+console.log('D14. shops and warehouses: outdoor air and an economizer, make-up air, a unit heater, big sizes');
+{
+  const rc = AIR.rhoCp;
+  // the room of these checks with an air handler in it: a supply duct to a register, the air coming back at the unit itself
+  const ducted = (env, over, more) => room(env, (s) => {
+    const u = S.addDevice(s, over && over.as ? over.as : 'ahu', 4, 4, 0, Object.assign({ capacity: 6000, thru: 0.3, setpoint: 21, mode: 'auto' }, over, { as: undefined }));
+    const sp = Ducts.portPoint(u, 'S');
+    S.addDuct(s, sp.x, sp.y, 8, 4);
+    S.addDevice(s, 'register', 8, 4, 180);
+    if (more) more(s);
+  });
+  const four = (s) => { for (let i = 0; i < 4; i++) S.addDevice(s, 'person', 5 + 0.6 * i, 5.2, 0); };
+  // a fifth of the unit's air is outdoor air, on a cold day
+  const scene = ducted({ tout: -5, tinit: 21 }, { oa: 20 }, four), sim = S.createSim(scene), rt = sim.ducts[0];
+  for (let k = 0; k < 400; k++) { S.control(sim, DT); sim.step(DT); }
+  let hin = 0, hout = 0;
+  for (const t of rt.retTerms) hin += rc * t.q * t.temp;
+  for (const t of rt.supTerms) hout += rc * t.q * t.temp;
+  const mixHand = rt.tReturn + 0.2 * (-5 - rt.tReturn);
+  check('a fifth of outdoor air: the air into the coil is four parts of the air coming back and one of outdoors; the coil and blower warm it from there',
+    rt.oa === 0.2 && rt.oaFrac === 0.2 && Math.abs(rt.tMixed - mixHand) < 1e-9 && Math.abs(rt.tSupply - (mixHand + (rt.unit.out + rt.fanW) / (rc * rt.Q))) < 1e-9 && rt.tMixed < rt.tReturn - 4,
+    `${rt.tReturn.toFixed(2)} C coming back, ${rt.tMixed.toFixed(2)} C into the coil (by hand ${mixHand.toFixed(2)}), ${rt.tSupply.toFixed(2)} C supplied`);
+  check('the heat books of the unit with outdoor air in them: returns + outdoor air + coil + blower = registers + duct losses',
+    Math.abs(hin + rt.oaW + rt.unit.out + rt.fanW - hout - rt.lossIn - rt.lossOut) < 1e-6 * Math.abs(hout) && Math.abs(rt.oaW - rc * rt.Q * 0.2 * (-5 - rt.tReturn)) < 1e-6 && rt.oaW < -1000,
+    `the outdoor air brings ${rt.oaW.toFixed(0)} W`);
+  sim.co2Active = true;
+  run(scene, sim, 6 * 3600);
+  const u = sim.units[0];
+  let co2 = 0, wRet = 0, n = 0;
+  for (const t of rt.retTerms) for (const q of t.cells) { co2 += sim.co2[q]; wRet += sim.hum[q]; n++; }
+  co2 /= n; wRet /= n;
+  const G = 4 * 0.0052, co2Hand = G * 1000 / (0.2 * rt.Q);      // litres a second of CO2 breathed out, into m3/s of outdoor air
+  check('four people and that outdoor air: the CO2 of the air coming back settles where the outdoor air carries off what they breathe out',
+    Math.abs(co2 / co2Hand - 1) < 0.01 && co2 > 200, `${co2.toFixed(0)} ppm above outdoors (by hand ${co2Hand.toFixed(0)})`);
+  sim.updateDucts();
+  check('moisture mixes the same way', Math.abs(rt.wMix - (wRet + 0.2 * (sim.humOut - wRet))) < 1e-9 && rt.wMix < wRet, `${(rt.wMix * 1000).toFixed(2)} g/kg supplied, ${(wRet * 1000).toFixed(2)} coming back, ${(sim.humOut * 1000).toFixed(2)} outdoors`);
+  const s0 = ducted({ tout: -5, tinit: 21 }, { oa: 0 }, four), sim0 = S.createSim(s0);
+  run(s0, sim0, 6 * 3600);
+  const extra = u.out - sim0.units[0].out, extraHand = rc * rt.Q * 0.2 * (rt.tReturn + 5);
+  check('holding the same room, the unit gives more heat by what it takes to warm the outdoor air', Math.abs(u.sense - 21) < 0.3 && Math.abs(sim0.units[0].sense - 21) < 0.3 && Math.abs(extra / extraHand - 1) < 0.06 && sim0.ducts[0].oaFrac === 0 && sim0.ducts[0].oaW === 0,
+    `${extra.toFixed(0)} W more (by hand ${extraHand.toFixed(0)})`);
+  // the economizer: a room with heat in it that needs cooling, in four kinds of weather
+  const econ = (tout, load, on) => {
+    const sc = ducted({ tout, tinit: 24 }, Object.assign({ oa: 10, setpoint: 24, mode: 'cool' }, on === false ? {} : { econ: true }), (s) => S.addDevice(s, 'appliance', 6, 5, 0, { power: load }));
+    const sm = S.createSim(sc), r = sm.ducts[0], un = sm.units[0];
+    run(sc, sm, 6 * 3600);
+    const dT = r.tReturn - tout, can = rc * r.Q * 0.9 * dT, ok = on !== false && dT > ECON.margin && tout <= ECON.high, free = ok ? Math.min(-un.out, can) : 0;
+    return { r, un, dT, can, free, frac: 0.1 + 0.9 * (free ? free / can : 0), draw: S.heatPumpDraw(un, un.sense, sm.tout), drawHand: S.heatPumpPower(un.out + free, un.cap, un.sense, tout, un.hp), drawNo: S.heatPumpPower(un.out, un.cap, un.sense, tout, un.hp),
+      supHand: r.tReturn - 0.1 * dT + (un.out + r.fanW) / (rc * r.Q) };
+  };
+  const cool = econ(15, 1500), warm = econ(20, 5000), hot = econ(27, 1500), near = econ(23.5, 1500), off = econ(15, 1500, false);
+  const same = (e) => Math.abs(e.r.free - e.free) < 1e-6 && Math.abs(e.r.oaFrac - e.frac) < 1e-9 && Math.abs(e.draw - e.drawHand) < 1e-6 && Math.abs(e.r.tSupply - e.supHand) < 1e-9;
+  check('cool outdoors and a small load: the outdoor air does all the cooling, part way open, and the compressor draws nothing', same(cool) && Math.abs(cool.un.sense - 24) < 0.3 && cool.r.free > 500 && Math.abs(cool.r.free + cool.un.out) < 1e-6 && cool.r.oaFrac > 0.15 && cool.r.oaFrac < 0.95 && cool.draw === 0 && cool.drawNo > 50,
+    `${cool.r.free.toFixed(0)} W of cooling from ${(100 * cool.r.oaFrac).toFixed(0)}% outdoor air (by hand ${(100 * cool.frac).toFixed(0)}%); without it the compressor would draw ${cool.drawNo.toFixed(0)} W`);
+  check('a big load on a milder day: all outdoor air, and the compressor does only what is left', same(warm) && warm.r.oaFrac === 1 && Math.abs(warm.r.free - warm.can) < 1e-6 && warm.r.free < -warm.un.out && warm.draw > 0 && warm.draw < 0.85 * warm.drawNo,
+    `${warm.r.free.toFixed(0)} W of the ${(-warm.un.out).toFixed(0)} W for free; ${warm.draw.toFixed(0)} W of electricity where ${warm.drawNo.toFixed(0)} W would be drawn without`);
+  check('too warm outdoors (above 75 F), or not 2 F cooler than the air coming back: it stays at its least outdoor air', same(hot) && same(near) && hot.r.free === 0 && near.r.free === 0 && hot.r.oaFrac === 0.1 && near.r.oaFrac === 0.1 && near.dT > 0 && near.dT < ECON.margin && Math.abs(ECON.high - 23.889) < 1e-3 && Math.abs(ECON.margin - 1.1111) < 1e-4,
+    `at 27 C and at 23.5 C outdoors: ${(100 * hot.r.oaFrac).toFixed(0)}% and ${(100 * near.r.oaFrac).toFixed(0)}%`);
+  check('with the economizer switched off the same room is held by the compressor alone', same(off) && off.r.free === 0 && off.r.oaFrac === 0.1 && off.draw > 50 && Math.abs(off.un.sense - cool.un.sense) < 0.2 && Math.abs(off.un.out / cool.un.out - 1) < 0.05 && Math.abs(off.r.tSupply - cool.r.tSupply) < 0.3,
+    `${off.draw.toFixed(0)} W drawn; the supply air is ${off.r.tSupply.toFixed(2)} C either way (${cool.r.tSupply.toFixed(2)} C with it)`);
+  // 3D air mixes the same way; a unit with no duct takes in no outdoor air
+  {
+    const s3d = ducted({ tout: -5, tinit: 21 }, { oa: 20 }); s3d.air3d = true;
+    const sc = S.normalize(s3d), s3 = S3.create3(sc, S.createSim(sc)), r3 = s3.ducts[0];
+    for (let k = 0; k < 200; k++) { S.control(s3, S3.DT3); s3.step(S3.DT3); }
+    const bare = room({ tout: -5, tinit: 21 }, (s) => S.addDevice(s, 'ahu', 4, 4, 0, { oa: 20, econ: true })), sb = S.createSim(bare);
+    check('3D air mixes it the same way; a unit with no duct takes in no outdoor air', r3.oa === 0.2 && Math.abs(r3.tMixed - (r3.tReturn + 0.2 * (-5 - r3.tReturn))) < 1e-9 && r3.tMixed < r3.tReturn - 4 && sb.ducts.length === 0 && sb.units.length === 1,
+      `in 3D: ${r3.tReturn.toFixed(2)} C coming back, ${r3.tMixed.toFixed(2)} C into the coil`);
+  }
+  // the loads report can count it as the ventilation air
+  {
+    const rep = Loads.report(scene, sim, { vent: { kind: 'units' } }), none = Loads.report(s0, sim0, { vent: { kind: 'units' } }), other = Loads.report(scene, sim, { vent: { kind: 'none' } });
+    check('the loads report can take the equipment\'s outdoor air as the ventilation air', Math.abs(rep.vent.flow - 0.2 * rt.Q) < 1e-12 && rep.vent.units === rep.vent.flow && none.vent.flow === 0 && other.vent.flow === 0 && Math.abs(other.vent.units - 0.2 * rt.Q) < 1e-12 && rep.heat.total > other.heat.total,
+      `${(rep.vent.flow * 2118.88).toFixed(0)} CFM`);
+  }
+  // a make-up air unit: outdoor air, warmed to its setting when outdoors is colder
+  {
+    const alone = room({ tout: -10, tinit: 18, leak: 'leaky', rhOut: 60 }, (s) => S.addDevice(s, 'makeupair', 3.3, 4, 0)), sa = S.createSim(alone), m = sa.warmed[0], c = m.cells[0];
+    const cold = sa.srcT[c], coldW = sa.srcW[c];
+    sa.tout = 30; S.control(sa, DT);
+    check('a make-up air unit hands in outdoor air: warmed to its 65 F on a cold day, as it is on a hot one, with the outdoor air\'s own moisture', sa.warmed.length === 1 && Math.abs(cold - 18.3333) < 1e-5 && Math.abs(coldW - sa.humOut) < 1e-8 && sa.srcT[c] === 30 && alone.devices[0].kind === 'supply' && alone.devices[0].as === 'makeupair' && Math.abs(alone.devices[0].flow * 2118.88 - 3000) < 1,
+      `${cold.toFixed(2)} C at -10 C outdoors, ${sa.srcT[c].toFixed(0)} C at 30 C`);
+    const fac = (sm, sc, as) => sm.flowFac.get(sc.devices.find((d) => d.as === as).id);
+    const only = room({ tout: -10, tinit: 18, leak: 'leaky' }, (s) => S.addDevice(s, 'roofexhaust', 6, 4, 0)), so = S.createSim(only);
+    const both = room({ tout: -10, tinit: 18, leak: 'leaky' }, (s) => { S.addDevice(s, 'roofexhaust', 6, 4, 0); S.addDevice(s, 'makeupair', 3.3, 4, 0); }), sb = S.createSim(both);
+    check('a big roof exhaust fan in a small leaky room moves a fraction of its air; with a make-up air unit beside it, far more', fac(so, only, 'roofexhaust') < 0.3 && fac(sb, both, 'roofexhaust') > 2 * fac(so, only, 'roofexhaust') && S.PMAX.roofexhaust === 250 && S.PMAX.makeupair === 250,
+      `${(100 * fac(so, only, 'roofexhaust')).toFixed(0)}% of its 5,000 CFM alone, ${(100 * fac(sb, both, 'roofexhaust')).toFixed(0)}% with make-up air`);
+  }
+  // a unit heater: a heater with a fan, on a thermostat
+  {
+    const sc = room({ tout: 0, tinit: 15.5556 }, (s) => S.addDevice(s, 'unitheater', 8, 4, 180, { power: 3000 })), sm = S.createSim(sc), d = sc.devices[0];
+    run(sc, sm, 5 * 3600);
+    const un = sm.units[0], rep = Loads.report(sc, sm, {});
+    check('a unit heater holds its room at its setting and counts as heating in the loads report, not as a heat gain', d.kind === 'rack' && d.as === 'unitheater' && d.tstat === true && Math.abs(un.sense - 15.5556) < 0.3 && un.out > 100 && un.out < 3000 && un.cap === 3000 && rep.rooms[0].units.length === 1 && rep.rooms[0].units[0].heat === 3000 && rep.canHeat === 3000,
+      `${un.sense.toFixed(2)} C held with ${un.out.toFixed(0)} of its ${un.cap.toFixed(0)} W`);
+  }
+  // sizes
+  {
+    const sc = ducted({ tout: -5, tinit: 21 }, { as: 'rtu', capacity: undefined, thru: undefined, setpoint: undefined, mode: undefined }), d = sc.devices[0], sm = S.createSim(sc), sys = sm.ductNet.systems[0], r = sm.ducts[0];
+    for (let k = 0; k < 200; k++) { S.control(sm, DT); sm.step(DT); }
+    let hi = 0, ho = 0;
+    for (const t of r.retTerms) hi += rc * t.q * t.temp;
+    for (const t of r.supTerms) ho += rc * t.q * t.temp;
+    check('a rooftop unit is an air handler of 10 tons and 4,000 CFM with 15% outdoor air and an economizer; its air moves and its books balance', d.kind === 'ahu' && d.as === 'rtu' && Math.abs(d.capacity * 3.412142 - 120000) < 20 && Math.abs(d.thru * 2118.88 - 4000) < 1 && d.oa === 15 && d.econ === true && r.oa === 0.15 && r.econ
+      && sys.Q > 0.8 * d.thru && !sm.ductNet.warnings.length && Math.abs(hi + r.oaW + r.unit.out + r.fanW - ho - r.lossIn - r.lossOut) < 1e-6 * Math.abs(ho),
+      `${(sys.Q * 2118.88).toFixed(0)} CFM through a ${(sys.sup.edges[0].D / 0.0254).toFixed(0)} in. duct at ${(sys.sup.edges[0].v * 196.85).toFixed(0)} fpm`);
+    const span = S.deviceSpan(d, sc.depth), seen = S.seenSpan(d, sc.depth), other = S.seenSpan(sc.devices[1], sc.depth);
+    check('it is drawn standing on the roof, and meets the room\'s air under the ceiling; other things are drawn where they are', span[1] < sc.depth && span[0] > sc.depth - 0.5 && seen[0] > sc.depth && seen[1] - seen[0] > 1 && other[0] === S.deviceSpan(sc.devices[1], sc.depth)[0]);
+    const big = S.normalize(Object.assign(JSON.parse(JSON.stringify(sc)), { devices: [{ kind: 'ahu', x: 6, y: 4, capacity: 250000, thru: 15, oa: 140, econ: 1 }, { kind: 'heater', x: 5, y: 4, power: 120000, econ: true, oa: 30 }, { kind: 'exhaust', x: 7, y: 4, flow: -12 }] })).devices;
+    check('sizes far past a house are kept: 250 kW, 15 m3/s; outdoor air stops at all of it, and belongs to air handlers only', big[0].capacity === 250000 && big[0].thru === 15 && big[0].oa === 100 && big[0].econ === true && big[1].power === 120000 && big[1].econ === undefined && big[1].oa === undefined && big[2].flow === -12);
+    check('the named things: sizes, heights and where they go', ['rtu', 'makeupair', 'unitheater', 'roofexhaust', 'bigfan'].every((k) => S.DEVICES[k] && S.DEVICES[k].base && S.DEVICES[k].what.length > 40) && S.ON_CEILING.rtu && S.ON_CEILING.roofexhaust && S.ON_CEILING.bigfan && S.ON_CEILING.unitheater && S.MOUNT.makeupair === 'in'
+      && S.DEVICES.bigfan.base === 'ceilfan' && S.DEVICES.bigfan.w === 48 && S.deviceSpan('unitheater', 4)[0] > 2.5 && S.deviceSpan('roofexhaust', 3)[1] > 3);
+  }
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

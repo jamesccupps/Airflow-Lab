@@ -242,7 +242,7 @@
           const p = g.pt(g.A(d.x, d.y)), here = sim.cellAt(p[0], p[1]), there = sim.cellAt(d.x, d.y);
           if (here < 0 || there < 0 || sim.roomOf[here] < 0 || sim.roomOf[here] !== sim.roomOf[there]) continue;   // in another room
         }
-        const [t0, t1] = S.deviceSpan(d, dp), x0 = X(aLo), x1 = X(aHi), y0 = Y(t1), y1 = Y(t0);
+        const [t0, t1] = S.seenSpan(d, dp), x0 = X(aLo), x1 = X(aHi), y0 = Y(t1), y1 = Y(t0);
         ctx.globalAlpha = (onCut ? 1 : 0.42) * (d.on === false ? 0.5 : 1) * (d.ghost ? 0.65 : 1);
         if (d.kind === 'sensor') {
           const r = Math.max(5, 0.08 * sc), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
