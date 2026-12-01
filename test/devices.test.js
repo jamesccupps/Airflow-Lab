@@ -324,6 +324,50 @@ console.log('D12. a heat pump that runs on and off');
   const sumE = S.heatPumpPower(H, 0, mean, sim.tout, u.hp), lose = avg0 * (mean - sim.tout) / (t0 - sim.tout);
   check('fast-forward\'s sum gives the same electricity for that heat, and the heat is what the room loses', Math.abs(E / sumE - 1) < 0.06 && Math.abs(H / lose - 1) < 0.1,
     `start by start ${E.toFixed(0)} W for ${H.toFixed(0)} W of heat; the sum says ${sumE.toFixed(0)} W; the room, at ${mean.toFixed(2)} C, loses ${lose.toFixed(0)} W`);
+  // The hard case for the turns: a unit several times too big for its room, whose every run lifts the air it
+  // senses by degrees. The thermostat's reading is smoothed twice over so that swing hardly reaches it.
+  {
+    const sc = room({ tout: -20, tinit: 20.4, mass: 'medium' }, (s) => S.addDevice(s, 'heatpump', 3.4, 4, 0, { mode: 'heat', setpoint: 21, capacity: 3000, run: 'cycle', onShare: 1, cph: 8 }));
+    const sm = S.createSim(sc);
+    S.control(sm, DT);
+    const v = sm.units[0];
+    v.setpoint = 20.4; run(sc, sm, 6 * 3600); v.setpoint = 21;
+    let ran = 0, on = 0, n = 0, lo = 99, hi = -99;
+    const begun = [], stop = sm.time + 60 * 60, from = sm.time + 15 * 60;
+    while (sm.time < stop) {
+      S.control(sm, DT); sm.step(DT);
+      if (sm.time > from) { if (v.run && !ran) begun.push(sm.time); if (v.run) on++; n++; if (v.sense < lo) lo = v.sense; if (v.sense > hi) hi = v.sense; }
+      ran = v.run;
+    }
+    const X = on / n, perHour = begun.length > 1 ? (begun.length - 1) / ((begun[begun.length - 1] - begun[0]) / 3600) : 0, rule = 4 * 8 * X * (1 - X);
+    check('a unit several times too big, whose every run lifts the air it senses by degrees, still starts as often as the rule says, within a tenth', hi - lo > 1.5 && begun.length >= 5 && Math.abs(perHour / rule - 1) < 0.1,
+      `a ${3000} W unit: the air it senses swings ${(hi - lo).toFixed(1)} K; running ${(100 * X).toFixed(0)}% of the time, ${perHour.toFixed(1)} starts an hour (the rule: ${rule.toFixed(1)})`);
+  }
+}
+
+console.log('D13. a sensor that reads like a room sensor');
+{
+  const R = S.SENSOR_ROOM;
+  check('before any time has passed it shows half the air and half the surfaces; where a room stores nothing, the air', S.sensorFollow(null, 30, 20, 0) === 25 && S.sensorFollow(null, 30, null, 0) === 30 && S.sensorFollow(NaN, 30, 20, 60) === 25 && R.air === 0.5 && R.tau === 300);
+  // a step: air and surfaces both go from 20 to 30
+  const five = S.sensorFollow(20, 30, 30, 300), late = S.sensorFollow(20, 30, 30, 1e6);
+  let many = 20; for (let i = 0; i < 3000; i++) many = S.sensorFollow(many, 30, 30, 0.1);
+  check('it follows a change over minutes: 63% of it after five, all of it in the end, the same in one step or three thousand', Math.abs(five - (20 + 10 * (1 - Math.exp(-1)))) < 1e-12 && Math.abs(late - 30) < 1e-9 && Math.abs(many - five) < 1e-9,
+    `${five.toFixed(3)} C after five minutes of a step from 20 to 30 (by hand ${(20 + 10 * (1 - Math.exp(-1))).toFixed(3)})`);
+  // the air jumps 5 K for six minutes in every fifteen (a heat pump's turn), the surfaces stay put: by hand, a body
+  // that follows over tau settles into a swing of (its half of the jump) x (1 - e^-on/tau) (1 - e^-off/tau) / (1 - e^-turn/tau)
+  let y = null, lo = 99, hi = -99;
+  for (let t = 0; t < 12 * 900; t += 1) { y = S.sensorFollow(y, t % 900 < 360 ? 26 : 21, 21, 1); if (t >= 11 * 900) { if (y < lo) lo = y; if (y > hi) hi = y; } }
+  const hand = 0.5 * 5 * (1 - Math.exp(-360 / 300)) * (1 - Math.exp(-540 / 300)) / (1 - Math.exp(-900 / 300));
+  check('air that jumps 5 K for six minutes in every fifteen moves it a third as far', Math.abs((hi - lo) / hand - 1) < 0.01 && hi - lo < 0.4 * 5, `${(hi - lo).toFixed(2)} K (by hand ${hand.toFixed(2)})`);
+  // the surfaces are the room's heat store
+  const scene = room({ tout: 0, mass: 'medium' }, (s) => S.addDevice(s, 'sensor', 6, 4, 0, { reads: 'room' })), sim = S.createSim(scene), cells = sim.rooms[0];
+  for (let k = 0; k < cells.length; k++) sim.Tm[cells[k]] = 18 + (k % 2);      // half the store at 18, half at 19
+  const bare = room({ tout: 0, mass: 'none' }, (s) => S.addDevice(s, 'sensor', 6, 4, 0, {})), bsim = S.createSim(bare);
+  check('the surfaces are the mean of the room\'s heat store; a room that stores nothing has none, nor does outdoors', Math.abs(S.roomSurfaceT(sim, cells[0]) - 18.5) < 0.01 && S.roomSurfaceT(bsim, bsim.rooms[0][0]) === null && S.roomSurfaceT(sim, -1) === null && S.roomSurfaceT(sim, sim.cellAt(0.5, 0.5)) === null,
+    `${S.roomSurfaceT(sim, cells[0]).toFixed(2)} C`);
+  const kept = S.normalize(JSON.parse(JSON.stringify(scene))).devices[0], odd = S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { devices: [Object.assign({}, scene.devices[0], { reads: 'fast' }), { kind: 'heater', x: 5, y: 4, reads: 'room' }] }));
+  check('the choice is kept with the layout, only on a sensor, and only the one the app knows', kept.reads === 'room' && odd.devices.every((d) => d.reads === undefined) && bare.devices[0].reads === undefined);
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

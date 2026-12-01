@@ -244,6 +244,12 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .loads-card p.small { color: var(--dim); font-size: 12px; }
 .loads-design { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 0 22px; }
 .loads-wrap { overflow-x: auto; margin-bottom: 8px; }
+.loads-design .field.wide { grid-column: span 2; grid-template-columns: minmax(70px, 1fr) minmax(0, 330px); }
+@media (max-width: 560px) { .loads-design .field.wide { grid-column: auto; grid-template-columns: minmax(0, 1fr) 162px; } }
+.loads-from { display: flex; align-items: center; gap: 12px; margin: 2px 0 10px; }
+.loads-from .btn { flex: none; }
+.loads-from .small { color: var(--dim); font-size: 12px; line-height: 1.45; }
+.loads-card .linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
 .loads-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .loads-table th, .loads-table td { padding: 5px 9px; text-align: right; border-bottom: 1px solid var(--line); }
 .loads-table th { color: var(--dim); font-weight: 500; font-size: 11.5px; vertical-align: bottom; white-space: normal; }
@@ -256,7 +262,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .loads-actions .primary { margin-left: auto; }
 @media print {
   html, body { height: auto; overflow: visible; background: #fff; }
-  #app, #guide, #toast, #tip, .loads-actions { display: none !important; }
+  #app, #guide, #toast, #tip, .loads-actions, .loads-from .btn, .loads-card .linkish { display: none !important; }
   #loads { position: static; display: block; padding: 0; background: none; }
   .loads-card { width: auto; max-height: none; overflow: visible; border: 0; box-shadow: none; background: #fff; padding: 0; }
   .loads-card, .loads-card * { color: #000 !important; }

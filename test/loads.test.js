@@ -1,5 +1,6 @@
 // Headless checks of what makes the app a tool for sizing a real building: the loads report (js/loads.js), room
-// names, the large field, sizes that are typed and a blueprint under the drawing. node test/loads.test.js
+// names, the large field, sizes that are typed, a blueprint under the drawing, ventilation air and design days
+// from a weather file (js/weatherfile.js). node test/loads.test.js
 // The report is hand sums from the drawing. Here each sum is done again, by hand, from the sizes the
 // layout was drawn with, and one building is set against the running model.
 'use strict';
@@ -255,6 +256,120 @@ console.log('L9. a blueprint under the drawing');
   check('saved and opened again: the same place, scale, turn and look', JSON.stringify(again.blueprint) === JSON.stringify(s.blueprint), JSON.stringify(again.blueprint).slice(0, 90));
   check('a broken placement is dropped, not kept', !S.normalize(Object.assign(JSON.parse(JSON.stringify(s)), { blueprint: { id: 'x', cx: 1, cy: 1, mpp: 0, pw: 10, ph: 10 } })).blueprint
     && !S.normalize(Object.assign(JSON.parse(JSON.stringify(s)), { blueprint: 'yes' })).blueprint && !S.normalize(Object.assign(S.newScene('section'), { blueprint: s.blueprint })).blueprint);
+}
+
+console.log('L10. outdoor air for ventilation, by hand');
+{
+  const CFM = 4.719474e-4, FT2 = 0.09290304, area = areaA + areaB, ft2 = area / FT2;
+  const scene = build({ leak: 'none', floor: 'none' }, openings), sim = S.createSim(scene);
+  const SUMMER = { tout: 35, tin: 24, rhOut: 60, rhIn: 50, wind: 0, sun: 0 }, dTc = 11;
+  const rep = (vent) => Loads.report(scene, sim, { heat: WINTER, cool: SUMMER, vent });
+  const none = rep({ kind: 'none' });
+  check('none asked for: no ventilation air in the sums', none.heat.vent === 0 && none.cool.vent === 0 && none.vent.flow === 0 && none.heat.ventFlow === 0);
+  // a home: 7.5 CFM a person and 0.03 CFM per sq ft; its people are its bedrooms plus one, and never fewer than two
+  const home = rep({ kind: 'home' }), qHome = (7.5 * 2 + 0.03 * ft2) * CFM;
+  check('a home with no room named as a bedroom: two people, 7.5 CFM each, and 0.03 CFM per sq ft', home.vent.people === 2 && near(home.vent.flow, qHome, 1e-9), `${(home.vent.flow / CFM).toFixed(1)} CFM for ${ft2.toFixed(0)} sq ft (by hand ${(qHome / CFM).toFixed(1)})`);
+  S.nameRoom(scene, sim, 0, 'Bedroom 1'); S.nameRoom(scene, sim, 1, 'Main bedroom');
+  const home2 = rep({ kind: 'home' }), q2 = (7.5 * 3 + 0.03 * ft2) * CFM;
+  check('two rooms named as bedrooms: three people', home2.vent.bedrooms === 2 && home2.vent.people === 3 && near(home2.vent.flow, q2, 1e-9), `${(home2.vent.flow / CFM).toFixed(1)} CFM (by hand ${(q2 / CFM).toFixed(1)})`);
+  const load = AIR.rhoCp * q2 * dT;
+  check('its winter load: the flow x the heat a cubic metre of air holds x the difference', near(home2.heat.vent, load, 1e-9) && near(home2.heat.total - none.heat.total, load, 1e-9), `${home2.heat.vent.toFixed(0)} W (by hand ${load.toFixed(0)}), and the whole load is up by just that`);
+  check('shared out to the rooms by their floor area', near(home2.rooms[0].heat.ventFlow, q2 * areaA / area, 1e-9) && near(home2.rooms[1].heat.vent, load * areaB / area, 1e-9) && near(home2.rooms[0].heat.vent + home2.rooms[1].heat.vent, load, 1e-9));
+  // summer: the heat, and the moisture the outdoor air brings (35 C at 60% against 24 C at 50%)
+  const wOut = psy.wFromRh(35, 0.6), wIn = psy.wFromRh(24, 0.5), sens = AIR.rhoCp * q2 * dTc, lat = AIR.rho * q2 * (wOut - wIn) * psy.L_VAP;
+  check('its summer load: heat by the difference, moisture by how much wetter the outdoor air is', near(home2.cool.vent, sens, 1e-9) && near(home2.cool.latent - none.cool.latent, lat, 1e-9), `${home2.cool.vent.toFixed(0)} W of heat (by hand ${sens.toFixed(0)}), ${(home2.cool.latent - none.cool.latent).toFixed(0)} W as moisture (${lat.toFixed(0)})`);
+  // a recovery ventilator hands over part of the heat; an ERV half the moisture too
+  const hrv = rep({ kind: 'home', via: 'hrv', keep: 0.7 }), erv = rep({ kind: 'home', via: 'erv', keep: 0.6 });
+  check('through an HRV that hands over 70%: 30% of the heat load is left, winter and summer, and all of the moisture', near(hrv.heat.vent, 0.3 * load, 1e-9) && near(hrv.cool.vent, 0.3 * sens, 1e-9) && near(hrv.cool.latent - none.cool.latent, lat, 1e-9) && near(hrv.vent.flow, q2, 1e-9));
+  check('through an ERV that hands over 60%: 40% of the heat and half the moisture are left', near(erv.heat.vent, 0.4 * load, 1e-9) && near(erv.cool.latent - none.cool.latent, 0.5 * lat, 1e-9));
+  // the other uses: so much a person and so much floor, the people by the usual number for the use where none is given
+  const usual = (per1000) => Math.max(1, Math.round(per1000 * ft2 / 1000));      // whole people, and at least one
+  const office = rep({ kind: 'office' }), pOff = usual(5), qOff = (5 * pOff + 0.06 * ft2) * CFM;
+  check('offices: 5 people to 1,000 sq ft (whole people), 5 CFM each, and 0.06 CFM per sq ft', office.vent.people === pOff && pOff === 2 && near(office.vent.flow, qOff, 1e-9) && !office.vent.own, `${office.vent.people} people for ${ft2.toFixed(0)} sq ft, ${(office.vent.flow / CFM).toFixed(1)} CFM (by hand ${(qOff / CFM).toFixed(1)})`);
+  const cls = rep({ kind: 'classroom', people: 30 }), qCls = (10 * 30 + 0.12 * ft2) * CFM;
+  check('a classroom with 30 people typed: 10 CFM each and 0.12 CFM per sq ft', cls.vent.people === 30 && cls.vent.own && near(cls.vent.flow, qCls, 1e-9), `${(cls.vent.flow / CFM).toFixed(0)} CFM (by hand ${(qCls / CFM).toFixed(0)})`);
+  const dine = rep({ kind: 'dining' }), shop = rep({ kind: 'shop' }), meet = rep({ kind: 'meeting' });
+  check('dining rooms, shops and meeting rooms by their own figures', near(dine.vent.flow, (7.5 * usual(70) + 0.18 * ft2) * CFM, 1e-9) && near(shop.vent.flow, (7.5 * usual(15) + 0.12 * ft2) * CFM, 1e-9) && near(meet.vent.flow, (5 * usual(50) + 0.06 * ft2) * CFM, 1e-9) && dine.vent.people === 25 && shop.vent.people === 5 && meet.vent.people === 18,
+    `${(dine.vent.flow / CFM).toFixed(0)}, ${(shop.vent.flow / CFM).toFixed(0)} and ${(meet.vent.flow / CFM).toFixed(0)} CFM for ${ft2.toFixed(0)} sq ft`);
+  const set = rep({ kind: 'set', flow: 0.05, people: 9 });
+  check('an amount that is set is used as it is', near(set.vent.flow, 0.05, 1e-12) && near(set.heat.vent, AIR.rhoCp * 0.05 * dT, 1e-9));
+  // on top of the leaks, not in their place
+  const leaky = build({ leak: 'leaky', floor: 'none' }, openings), ls = S.createSim(leaky);
+  const a = Loads.report(leaky, ls, { heat: WINTER, vent: { kind: 'none' } }), b = Loads.report(leaky, ls, { heat: WINTER, vent: { kind: 'set', flow: 0.03 } });
+  check('it is counted on top of the air leaks, which stay as they were', a.heat.leaks > 0 && b.heat.leaks === a.heat.leaks && near(b.heat.total - a.heat.total, AIR.rhoCp * 0.03 * dT, 1e-9));
+  // kept with the layout, in the spreadsheet, and a wrong name is not kept
+  const kept = S.normalize(Object.assign(JSON.parse(JSON.stringify(scene)), { design: { vent: { kind: 'office', people: 12, via: 'erv', keep: 0.65, flow: 0.02 }, place: 'Somewhere, XX, USA' } }));
+  const back = Loads.cleanDesign(kept.design);
+  check('saved and opened again: the same use, people, ventilator and place', back.vent.kind === 'office' && back.vent.people === 12 && back.vent.via === 'erv' && near(back.vent.keep, 0.65, 1e-12) && back.place === 'Somewhere, XX, USA', JSON.stringify(back.vent));
+  const odd = Loads.cleanDesign({ vent: { kind: 'castle', via: 'chimney', keep: 7, people: -4 } });
+  check('a use or a ventilator the app does not know falls back to none and straight in', odd.vent.kind === 'none' && odd.vent.via === 'straight' && odd.vent.keep === 0.95 && odd.vent.people === 0 && Loads.cleanDesign({}).vent.people === null);
+  const cells = (l) => l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((x) => x.replace(/^"|"$/g, ''));
+  const sheet = Loads.csv(home2, true).split('\r\n'), head = cells(sheet[0]), iv = head.indexOf('Heating: Ventilation air, BTU/h');
+  check('the spreadsheet has a column for it', iv > 0 && head.includes('Cooling: Ventilation air, BTU/h') && +cells(sheet[3])[iv] === Math.round(load * 3.412142), head.filter((h) => /Ventilation/.test(h)).join(' | ') + ': ' + cells(sheet[3])[iv] + ' BTU/h for the whole building');
+}
+
+console.log('L11. design days from a weather file');
+{
+  const Wx = require(path.join(__dirname, '..', 'js', 'weatherfile.js'));
+  // A made-up year in the EPW layout, for a place at 44 N, 100 W, seven hours behind Greenwich: the temperature a
+  // yearly wave (coldest late in January) plus a daily one (warmest at 3 in the afternoon); the dew point 12 C
+  // under it but never above 16 C; the wind 2 m/s by night and 5 by day; the sun 800 Wh/m2 on a face square to it
+  // from 8 to 5, none at night.
+  const DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const rows = [], temps = [];
+  let n = 0;
+  for (let m = 1; m <= 12; m++) for (let d = 1; d <= DAYS[m - 1]; d++) {
+    n++;
+    for (let h = 1; h <= 24; h++) {
+      const t = 8 - 16 * Math.cos(2 * Math.PI * (n - 25) / 365) + 5 * Math.cos(2 * Math.PI * (h - 0.5 - 15) / 24);
+      const dew = Math.min(t - 12, 16), day = h >= 9 && h <= 17;
+      temps.push(+t.toFixed(1));
+      const f = new Array(35).fill('0');
+      f[0] = '2005'; f[1] = m; f[2] = d; f[3] = h; f[4] = '0'; f[5] = '?9'; f[6] = t.toFixed(1); f[7] = dew.toFixed(1); f[8] = '50'; f[9] = '101325';
+      f[13] = day ? '500' : '0'; f[14] = day ? '800' : '0'; f[15] = day ? '100' : '0'; f[20] = '270'; f[21] = day ? '5.0' : '2.0';
+      rows.push(f.join(','));
+    }
+  }
+  const sorted = temps.slice().sort((a, b) => a - b), k = Math.round(0.01 * temps.length), t99 = sorted[k], t1 = sorted[sorted.length - 1 - k];
+  const head = (design) => ['LOCATION,Testville,XX,USA,Made up,999999,44.00,-100.00,-7.0,30.0', design || 'DESIGN CONDITIONS,0', 'TYPICAL/EXTREME PERIODS,0', 'GROUND TEMPERATURES,0', 'HOLIDAYS/DAYLIGHT SAVINGS,No,0,0,0', 'COMMENTS 1,made up', 'COMMENTS 2,', 'DATA PERIODS,1,1,Data,Sunday,1/1,12/31'];
+  const file = (design, list) => head(design).concat(list || rows).join('\r\n') + '\r\n';
+  const wx = Wx.parseEpw(file());
+  check('the file is read: the place, where it is, and every hour of the year', !wx.error && wx.place === 'Testville, XX, USA' && wx.lat === 44 && wx.lon === -100 && wx.tz === -7 && wx.n === 8760 && wx.t[0] === temps[0] && wx.published === null, wx.error || `${wx.place}, ${wx.n} hours`);
+  const dd = Wx.designDays(wx);
+  check('winter: the temperature that 99% of the hours stay above, with the wind of the colder hours (night: 2 m/s)', dd.heat.tout === t99 && temps.filter((t) => t < t99).length <= k && near(dd.heat.wind, 2, 1e-9) && !dd.how.published, `${dd.heat.tout} C (${k} of ${temps.length} hours are colder)`);
+  check('summer: the temperature only 1% of the hours go over, with the wind of those hours (day: 5 m/s)', dd.cool.tout === t1 && temps.filter((t) => t > t1).length <= k && near(dd.cool.wind, 5, 1e-9), `${dd.cool.tout} C`);
+  const rh = 100 * psy.pSatWater(16) / psy.pSatWater(t1);
+  check('its humidity: from the dew point of the hottest hours (16 C here)', near(dd.cool.rhOut, rh, 1e-6), `${dd.cool.rhOut.toFixed(1)}% (by hand ${rh.toFixed(1)}%)`);
+  // the sun: the hottest hours fall about 3 in the afternoon late in July; at 44 N the sun then stands between
+  // south-west and west, 37 to 48 degrees up (by the sun's own clock it is about a quarter of an hour later there)
+  check('the sun: as strong as the file has it in those hours, and where it stands at their date and hour', dd.cool.sun === 800 && dd.how.month === 'July' && Math.abs(dd.how.clock - 14.5) <= 1 && (dd.cool.sunFrom === 'SW' || dd.cool.sunFrom === 'W') && dd.cool.sunHeight > 34 && dd.cool.sunHeight < 56,
+    `${dd.cool.sun} W/m2 from the ${dd.cool.sunFrom}, ${dd.cool.sunHeight.toFixed(0)} degrees up (${dd.how.month}, ${dd.how.clock} o'clock; ${dd.how.sun.from.toFixed(0)} degrees round from north)`);
+  // where the sun stands, against figures anyone can check: noon at the equinox and the solstices, sunrise due east
+  const noon = (lat, day) => Wx.sunPlace(lat, 0, 0, day, 12), eq = noon(44, 80), su = noon(44, 172), wi = noon(44, 355), rise = Wx.sunPlace(0, 0, 0, 80, 6.13);
+  check('the sun at noon: 90 less the latitude at the equinox, 23.45 more in June, 23.45 less in December, and due south', Math.abs(eq.height - 46) < 0.6 && Math.abs(su.height - 69.45) < 0.3 && Math.abs(wi.height - 22.55) < 0.3 && Math.abs(eq.from - 180) < 3 && Math.abs(su.from - 180) < 3,
+    `${eq.height.toFixed(1)}, ${su.height.toFixed(1)} and ${wi.height.toFixed(1)} degrees up at 44 N (by hand 46, 69.45 and 22.55)`);
+  const south = Wx.sunPlace(-35, 0, 0, 172, 12).from;
+  check('at the equator at the equinox it comes up due east, and south of the equator it stands in the north at noon', Math.abs(rise.from - 90) < 2 && Math.abs(rise.height) < 2 && (south < 3 || south > 357),
+    `${rise.from.toFixed(1)} degrees round from north, ${rise.height.toFixed(1)} up; at 35 S in June ${south.toFixed(0)} degrees round`);
+  check('the compass point nearest a direction', Wx.compassOf(0) === 'N' && Wx.compassOf(350) === 'N' && Wx.compassOf(100) === 'E' && Wx.compassOf(200) === 'S' && Wx.compassOf(240) === 'SW' && Wx.compassOf(292) === 'W' && Wx.compassOf(293) === 'NW');
+  // the figures published in the file are used when they agree with its hours, and left when they do not
+  const line = (heat, cool) => `DESIGN CONDITIONS,1,Climate Design Data 2009 ASHRAE Handbook,,Heating,1,${(heat - 2.6).toFixed(1)},${heat.toFixed(1)},-25.1,0.4,-17.5,-22.6,0.5,-15,13.5,-5.6,12.1,-5.5,3.2,320,Cooling,7,10.6,${(cool + 1.5).toFixed(1)},21.7,${cool.toFixed(1)},20.9,27.6,20,23.2,28.4,22.3,26.9`;
+  const pub = Wx.parseEpw(file(line(t99 - 1.4, t1 + 0.8))), ddPub = Wx.designDays(pub);
+  check('published design temperatures in the file, close to its hours: those are used', !!pub.published && near(pub.published.heat, t99 - 1.4, 1e-9) && ddPub.how.published && near(ddPub.heat.tout, t99 - 1.4, 1e-9) && near(ddPub.cool.tout, t1 + 0.8, 1e-9), `${ddPub.heat.tout.toFixed(1)} and ${ddPub.cool.tout.toFixed(1)} C (the hours give ${t99} and ${t1})`);
+  const far = Wx.designDays(Wx.parseEpw(file(line(t99 - 9, t1 + 0.8))));
+  check('published ones far from its hours (a line in another layout): the hours are used', !far.how.published && far.heat.tout === t99 && far.cool.tout === t1);
+  // readings marked as missing, and files that are not weather files
+  const holes = rows.map((r, i) => { const f = r.split(','); if (i % 7 === 0) { f[21] = '999'; f[14] = '9999'; } if (i % 11 === 0) f[7] = '99.9'; if (i === 4000) f[6] = '99.9'; return f.join(','); });
+  const hw = Wx.parseEpw(file(null, holes)), hd = Wx.designDays(hw);
+  check('readings marked as missing are left out, not taken as numbers', hw.n === 8759 && near(hd.heat.wind, 2, 1e-9) && hd.cool.sun === 800 && Math.abs(hd.cool.tout - t1) < 0.11 && hd.cool.rhOut < 60, `${hw.n} hours, ${hd.cool.rhOut.toFixed(0)}% (a missing dew point is taken from the humidity)`);
+  const dark = Wx.designDays(Wx.parseEpw(file(null, rows.map((r) => { const f = r.split(','); f[14] = '9999'; return f.join(','); }))));
+  check('a file with no sun readings leaves the sun as it was set', dark.cool.sun === undefined && dark.cool.sunFrom === undefined && dark.cool.tout === t1);
+  check('a file that is something else, or only part of a year, is turned down in words', /not an EPW/.test(Wx.parseEpw('{"walls": []}').error) && /not an EPW/.test(Wx.parseEpw('').error) && /only 2400 hours/.test(Wx.parseEpw(file(null, rows.slice(0, 2400))).error) && /No hourly/.test(Wx.parseEpw(head().join('\n')).error));
+  // into the report: the outdoor side of both days is replaced, the indoor side and the ventilation are kept
+  const d = Loads.cleanDesign({ heat: { tin: 20 }, cool: { tin: 25, rhIn: 45 }, vent: { kind: 'home' } });
+  Object.assign(d.heat, dd.heat); Object.assign(d.cool, dd.cool); d.place = dd.place;
+  const c = Loads.cleanDesign(d);
+  check('put into the report: outdoors from the file, indoors and the ventilation as they were', c.heat.tout === t99 && c.heat.tin === 20 && c.cool.tout === t1 && c.cool.tin === 25 && c.cool.rhIn === 45 && c.cool.sunFrom === dd.cool.sunFrom && c.vent.kind === 'home' && c.place === 'Testville, XX, USA');
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

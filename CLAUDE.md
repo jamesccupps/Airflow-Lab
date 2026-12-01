@@ -102,7 +102,18 @@ known limit. This file is what to keep in mind when changing or publishing it.
   `sheetSide`; `sheetMost`, `sheetLeast`, `sheetCop` read it). `control` sets what it can give from the weather every
   call (`u.capH`, `u.capC`, `u.mostH`), follows an on-and-off unit start by start at normal speed (`u.run`,
   `u.level`, `u.lag`; `HP_CPH`, `HP_REST`, `HP_START`) and leaves fast-forward to the averaged sum in `heatPumpPower`
-  (`cycleShare`): both are the same two rules, turns and starts, so keep them in step.
+  (`cycleShare`): both are the same two rules, turns and starts, so keep them in step. The thermostat's reading is
+  the sensed air smoothed twice (`u.lag1`, then `u.lag`, each over 3600 / N seconds): once is not enough where a
+  big unit lifts its room's air by degrees at every start (the turns came out a third short). Both are carried
+  across a rebuild (`scene.js` and `scene3.js` copy them from the old unit) and dropped by a long step.
+- The sensor chart's record (`rec` in `app.js`) keeps, for each sensor and quantity, the average over each stretch
+  of time and the lowest and highest in it (`e.temp`, `e.tempLo`, `e.tempHi`, ...): `recGather` runs every step,
+  `recSample` closes a stretch, and thinning joins two neighbours (mean, min, max). Do not go back to keeping
+  instants: a heat pump turning on and off then shows as whichever moments were caught. A sensor's temperature is
+  the air where it sits, or with `d.reads === 'room'` what a real room sensor shows: half air, half the room's
+  surfaces (`S.roomSurfaceT`: the mean of the room's heat store), following over `S.SENSOR_ROOM.tau` seconds
+  (`S.sensorFollow`; the running value is `rec.slow`, moved on in `recGather`). `sensorRead` gives what the sensor
+  shows, `sensorNow` the air. Thermostats and the solver never use the slow reading.
   How a sheet's points are joined is written above `sheetSide`; a new rule there needs a hand sum in check group D11.
 - Fast-forward's `sweep` settles neighbours fast and a whole room's drift slowly: both solvers shift each room
   as a block every few sweeps (`blockCorrect`). Keep it when changing the long step.
@@ -112,6 +123,15 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`wallRsi`, `GLAZING`, `CEILINGS`, `floorU`, `leakArea` / `leakFlow`, the films). When a loss in the model changes,
   change it here too: check group L6 sets the report against the running model, part by part. The design days live
   in `scene.design`, room names in `scene.roomTags` (a point with a name: `S.roomName`, `S.nameRoom`).
+- Ventilation air in the report is `scene.design.vent`: `kind` (a key of `Loads.VENT`), `people` (null: the usual
+  number for that use), `flow` (for an amount that is set), `via` (a key of `Loads.VENT_VIA`) and `keep` (the share
+  of the heat a recovery ventilator hands over). `Loads.ventilation` gives the flow; it is shared to the rooms by
+  floor area and added on top of the leaks. The rates are kept in the standards' own units (CFM a person, CFM per
+  sq ft). `normalize` in `scene.js` keeps `design.vent` and `design.place`; `Loads.cleanDesign` checks the names.
+- `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
+  (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
+  (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds
+  a made-up year in the same layout. L10 is ventilation air.
 - A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
   middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
   `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each

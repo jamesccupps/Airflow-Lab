@@ -59,7 +59,11 @@ draw is sent anywhere.
   the floor plan and in 3D, with a preview of what a click will make; things
   that belong on a wall click onto it. In 3D the air is drawn through the
   rooms, so a plume is a plume.
-- **Measure.** Sensors with a live chart and a CSV file; each room's square
+- **Measure.** Sensors with a live chart and a CSV file. A sensor reads the
+  air itself, or the way a real room sensor does (half the air, half the
+  room's surfaces, a few minutes behind), so the model can be set against
+  real recordings; the chart keeps the average of each stretch of time with
+  a band for how far the reading swung. Each room's square
   feet, CFM, air changes and heat loss; estimated watts and kWh; colours for
   temperature, air speed, humidity, smoke, CO₂ and pressure.
 - **Skip ahead.** Fast-forward covers hours of building time in seconds.
@@ -137,7 +141,14 @@ reading; the **Guide** button explains the rest.
   and the moisture to take out. With it come the load per square foot, the
   supply air that would carry it, and what the heating and cooling you have
   drawn can give on that day. Set the two design days for where the building
-  is; print it or save it as a spreadsheet.
+  is, or drop in a weather file for the place (`.epw`, free for nearly
+  anywhere) and they are worked out from its hours. Print it or save it as a
+  spreadsheet.
+- **Ventilation air.** Outdoor air brought in for the people has its own
+  line in the report: by the head count and the floor area, with the figures
+  of ASHRAE 62.2 for a home and 62.1 for offices, classrooms, meeting rooms,
+  shops and dining rooms, or an amount you set; straight from outdoors, or
+  through a heat or energy recovery ventilator.
 - **Trace a blueprint.** Pick **Blueprint**, choose a picture of the floor
   plan (a scan, a photo, a screenshot of a PDF page), click the two ends of a
   length you know and type it: the picture is then to scale under the drawing,
@@ -163,7 +174,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-320 checks run on every change (`npm test`), among them the energy books of a
+356 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

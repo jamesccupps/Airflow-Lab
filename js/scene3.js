@@ -626,7 +626,7 @@
       }
       u.massG = g * cellVol; u.massCap = cap * cellVol; u.massCells = Int32Array.from(lst);
       const old = prevOut.get(u.id);
-      if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; }
+      if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; u.lag1 = old.lag1; }
     }
     s3.units = units; s3.hunits = hunits; s3.totalPower = totalPower;
     if (s3.hasSmokeSrc) s3.smokeActive = true;

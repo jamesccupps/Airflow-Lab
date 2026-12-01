@@ -31,7 +31,8 @@
       this.draw();
     }
 
-    // d = { t: seconds[], series: [{ name, color, values (SI), dash }], toUser(v), fmt(vSI) -> text with unit,
+    // d = { t: seconds[], series: [{ name, color, values (SI), dash, lo, hi }], toUser(v), fmt(vSI) -> text with unit,
+    //       (lo and hi, where given: the lowest and highest within the stretch of time each reading stands for; drawn as a band)
     //       fmtTime(s), floor (lowest sensible value in user units, or null), minSpan (user units) }
     setData(d) { this.data = d; this.draw(); }
 
@@ -43,7 +44,10 @@
       if (!d || d.t.length < 2 || !d.series.length) return hide();
       const n = d.t.length, toU = d.toUser;
       let lo = Infinity, hi = -Infinity;
-      for (const s of d.series) for (let i = 0; i < n; i++) { const v = s.values[i]; if (v === v) { const q = toU(v); if (q < lo) lo = q; if (q > hi) hi = q; } }
+      for (const s of d.series) for (let i = 0; i < n; i++) {
+        const v = s.values[i]; if (v === v) { const q = toU(v); if (q < lo) lo = q; if (q > hi) hi = q; }
+        if (s.lo && s.hi) { const a = s.lo[i], b = s.hi[i]; if (a === a && b === b) { const qa = toU(a), qb = toU(b); if (qa < lo) lo = qa; if (qb > hi) hi = qb; } }
+      }
       if (!(hi >= lo)) return hide();
       if (hi - lo < d.minSpan) { const mid = (hi + lo) / 2; lo = mid - d.minSpan / 2; hi = mid + d.minSpan / 2; }
       const pad = (hi - lo) * 0.1; lo -= pad; hi += pad;
@@ -79,6 +83,28 @@
       // lines
       const stride = Math.max(1, Math.floor(n / ((R - L) * 2)));
       const ends = [];
+      // the band a reading swung through within its stretch of time, behind the lines (nothing to see where it held still)
+      for (const s of d.series) {
+        if (!s.lo || !s.hi) continue;
+        let seg = [];
+        const flush = () => {
+          if (seg.length > 1 && seg.some((p) => Math.abs(p[1] - p[2]) > 1.5)) {
+            ctx.beginPath(); ctx.moveTo(seg[0][0], seg[0][1]);
+            for (let k = 1; k < seg.length; k++) ctx.lineTo(seg[k][0], seg[k][1]);
+            for (let k = seg.length - 1; k >= 0; k--) ctx.lineTo(seg[k][0], seg[k][2]);
+            ctx.closePath(); ctx.globalAlpha = 0.2; ctx.fillStyle = s.color; ctx.fill(); ctx.globalAlpha = 1;
+          }
+          seg = [];
+        };
+        for (let i = 0; i < n; i += stride) {
+          // (with a stride, the band takes in every reading the stride passes over)
+          let a = Infinity, b = -Infinity;
+          for (let k = i; k < Math.min(n, i + stride); k++) { const x = s.lo[k], y = s.hi[k]; if (x === x && x < a) a = x; if (y === y && y > b) b = y; }
+          if (!(b >= a)) { flush(); continue; }
+          seg.push([X(d.t[i]), Y(toU(b)), Y(toU(a))]);
+        }
+        flush();
+      }
       ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       for (const s of d.series) {
         ctx.strokeStyle = s.color; ctx.setLineDash(s.dash ? [6, 5] : []);
@@ -133,7 +159,9 @@
       for (const s of d.series) {
         const v = s.values[idx], row = document.createElement('div'); row.className = 'ct-row';
         const key = document.createElement('i'); key.style.borderTopColor = s.color; if (s.dash) key.style.borderTopStyle = 'dashed';
-        const val = document.createElement('b'); val.textContent = v === v ? d.fmt(v) : '–';
+        const val = document.createElement('b'), a = s.lo ? s.lo[idx] : NaN, b = s.hi ? s.hi[idx] : NaN;
+        // (the range within that stretch of time, where it is wide enough to read differently)
+        val.textContent = v === v ? d.fmt(v) + (a === a && b === b && d.fmt(a) !== d.fmt(b) ? '  (' + d.fmt(a) + ' to ' + d.fmt(b) + ')' : '') : '–';
         const name = document.createElement('span'); name.textContent = s.name;
         row.append(key, val, name); tip.append(row);
       }

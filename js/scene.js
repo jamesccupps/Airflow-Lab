@@ -120,6 +120,26 @@
     sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
   };
   const MAX_SENSORS = 8;
+  // What a sensor's temperature is. 'air': the air where it sits, at once (a fast bare probe). 'room': what a real
+  // room sensor on a wall or a shelf shows. Such a sensor is warmed and cooled about as much by the surfaces it
+  // sees as by the air around it (the usual figure for still room air: half and half), and its own body takes
+  // minutes to follow: so a room whose air jumps several degrees each time a heat pump starts shows a swing a
+  // third as big on it, a few minutes late. The surfaces are the room's heat store (its mean temperature).
+  const SENSOR_READS = { air: 'The air itself, at once', room: 'Like a room sensor: air and surfaces, minutes behind' };
+  const SENSOR_ROOM = { air: 0.5, tau: 300 };      // the air's share of the reading; seconds its body takes to follow
+  // the next reading of a room sensor that showed `prev` (null: none yet), dt seconds on, in air at `air` with surfaces at `surf`
+  function sensorFollow(prev, air, surf, dt) {
+    const target = surf == null || surf !== surf ? air : SENSOR_ROOM.air * air + (1 - SENSOR_ROOM.air) * surf;
+    return prev == null || prev !== prev ? target : prev + (target - prev) * (1 - Math.exp(-Math.max(0, dt) / SENSOR_ROOM.tau));
+  }
+  // the mean temperature of the surfaces (the heat store) of the room that cell c is in; null where the room stores nothing
+  function roomSurfaceT(sim, c) {
+    const r = c >= 0 && sim.roomOf ? sim.roomOf[c] : -1, cells = r >= 0 && sim.rooms ? sim.rooms[r] : null;
+    if (!cells || !sim.massH || !sim.Tm) return null;
+    let s = 0, n = 0;
+    for (let k = 0; k < cells.length; k++) { const q = cells[k]; if (sim.massH[q] > 0) { s += sim.Tm[q]; n++; } }
+    return n ? s / n : null;
+  }
 
   // Everyday things by name. Each is one of the kinds above with its own size, settings, height and
   // looks: a bath fan is an exhaust in the ceiling, a range hood an exhaust over the range, a shower a
@@ -1088,7 +1108,7 @@
       if (u.room >= 0) u.heatCap = AIR.rhoCp * sim.rooms[u.room].length * dx * dx * sim.depth;   // J/K of the air it conditions
     }
     // carry over what each thermostat has learned about its room
-    for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; } }
+    for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; u.lag1 = old.lag1; } }
     sim.units = units;
     for (const hu of hunits) { const c = sim.cellAt(hu.x, hu.y); hu.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1; }
     sim.hunits = hunits;
@@ -1396,12 +1416,16 @@
       let out;
       if (hp && hp.cycle && !long) {
         // On and off, start by start (see HP_CPH above). The thermostat goes by a reading that follows the room
-        // slowly (as its own body does: over one turn's length), so that the room's swing with every run does not
-        // chop the turns short. What the room asks for is reckoned from it as the plain rule below does: all the
-        // unit has at 1 K from the set point. That, over what it gives while running, is the share X of the time it
-        // is needed; a run then lasts 900 / (N (1 - X)) seconds and a rest 900 / (N X).
-        const now = sim.time, was = u.run || 0;
-        u.lag = u.lag == null || u.lag !== u.lag ? u.sense : u.lag + (u.sense - u.lag) * (1 - Math.exp(-dt * hp.cph / 3600));
+        // slowly, so that the room's swing with every run does not chop the turns short: the air it senses is
+        // smoothed twice over, each time over one turn's length (u.lag1, then u.lag). Smoothed once, a room whose
+        // air jumps several degrees when a big unit starts still moved the reading within each turn, and the
+        // turns came out a third shorter than the rule's; twice, a turn's swing reaches it forty times smaller.
+        // What the room asks for is reckoned from it as the plain rule below does: all the unit has at 1 K from
+        // the set point. That, over what it gives while running, is the share X of the time it is needed; a run
+        // then lasts 900 / (N (1 - X)) seconds and a rest 900 / (N X).
+        const now = sim.time, was = u.run || 0, follow = 1 - Math.exp(-dt * hp.cph / 3600);
+        u.lag1 = u.lag1 == null || u.lag1 !== u.lag1 ? u.sense : u.lag1 + (u.sense - u.lag1) * follow;
+        u.lag = u.lag == null || u.lag !== u.lag ? u.lag1 : u.lag + (u.lag1 - u.lag) * follow;
         let f = u.setpoint - u.lag;
         if (f > 1) f = 1; else if (f < -1) f = -1;
         if (f > 0 ? u.mode === 'cool' : u.mode === 'heat') f = 0;
@@ -1461,7 +1485,7 @@
         }
         if (out > capH) out = capH; else if (out < -capC) out = -capC;
         if (u.mode === 'heat' && out < 0) out = 0; else if (u.mode === 'cool' && out > 0) out = 0;
-        u.level = null; u.run = 0; u.lag = null;       // (an on-and-off unit: over a long step its starts are not followed one by one)
+        u.level = null; u.run = 0; u.lag = null; u.lag1 = null;       // (an on-and-off unit: over a long step its starts are not followed one by one)
       } else {
         let frac = u.setpoint - u.sense;
         if (frac > 1) frac = 1; else if (frac < -1) frac = -1;
@@ -1679,8 +1703,8 @@
   //     loss in their own on-and-off test (six minutes on in every thirty, a quarter loss coefficient: a
   //     fifth less heat per watt than running steadily): 72.5 s. With N = 3 these two rules together give
   //     the standards' straight line to within 3% at every load (check group D12).
-  // At normal speed every start is followed (control, below): there the room's own swing with each run
-  // reaches the thermostat a little, so runs come out somewhat shorter than the rule's. Over a stretch of
+  // At normal speed every start is followed (control, below), by a thermostat reading smoothed enough that
+  // the room's own swing with each run hardly reaches it, so the turns keep to the rule. Over a stretch of
   // time (fast-forward) the same two rules give the share of the time it runs and so its electricity: heatPumpPower.
   const HP_CPH = 3, HP_REST = 180, HP_START = 72.5, HP_IDLE = 0.02;
   // of the heat a run would give at its level, the share that reaches the air: a run of t seconds
@@ -2005,6 +2029,7 @@
       if (d.kind === 'sensor') {
         if (out.devices.filter((x) => x.kind === 'sensor').length >= MAX_SENSORS) continue;
         nd.name = String(d.name || 'S').slice(0, 16); nd.slot = num(d.slot, 0, 0, MAX_SENSORS - 1) | 0;
+        if (d.reads === 'room') nd.reads = 'room';      // (see SENSOR_READS)
       }
       out.devices.push(nd);
     }
@@ -2046,6 +2071,10 @@
       const pick = (o, keys) => { const r = {}; for (const k of keys) if (o && Number.isFinite(+o[k]) && o[k] !== null && o[k] !== '') r[k] = num(o[k], 0, -100, 2000); return r; };
       out.design = { heat: pick(s.design.heat, ['tout', 'tin', 'wind']), cool: pick(s.design.cool, ['tout', 'tin', 'rhOut', 'rhIn', 'wind', 'sun', 'sunHeight']) };
       if (s.design.cool && COMPASS[s.design.cool.sunFrom] != null) out.design.cool.sunFrom = s.design.cool.sunFrom;
+      // ventilation air (loads.js checks the names) and the place a weather file gave the design days for
+      const v = s.design.vent;
+      if (v && typeof v === 'object') { out.design.vent = pick(v, ['people', 'flow', 'keep']); for (const k of ['kind', 'via']) if (typeof v[k] === 'string' && /^[a-z]{1,12}$/.test(v[k])) out.design.vent[k] = v[k]; }
+      if (typeof s.design.place === 'string' && s.design.place) out.design.place = s.design.place.slice(0, 80);
     }
     out.seq = seq;
     return out;
@@ -2396,6 +2425,7 @@
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,
+    SENSOR_READS, SENSOR_ROOM, sensorFollow, roomSurfaceT,
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,

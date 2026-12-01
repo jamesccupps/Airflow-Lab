@@ -1,7 +1,7 @@
 // Airflow Lab: wires the simulation, the editor, the chart and the panels together.
 (function () {
   'use strict';
-  const S = window.AirScene, S3 = window.AirScene3, Loads = window.AirLoads, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
+  const S = window.AirScene, S3 = window.AirScene3, Loads = window.AirLoads, WxFile = window.AirWeatherFile, DT = S.SIM_DT, PALETTE = window.AirChart.PALETTE;
   const $ = (id) => document.getElementById(id);
   const BUDGET_MS = 11;                 // simulation time allowed per frame
   const STORE_KEY = 'airflowlab.scene.v1', PREF_KEY = 'airflowlab.prefs.v2', GUIDE_KEY = 'airflowlab.guideSeen.v2';
@@ -149,10 +149,38 @@
   }).observe($('dockBody'));
 
   // --- recording sensor readings ----------------------------------------------
-  const rec = { interval: 0.5, next: 0, t: [], data: new Map(), room: [], out: [], lastDraw: 0 };
-  function recReset() { rec.interval = 0.5; rec.next = 0; rec.t = []; rec.data = new Map(); rec.room = []; rec.out = []; energyJ = 0; chartRefresh(true); }
+  // What the chart keeps. Each kept reading stands for a stretch of time (half a second at first, longer as a run
+  // gets long): it is the AVERAGE over that stretch, with the lowest and highest in it kept beside it (e.tempLo,
+  // e.tempHi and so on), so something that swings faster than the readings are kept (a heat pump turning on and
+  // off) still shows as a band, not as whichever instants happened to be caught.
+  const rec = { interval: 0.5, next: 0, t: [], data: new Map(), room: [], out: [], lastDraw: 0, acc: new Map(), accAt: null, slow: new Map() };
+  function recReset() { rec.interval = 0.5; rec.next = 0; rec.t = []; rec.data = new Map(); rec.room = []; rec.out = []; rec.acc = new Map(); rec.accAt = null; rec.slow = new Map(); energyJ = 0; chartRefresh(true); }
+  // every step: add what each sensor reads now to the stretch being gathered, weighted by the time since the last look
+  function recGather() {
+    const now = state.sim.time, w = rec.accAt == null ? 0 : Math.max(0, now - rec.accAt);
+    rec.accAt = now;
+    for (const d of sensors()) {
+      // a room sensor's own temperature moves on by the time that has passed
+      if (d.reads === 'room' && !S.inAttic(state.scene, d)) rec.slow.set(d.id, S.sensorFollow(rec.slow.get(d.id), sensorNow(d, 'temp'), sensorSurface(d), w));
+      let a = rec.acc.get(d.id);
+      if (!a) { a = {}; for (const q of QS) a[q] = { s: 0, w: 0, lo: Infinity, hi: -Infinity }; rec.acc.set(d.id, a); }
+      for (const q of QS) { const v = sensorRead(d, q); if (v !== v) continue; const g = a[q]; g.s += v * w; g.w += w; if (v < g.lo) g.lo = v; if (v > g.hi) g.hi = v; }
+    }
+  }
   const sensors = () => state.scene.devices.filter((d) => d.kind === 'sensor').sort((a, b) => a.slot - b.slot);
+  // What a sensor shows: the air where it sits, or for one set to read like a room sensor, its slower temperature
+  // (rec.slow, kept up to date while the model runs; see S.SENSOR_READS).
   function sensorRead(d, q) {
+    if (q === 'temp' && d.reads === 'room' && !S.inAttic(state.scene, d)) { const v = rec.slow.get(d.id); return v != null && v === v ? v : S.sensorFollow(null, sensorNow(d, q), sensorSurface(d), 0); }
+    return sensorNow(d, q);
+  }
+  // the surfaces of the room a sensor is in (their mean temperature), or null
+  function sensorSurface(d) {
+    const sim = state.sim, s3 = state.sim3;
+    if (s3) { const sp = S.deviceSpan(d, s3.nzR * s3.h); return S.roomSurfaceT(s3, s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2)); }
+    return S.roomSurfaceT(sim, sim.cellAt(d.x, d.y));
+  }
+  function sensorNow(d, q) {
     const sim = state.sim, s3 = state.sim3;
     const read3 = (c) => (q === 'temp' ? s3.T[c] : q === 'rh' ? 100 * psy.rhOf(s3.T[c], s3.hum[c]) : q === 'speed' ? s3.spd[c] : q === 'co2' ? 420 + s3.co2[c] : s3.smoke[c]);
     if (S.inAttic(state.scene, d)) {
@@ -188,23 +216,30 @@
     rec.t.push(state.sim.time);
     for (const d of list) {
       let e = rec.data.get(d.id);
-      if (!e) { e = {}; for (const q of QS) e[q] = new Array(rec.t.length - 1).fill(NaN); rec.data.set(d.id, e); }
-      for (const q of QS) e[q].push(sensorRead(d, q));
+      if (!e) { e = {}; for (const q of QS) for (const k of [q, q + 'Lo', q + 'Hi']) e[k] = new Array(rec.t.length - 1).fill(NaN); rec.data.set(d.id, e); }
+      const a = rec.acc.get(d.id);
+      for (const q of QS) {
+        const now = sensorRead(d, q), g = a && a[q];
+        if (g && g.hi >= g.lo) { e[q].push(g.w > 0 ? g.s / g.w : now); e[q + 'Lo'].push(g.lo); e[q + 'Hi'].push(g.hi); }
+        else { e[q].push(now); e[q + 'Lo'].push(now); e[q + 'Hi'].push(now); }
+      }
     }
+    rec.acc = new Map();
     for (const id of rec.data.keys()) if (!list.some((d) => d.id === id)) rec.data.delete(id);
     const avg = roomAverage(state.sim);
     rec.room.push(avg.enclosed ? avg.value : NaN);
     rec.out.push(state.sim.tout);
-    if (rec.t.length > 2400) {   // long run: keep every other reading and sample half as often
+    if (rec.t.length > 2400) {   // long run: two neighbouring readings become one that stands for both, and readings are kept half as often
       const half = (a) => a.filter((_, i) => i % 2 === 0);
+      const pair = (a, how) => { const out = []; for (let i = 0; i < a.length; i += 2) { const x = a[i], y = i + 1 < a.length ? a[i + 1] : NaN; out.push(x !== x ? y : y !== y ? x : how(x, y)); } return out; };
       rec.t = half(rec.t); rec.room = half(rec.room); rec.out = half(rec.out);
-      for (const e of rec.data.values()) for (const q of QS) e[q] = half(e[q]);
+      for (const e of rec.data.values()) for (const q of QS) { e[q] = pair(e[q], (x, y) => (x + y) / 2); e[q + 'Lo'] = pair(e[q + 'Lo'], Math.min); e[q + 'Hi'] = pair(e[q + 'Hi'], Math.max); }
       rec.interval *= 2;
     }
   }
   function chartSeries() {
     const q = state.chartQ, out = [];
-    for (const d of sensors()) { const e = rec.data.get(d.id); if (e) out.push({ name: d.name, color: PALETTE[d.slot % PALETTE.length], values: e[q], id: d.id }); }
+    for (const d of sensors()) { const e = rec.data.get(d.id); if (e) out.push({ name: d.name, color: PALETTE[d.slot % PALETTE.length], values: e[q], lo: e[q + 'Lo'], hi: e[q + 'Hi'], id: d.id }); }
     if (q === 'temp' && out.length && rec.room.some((v) => v === v)) out.push({ name: 'Rooms', color: '#c3c2b7', values: rec.room, dash: true });
     // when the weather changes through the run, the outdoor air is worth seeing beside the rooms
     if (q === 'temp' && out.length && (state.scene.env.weather || {}).mode !== 'steady') out.push({ name: 'Outdoors', color: '#7f8c9b', values: rec.out, dash: true });
@@ -1301,6 +1336,9 @@
     if (obj.kind === 'sensor') {
       textField(body, 'Name', obj.name, (v) => { if (v) { obj.name = v; commit(); } else renderSel(); });
       heightField();
+      selectField(body, { label: 'Its temperature is', wide: true, value: obj.reads === 'room' ? 'room' : 'air', options: Object.keys(S.SENSOR_READS).map((k) => [k, S.SENSOR_READS[k]]),
+        onChange: (v) => { if (v === 'room') obj.reads = 'room'; else delete obj.reads; rec.slow.delete(obj.id); commit(); } });
+      if (obj.reads === 'room') body.append(el('p', 'hintline', 'What a real sensor on a wall or a shelf shows: half the air around it and half the room\'s surfaces, about five minutes behind. Use it to set the model against recordings from real sensors; the air itself moves faster and further.'));
       const set = liveBox(body, 'Reading right now', [['Temperature', 'temp'], ['Air speed', 'speed'], ['Humidity', 'rh'], ['Dew point', 'dew'], ['CO₂', 'co2'], ['Smoke', 'smoke']]);
       liveSel = () => {
         const g = getSelected(); if (!g) return;
@@ -2039,6 +2077,15 @@
     const sunConv = () => (us() ? { unit: 'BTU/h·ft²', to: (w) => w / 3.15459, from: (v) => v * 3.15459, step: 10, d: 0 } : plain('W/m²', 50, 0));
     // the design days
     body.append(el('p', 'small', 'Worked out from the drawing by hand sums (areas × how well each part insulates × the temperature difference), with the same figures the moving model uses. Set the two design days for where the building is: the coldest and the hottest weather it should be sized for.'));
+    {
+      const row = el('div', 'loads-from');
+      const btn = el('button', 'btn', 'Take them from a weather file'); btn.type = 'button'; btn.id = 'loadsWx';
+      btn.title = 'Choose a weather file (.epw): a year of hourly weather for a place. The design days are worked out from its hours.';
+      btn.addEventListener('click', () => $('wxInput').click());
+      row.append(btn, el('span', 'small', D.place ? 'Started from the weather file for ' + D.place + '. Any of them can still be changed.'
+        : 'A weather file (.epw) holds a year of hourly weather for one place. They are free for nearly anywhere (climate.onebuilding.org has them). Dropping the file on this window works too.'));
+      body.append(row);
+    }
     body.append(el('h2', null, 'Winter design day'));
     const dw = el('div', 'loads-design'); body.append(dw);
     field(dw, 'heat', 'tout', 'Outdoors', CONV.temp(), -50, 20); field(dw, 'heat', 'tin', 'Indoors', CONV.temp(), 5, 30); field(dw, 'heat', 'wind', 'Wind', CONV.wind(), 0, 20);
@@ -2049,6 +2096,32 @@
     field(ds, 'cool', 'wind', 'Wind', CONV.wind(), 0, 20); field(ds, 'cool', 'sun', 'Sun, full strength', sunConv(), 0, 1200);
     selectField(ds, { label: 'Sun from', value: D.cool.sunFrom, options: Object.keys(S.COMPASS).map((k) => [k, k]), onChange: (v) => set('cool', 'sunFrom', v) });
     field(ds, 'cool', 'sunHeight', 'Sun, height in the sky', plain('°', 5, 0), 3, 87);
+    // outdoor air brought in on purpose
+    {
+      const V = rep.vent, setV = (key, v) => { const d = Loads.cleanDesign(sc.design); d.vent[key] = v; sc.design = d; commit(); };
+      body.append(el('h2', null, 'Outdoor air for ventilation'));
+      const dv = el('div', 'loads-design'); body.append(dv);
+      selectField(dv, { label: 'How much', wide: true, value: V.kind, options: Object.keys(Loads.VENT).map((k) => [k, Loads.VENT[k].label]), onChange: (v) => { const d = Loads.cleanDesign(sc.design); d.vent.kind = v; d.vent.people = null; sc.design = d; commit(); } }).querySelector('select').dataset.k = 'ventkind';
+      if (V.person) numField(dv, { label: 'People', unit: '', step: 1, digits: 0, value: Math.round(V.people), min: 0, max: 2000, onChange: (v, final) => { if (final) setV('people', v); } }).querySelector('input').dataset.k = 'ventpeople';
+      if (V.kind === 'set') numField(dv, { label: 'Amount', conv: CONV.flow(), value: D.vent.flow, min: 0, max: 50, onChange: (v, final) => { if (final) setV('flow', v); } }).querySelector('input').dataset.k = 'ventflow';
+      if (V.kind !== 'none') {
+        selectField(dv, { label: 'Brought in', wide: true, value: D.vent.via, options: Object.keys(Loads.VENT_VIA).map((k) => [k, Loads.VENT_VIA[k].label]), onChange: (v) => setV('via', v) }).querySelector('select').dataset.k = 'ventvia';
+        if (Loads.VENT_VIA[D.vent.via].heat) numField(dv, { label: 'Heat it hands over', unit: '%', step: 5, digits: 0, value: Math.round(D.vent.keep * 100), min: 0, max: 95, onChange: (v, final) => { if (final) setV('keep', v / 100); } }).querySelector('input').dataset.k = 'ventkeep';
+      }
+      const p = el('p', 'small'), cfm = (q) => commas(CONV.flow().to(q)) + ' ' + CONV.flow().unit, areaText = us() ? commas(V.area * 10.7639) + ' sq ft' : V.area.toFixed(0) + ' m²';
+      const people = (n) => (Math.round(n) === 1 ? '1 person' : commas(Math.round(n)) + ' people');
+      if (V.kind === 'none') p.textContent = 'None is counted: the only outdoor air in the sums is what leaks in. A building where people live or work needs outdoor air brought in on purpose; choose what it is used for and it gets its own column below.';
+      else if (V.kind === 'set') p.textContent = cfm(V.flow) + ' of outdoor air, shared out to the rooms by their floor area and counted on top of the air leaks.';
+      else {
+        const rate = us() ? V.person + ' CFM a person and ' + V.perArea + ' CFM per sq ft' : (V.person * 0.4719474).toFixed(1) + ' L/s a person and ' + (V.perArea * 5.08).toFixed(2) + ' L/s per m²';
+        const who = V.own ? people(V.people) + ' (the number set here)' : V.kind === 'home' ? people(V.people) + ' (' + (V.bedrooms ? (V.bedrooms === 1 ? 'the 1 room named as a bedroom' : 'the ' + V.bedrooms + ' rooms named as bedrooms') : 'no room is named as a bedroom yet, so one is taken') + ', plus one)'
+          : people(V.people) + ' (the usual ' + Loads.VENT[V.kind].density + ' for each 1,000 sq ft of this use)';
+        p.textContent = cfm(V.flow) + ' of outdoor air: ' + rate + ', for ' + who + ' and ' + areaText + ' of floor. It is shared out to the rooms by their floor area and counted on top of the air leaks.'
+          + (V.own ? '' : ' Type a number of people to use your own.');
+        if (V.own) { const back = el('button', 'linkish', 'Use the usual number'); back.type = 'button'; back.addEventListener('click', () => setV('people', null)); p.append(' ', back); }
+      }
+      body.append(p);
+    }
     // the two tables
     const hu = us() ? 'BTU/h' : 'W', k = us() ? 3.412142 : 1, round = us() ? 10 : 1;
     const heat = (w) => commas(Math.round(w * k / round) * round), flow = (q) => commas(CONV.flow().to(q));
@@ -2072,7 +2145,7 @@
       wrap.append(t); body.append(wrap);
     };
     const part = (key, label) => ({ label, get: (n, a, L) => heat(L[key]) });
-    const shared = [part('walls', 'Walls'), part('windows', 'Windows'), part('doors', 'Doors'), part('ceiling', 'Ceiling'), part('floor', 'Floor'), part('leaks', 'Air leaks')];
+    const shared = [part('walls', 'Walls'), part('windows', 'Windows'), part('doors', 'Doors'), part('ceiling', 'Ceiling'), part('floor', 'Floor'), part('leaks', 'Air leaks'), part('vent', 'Ventilation air')];
     const first = [{ label: 'Room', get: (n) => n }, { label: 'Floor, ' + (us() ? 'sq ft' : 'm²'), get: (n, a) => (us() ? commas(a * 10.7639) : a.toFixed(1)) }];
     const last = (what) => [{ label: 'Load, ' + hu, main: true, get: (n, a, L) => heat(L.total) }, { label: (us() ? 'BTU/h per sq ft' : 'W per m²'), get: (n, a, L) => per(L.total, a) },
       { label: 'Air to carry it, ' + CONV.flow().unit, get: (n, a, L) => flow(L.flow) }, { label: what + ' there can give, ' + hu, get: (n, a, L, can) => (can > 0 ? heat(can) : '–'), warn: (L, can) => can > 0 && can < 0.98 * L.total }];
@@ -2095,8 +2168,32 @@
     for (const n of rep.notes) body.append(el('p', 'small', '• ' + n));
     body.append(el('p', 'small', '"Air to carry it" is the supply air that brings that much heat at ' + (us() ? '30 °F' : '17 °C') + ' above the room (heating) or takes it away at ' + (us() ? '20 °F' : '11 °C') + ' below it (cooling). '
       + 'A heat pump set from its data sheet is counted at what its sheet says it gives at the design temperature; an air handler is counted in the room it stands in. '
+      + 'Ventilation air is taken as coming to every room, with as much going out again, so it adds to the air leaks rather than taking their place. '
       + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses. Press Play to see the same building as moving air.'));
     if (keep) { const n = body.querySelector('[data-k="' + keep + '"]'); if (n) n.focus(); }
+  }
+  // A weather file chosen or dropped: the design days are worked out of its hours and put in the report.
+  function designFromFile(file) {
+    if (!file) return;
+    if (file.size > 40e6) { toast('That file is too big to be a weather file.', 5000); return; }
+    const rd = new FileReader();
+    rd.onerror = () => toast('That file could not be read.', 5000);
+    rd.onload = () => {
+      const text = String(rd.result);
+      if (!/^\s*LOCATION\s*,/i.test(text.slice(0, 200))) {
+        toast(/\.zip$/i.test(file.name) || text.startsWith('PK') ? 'That is a zip file. Open it and choose the file ending in .epw that is inside.' : 'That is not an EPW weather file. Choose the file ending in .epw.', 7000);
+        return;
+      }
+      const wx = WxFile.parseEpw(text);
+      if (wx.error) { toast(wx.error, 7000); return; }
+      const dd = WxFile.designDays(wx), d = Loads.cleanDesign(state.scene.design);
+      Object.assign(d.heat, dd.heat); Object.assign(d.cool, dd.cool); d.place = dd.place;
+      state.scene.design = Loads.cleanDesign(d);
+      commit(); showLoads(true);
+      const f = state.scene.design;
+      toast('Design days for ' + dd.place + ': ' + fmt.temp(f.heat.tout, 0) + ' in winter, ' + fmt.temp(f.cool.tout, 0) + ' and ' + Math.round(f.cool.rhOut) + '% in summer (' + (dd.how.published ? 'the figures published in the file' : 'worked out from its ' + commas(dd.how.hours) + ' hours') + ').', 9000);
+    };
+    rd.readAsText(file);
   }
   function showLoads(show) {
     $('loads').hidden = !show;
@@ -2382,7 +2479,7 @@
     if (state.playing) {
       S.applyWeather(state.scene, sim);   // the weather for this moment of the run
       const t0 = performance.now(), tStart = sim.time;
-      const sample = () => { if (sim.time + 1e-9 >= rec.next) { recSample(); rec.next = sim.time + rec.interval; } };
+      const sample = () => { recGather(); if (sim.time + 1e-9 >= rec.next) { recSample(); rec.next = sim.time + rec.interval; } };
       const s3 = state.sim3;
       if (s3 && state.ff) {
         // fast-forward in 3D air: the same cycle as the flat model's, with the 3D solver
@@ -2468,7 +2565,7 @@
 
   // --- wiring ----------------------------------------------------------------
   const app = {
-    state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected,
+    state, renderer, fmt, toWorld, fitView, zoomAt, commit, markDirty, undo, redo, select, getSelected, rec, sensorRead,
     removeItem, removeSelected, toggleSelected, duplicateSelected, nudgeSelected, rotateSelected, canAddSensor,
     picked, isPicked, itemOf, pickMany, togglePick, pickBox, selectAll, copySelected, cutSelected, pasteClip,
     setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,
@@ -2515,8 +2612,11 @@
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (!f) return;
     e.preventDefault();
-    if (/^image\//.test(f.type) || /pdf/i.test(f.type)) newBlueprint(f); else openFile(f);
+    if (/\.epw$/i.test(f.name)) designFromFile(f); else if (/^image\//.test(f.type) || /pdf/i.test(f.type)) newBlueprint(f); else openFile(f);
   });
+  $('wxInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) designFromFile(f); e.target.value = ''; });
+  $('loads').addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault(); });
+  $('loads').addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (!f) return; e.preventDefault(); designFromFile(f); });
   const exSel = $('examples');
   { const o = el('option', null, 'Examples…'); o.value = ''; exSel.append(o); }
   for (const ex of S.EXAMPLES) { if (ex.hidden) continue; const o = el('option', null, ex.label); o.value = ex.id; exSel.append(o); }

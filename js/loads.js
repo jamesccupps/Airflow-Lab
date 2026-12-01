@@ -14,6 +14,9 @@
 //   - Air leaks: the blower-door size of the building and the LBL model for the design temperatures and wind, shared
 //     out to the rooms by their length of outside wall, as the simulation shares it; with a crawl space or
 //     basement, the part that comes up through the floor arrives warmer. Fans that send air outdoors add by squares.
+//   - Ventilation air: outdoor air brought in on purpose, by the people and the floor area (the figures of ASHRAE
+//     62.2 for a home, 62.1 for the rest) or an amount that is set; shared out to the rooms by floor area and
+//     counted on top of the leaks. A heat recovery ventilator hands over a share of its heat (an ERV, moisture too).
 //   - Summer only: sun through each window and on each wall by which way it faces (the sun's strength, direction
 //     and height as given), heat from the people and equipment that are switched on, and the moisture the leaks
 //     and the people bring (the latent load).
@@ -34,17 +37,55 @@
     cool: { tout: 35, tin: 23.889, rhOut: 50, rhIn: 50, wind: 3.35, sun: 850, sunFrom: 'W', sunHeight: 45 },
     supplyHeat: 16.667, supplyCool: 11.111,      // K between supply air and room air (30 F heating, 20 F cooling)
   };
+  // Outdoor air brought in on purpose, for the people (ventilation). How much, by what the building is used for:
+  // so much a person plus so much for each bit of floor, the two figures of ASHRAE 62.2 (homes) and of the
+  // breathing-zone rates of ASHRAE 62.1 (the rest), in the units the standards give them in: CFM a person, CFM per
+  // sq ft, and where no head count is given, people per 1000 sq ft. A home's head count is its bedrooms plus one.
+  const CFM = 4.719474e-4, FT2 = 0.09290304;      // m3/s in a CFM, m2 in a sq ft
+  const VENT = {
+    none: { label: 'None' },
+    home: { label: 'A home (ASHRAE 62.2)', person: 7.5, area: 0.03 },
+    office: { label: 'Offices (ASHRAE 62.1)', person: 5, area: 0.06, density: 5 },
+    meeting: { label: 'Meeting rooms (ASHRAE 62.1)', person: 5, area: 0.06, density: 50 },
+    classroom: { label: 'Classrooms (ASHRAE 62.1)', person: 10, area: 0.12, density: 35 },
+    shop: { label: 'Shops (ASHRAE 62.1)', person: 7.5, area: 0.12, density: 15 },
+    dining: { label: 'Dining rooms (ASHRAE 62.1)', person: 7.5, area: 0.18, density: 70 },
+    set: { label: 'An amount I set' },
+  };
+  // How it comes in: straight from outdoors, or past the air going out, which hands over part of its heat (HRV)
+  // and, with an ERV, part of its moisture too.
+  const VENT_VIA = {
+    straight: { label: 'Straight from outdoors' },
+    hrv: { label: 'Through a heat recovery ventilator (HRV)', heat: true },
+    erv: { label: 'Through an energy recovery ventilator (ERV)', heat: true, moist: 0.5 },
+  };
   const num = (v, d, lo, hi) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.max(lo, Math.min(hi, +v)) : d);
   function cleanDesign(d) {
     d = d && typeof d === 'object' ? d : {};
-    const h = d.heat || {}, c = d.cool || {}, D = DEFAULTS;
+    const h = d.heat || {}, c = d.cool || {}, v = d.vent || {}, D = DEFAULTS;
     return {
       heat: { tout: num(h.tout, D.heat.tout, -60, 30), tin: num(h.tin, D.heat.tin, 0, 35), wind: num(h.wind, D.heat.wind, 0, 20) },
       cool: {
         tout: num(c.tout, D.cool.tout, 0, 60), tin: num(c.tin, D.cool.tin, 10, 35), rhOut: num(c.rhOut, D.cool.rhOut, 1, 100), rhIn: num(c.rhIn, D.cool.rhIn, 10, 90),
         wind: num(c.wind, D.cool.wind, 0, 20), sun: num(c.sun, D.cool.sun, 0, 1200), sunFrom: S.COMPASS[c.sunFrom] != null ? c.sunFrom : D.cool.sunFrom, sunHeight: num(c.sunHeight, D.cool.sunHeight, 3, 87),
       },
+      // people: null means the usual number for that use; flow (m3/s) is for 'An amount I set'; keep: the share of the heat a recovery ventilator hands over
+      vent: { kind: VENT[v.kind] ? v.kind : 'none', people: num(v.people, null, 0, 2000), flow: num(v.flow, 0, 0, 50), via: VENT_VIA[v.via] ? v.via : 'straight', keep: num(v.keep, 0.7, 0, 0.95) },
+      place: typeof d.place === 'string' ? d.place.slice(0, 80) : '',      // where the design days were taken from, when a weather file gave them
     };
+  }
+
+  // The outdoor air for ventilation: how much, for how many people, and what a recovery ventilator keeps.
+  // rooms as takeoff gives them.
+  function ventilation(rooms, D) {
+    const v = D.vent, def = VENT[v.kind] || VENT.none, via = VENT_VIA[v.via] || VENT_VIA.straight;
+    const area = rooms.reduce((a, r) => a + r.area, 0), bedrooms = rooms.filter((r) => /bed/i.test(r.name)).length;
+    const usual = v.kind === 'home' ? Math.max(1, bedrooms) + 1 : def.density ? Math.max(1, Math.round(def.density * area / (1000 * FT2))) : 0;      // (whole people, and at least one)
+    const people = def.person && v.people != null ? v.people : usual;
+    const forPeople = def.person ? def.person * CFM * people : 0, forFloor = def.area ? def.area * CFM * area / FT2 : 0;
+    const flow = v.kind === 'set' ? v.flow : forPeople + forFloor;
+    return { kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area,
+      forPeople, forFloor, flow, via: v.via, keepHeat: via.heat && flow > 0 ? v.keep : 0, keepMoist: via.moist && flow > 0 ? via.moist : 0 };
   }
 
   // a room's name, or its number where it has none
@@ -115,6 +156,8 @@
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? sim.mechLeak || 0 : 0;
     // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
     const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
+    // outdoor air for ventilation: shared out to the rooms by their floor area, and counted on top of the leaks
+    const vent = ventilation(rooms, D), floorAll = vent.area;
     const one = (season) => {
       const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
       const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
@@ -125,7 +168,7 @@
       const wOut = heating ? 0 : psy.wFromRh(d.tout, d.rhOut / 100), wIn = heating ? 0 : psy.wFromRh(d.tin, d.rhIn / 100);
       const ground = floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null;
       return rooms.map((rm) => {
-        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, sunGlass: 0, sunWalls: 0, people: 0, equipment: 0, latent: 0 };
+        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
           const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(1 / S.DOOR.c);
           L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
@@ -136,17 +179,20 @@
         const share = outside > 0 ? rm.outside / outside : 0;
         L.leaks = AIR.rhoCp * q * share * dT * viaFloor;
         L.leakFlow = q * share;
+        L.ventFlow = floorAll > 0 ? vent.flow * rm.area / floorAll : 0;
+        L.vent = AIR.rhoCp * L.ventFlow * dT * (1 - vent.keepHeat);
         if (!heating) {
           L.people = rm.people; L.equipment = rm.equipment;
-          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + rm.peopleWater * psy.L_VAP;
+          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + rm.peopleWater * psy.L_VAP
+            + Math.max(0, AIR.rho * L.ventFlow * (wOut - wIn) * psy.L_VAP) * (1 - vent.keepMoist);
         }
-        L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.sunGlass + L.sunWalls + L.people + L.equipment;
+        L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.vent + L.sunGlass + L.sunWalls + L.people + L.equipment;
         L.flow = L.total > 0 ? L.total / (AIR.rhoCp * (heating ? DEFAULTS.supplyHeat : DEFAULTS.supplyCool)) : 0;      // m3/s of supply air that would carry it
         return L;
       });
     };
     const heat = one('heat'), cool = one('cool');
-    const KEYS = ['walls', 'windows', 'doors', 'ceiling', 'floor', 'leaks', 'sunGlass', 'sunWalls', 'people', 'equipment', 'latent', 'total', 'flow', 'leakFlow'];
+    const KEYS = ['walls', 'windows', 'doors', 'ceiling', 'floor', 'leaks', 'vent', 'sunGlass', 'sunWalls', 'people', 'equipment', 'latent', 'total', 'flow', 'leakFlow', 'ventFlow'];
     const sum = (list) => { const t = {}; for (const k of KEYS) t[k] = list.reduce((a, x) => a + (x[k] || 0), 0); return t; };
     const out = rooms.map((rm, i) => {
       const units = rm.units.map((d) => { const m = unitMost(d, D); return { id: d.id, label: S.defOf(d).label, heat: m[0], cool: m[1], ducted: d.kind === 'ahu' }; });
@@ -156,11 +202,12 @@
     if (!plan) notes.push('This layout is a side view: the sums are for a building drawn from above.');
     if (!rooms.length) notes.push('There are no closed rooms yet. Draw walls all the way round.');
     if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
-    if (leak.ach50 === 0) notes.push('Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
+    if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
+    if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
     if (uCeil > 0 && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
-      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes,
+      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent,
       supplyHeat: DEFAULTS.supplyHeat, supplyCool: DEFAULTS.supplyCool,
     };
   }
@@ -168,7 +215,7 @@
   // The report as a table of text, for a spreadsheet: one row a room, then the whole building. Heat in the units asked for.
   function csv(rep, us) {
     const k = us ? 3.412142 : 1, u = us ? 'BTU/h' : 'W', a = us ? 10.7639 : 1, au = us ? 'sq ft' : 'm2', f = us ? 2118.88 : 1000, fu = us ? 'CFM' : 'L/s';
-    const cols = [['walls', 'Walls'], ['windows', 'Windows'], ['doors', 'Doors'], ['ceiling', 'Ceiling'], ['floor', 'Floor'], ['leaks', 'Air leaks']];
+    const cols = [['walls', 'Walls'], ['windows', 'Windows'], ['doors', 'Doors'], ['ceiling', 'Ceiling'], ['floor', 'Floor'], ['leaks', 'Air leaks'], ['vent', 'Ventilation air']];
     const extra = [['sunGlass', 'Sun through glass'], ['sunWalls', 'Sun on walls'], ['people', 'People'], ['equipment', 'Equipment']];
     const head = ['Room', 'Floor area, ' + au].concat(cols.map((c) => 'Heating: ' + c[1] + ', ' + u), ['Heating load, ' + u, 'Heating air, ' + fu],
       cols.concat(extra).map((c) => 'Cooling: ' + c[1] + ', ' + u), ['Cooling load (sensible), ' + u, 'Cooling moisture (latent), ' + u, 'Cooling air, ' + fu]);
@@ -178,5 +225,5 @@
     return [head].concat(rep.rooms.map((r) => row(r.name, r.area, r.heat, r.cool)), [row('Whole building', rep.area, rep.heat, rep.cool)]).map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
   }
 
-  return { DEFAULTS, cleanDesign, roomName, takeoff, report, csv, unitMost };
+  return { DEFAULTS, VENT, VENT_VIA, cleanDesign, ventilation, roomName, takeoff, report, csv, unitMost };
 });
