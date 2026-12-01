@@ -10,8 +10,10 @@ known limit. This file is what to keep in mind when changing or publishing it.
 - **Real equations, real units, and a check before it counts as done.** Every piece of physics gets a check against
   a known answer (a hand sum, a textbook case, a balance of joules or grams) in `test/`. A feature without one is
   not finished. Keep all five Node files passing after any change to a solver.
-- **Nothing leaves the browser.** No analytics, no web fonts, no CDN scripts, no requests at all beyond the page's
-  own files. three.js is a copy in `lib/three`.
+- **Nothing the user makes leaves the browser.** No web fonts, no CDN scripts, no requests beyond the page's own
+  files, with one exception James chose (2026-12-01): the Cloudflare Web Analytics beacon at the end of the app and
+  the project page, which counts visits and load times and sends nothing of the building or the blueprint.
+  three.js is a copy in `lib/three`.
 - **One building, three views.** Floor plan, Side view and 3D show the same thing from the same numbers. A feature
   that shows in one view shows in all three, and things look like what they are.
 - **Read `ROADMAP.md` first**, add new work to it, and move items to "Built and checked" as they are finished,
