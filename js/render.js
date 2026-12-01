@@ -615,6 +615,8 @@
         ctx.restore();
       }
 
+      this.drawBlueprint(ctx, app);
+
       // drawing grid while a drawing tool is active
       if (state.tool !== 'select' && state.tool !== 'erase') {
         const g = S.snapSteps(scene).coarse;
@@ -723,6 +725,29 @@
 
       if (editor.ghost) this.drawGhost(ctx, state, editor.ghost, app);
       this.drawScaleBar(ctx, sc, state.units === 'us');
+    }
+
+    // A picture of a floor plan laid on the field, to trace walls over. `scene.blueprint` says where it lies and how
+    // big it is; the app holds the picture (app.blueprint). It shows through at the strength set for it: as it is, or
+    // only its dark lines (multiplied onto the colours), or its lines turned light (for line drawings on white paper).
+    drawBlueprint(ctx, app) {
+      const state = app.state, b = state.scene.blueprint, pic = app.blueprint;
+      if (!b || !pic || !pic.img || pic.id !== b.id || state.scene.mode !== 'plan') return;
+      const v = state.view, sc = v.scale, w = b.pw * b.mpp * sc, h = b.ph * b.mpp * sc, tool = state.tool === 'blueprint';
+      if (!b.show && !tool) return;
+      ctx.save();
+      ctx.translate((b.cx - v.x) * sc, (b.cy - v.y) * sc); ctx.rotate(b.rot * Math.PI / 180);
+      ctx.globalAlpha = b.show ? b.opacity : 0.25;
+      ctx.globalCompositeOperation = b.look === 'dark' ? 'multiply' : b.look === 'light' ? 'screen' : 'source-over';
+      ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(b.look === 'light' ? pic.light() : pic.img, -w / 2, -h / 2, w, h);
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+      if (tool) {
+        // its edge, while it is the thing being worked on
+        ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.5; ctx.setLineDash([7, 5]);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+      }
+      ctx.restore();
     }
 
     // The roof of a floor plan, seen from above. See-through: its edge and ridge as dashed lines, and
@@ -1388,7 +1413,9 @@
         ctx.strokeStyle = col; ctx.globalAlpha = 0.55; ctx.lineWidth = 2 * half * sc; ctx.lineJoin = 'round';
         ctx.strokeRect(X(x), Y(y), w * sc, h * sc);
         ctx.globalAlpha = 1;
-        if (w > 0 && h > 0) this.label(ctx, app.fmt.len(w) + ' × ' + app.fmt.len(h), X(x + w / 2), Y(y + h / 2));
+        // the size between wall centres (what the sizes on the picture show), and the clear size inside
+        const th = 2 * half;
+        if (w > 0 && h > 0) this.label(ctx, app.fmt.len(w) + ' × ' + app.fmt.len(h) + (w > th + 1e-6 && h > th + 1e-6 ? '  ·  inside ' + app.fmt.len(w - th) + ' × ' + app.fmt.len(h - th) : ''), X(x + w / 2), Y(y + h / 2));
       } else if (g.type === 'opening') {
         const w = g.wall, half = S.rasterHalf(w.t, scene.dx) * sc + 2;
         ctx.translate(X(w.x1), Y(w.y1)); ctx.rotate(Math.atan2(w.y2 - w.y1, w.x2 - w.x1));
@@ -1402,6 +1429,15 @@
         this.label(ctx, app.fmt.len(g.w), X(mx), Y(my) - half - 12);
       } else if (g.type === 'device') {
         this.drawDevice(ctx, g.d, X(g.d.x), Y(g.d.y), sc, 0.7, g.d.kind === 'register' ? 'air' : undefined);
+      } else if (g.type === 'scale') {
+        // setting a blueprint's scale: two points on the picture that are a known distance apart
+        const x1 = X(g.x1), y1 = Y(g.y1), x2 = X(g.x2), y2 = Y(g.y2);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(8,12,18,0.85)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.strokeStyle = '#ff9f43'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+        ctx.strokeStyle = '#ff9f43'; ctx.lineWidth = 1.5;
+        for (const [px, py] of [[x1, y1], [x2, y2]]) { ctx.beginPath(); ctx.moveTo(px - 8, py); ctx.lineTo(px + 8, py); ctx.moveTo(px, py - 8); ctx.lineTo(px, py + 8); ctx.stroke(); }
+        if (!g.done) this.label(ctx, 'Click the other end of a length you know', x2, y2 - 22, 'center', true);
       } else if (g.type === 'measure') {
         // a tape measure: the distance, and how far across and up when it is slanted
         const x1 = X(g.x1), y1 = Y(g.y1), x2 = X(g.x2), y2 = Y(g.y2);

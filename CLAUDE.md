@@ -112,6 +112,18 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`wallRsi`, `GLAZING`, `CEILINGS`, `floorU`, `leakArea` / `leakFlow`, the films). When a loss in the model changes,
   change it here too: check group L6 sets the report against the running model, part by part. The design days live
   in `scene.design`, room names in `scene.roomTags` (a point with a name: `S.roomName`, `S.nameRoom`).
+- A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
+  middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
+  `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each
+  carry it). The picture itself is `app.blueprint` in `app.js` (a canvas, at most 2600 pixels): never put it in the
+  scene, or every undo step would copy it. It goes into the saved file as `blueprintImage` beside the scene and into
+  the browser's storage under its own key. It changes nothing in the simulation. Drawn by `drawBlueprint` in
+  `render.js` and as a sheet on the floor in `view3d.js`. A PDF is turned down in words: there is no PDF reader here,
+  and none may be loaded from elsewhere.
+- Lengths people type go through `S.parseLen(text, us)` (feet and inches, or metres; a written unit wins). The box
+  on the drawing is `askLength` in `app.js` (a digit typed while a wall is being drawn opens it: `editor.wallTyped`);
+  panel boxes are `lenField`. `S.setWallLength` changes a drawn wall's length: at a corner everything beyond moves
+  with it, and openings stay where they are in the room. Check groups L8 (typed sizes) and L9 (blueprint).
 - The field is 128 by 80 units, or large: 256 by 160 units on the same cells (`S.FIELD`, `S.isLarge`, `S.setField`).
   "Fine" is half-size cells on the normal field (`S.isFine` goes by the cell size, not the cell count). Nothing may
   assume 128 by 80: use `S.sceneW` / `S.sceneH`.

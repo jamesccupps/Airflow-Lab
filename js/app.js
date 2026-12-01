@@ -273,8 +273,10 @@
     acc = 0; ff.dt = 5; ff.spin = -1; recReset();
   }
   function loadScene(scene) {
+    const picture = scene && typeof scene.blueprintImage === 'string' && /^data:image\//.test(scene.blueprintImage) ? scene.blueprintImage : '';
     state.scene = S.normalize(scene);
     S.convertGrid(state.scene, wantGrid());
+    adoptBlueprint(picture);
     state.sel = null; state.multi = null; state.dirty = false; state.noteHidden = false;
     undoStack.length = 0; redoStack.length = 0;
     lastCommitted = JSON.stringify(state.scene);
@@ -1170,8 +1172,15 @@
       selectField(body, { label: 'Thickness', value: obj.t, options: S.wallThicknesses(sc).map((t) => [t, fmt.thick(t)]), onChange: (v) => { obj.t = parseFloat(v); commit(); } });
       const drawn = 2 * S.rasterHalf(obj.t, sc.dx), rsi = S.wallRsi(obj.mat, obj.t);
       const dl = el('dl', 'readings');
-      dl.append(el('dt', null, 'Insulation value'), el('dd', null, fmt.rvalue(rsi)), el('dt', null, 'Length'), el('dd', null, fmt.len(S.wallLen(obj))));
+      lenField(body, 'Length', S.wallLen(obj), (v) => {
+        const got = v > 0 ? S.setWallLength(sc, obj, v) : 0;
+        if (!got) { toast('That length is too short, or it would push part of the building off the field.', 5000); renderSel(); return; }
+        commit(); renderSel();
+        if (Math.abs(got - v) > 0.004) toast('Walls sit on the ' + fmt.thick(sc.dx) + ' grid: it is ' + fmt.len(got) + ' long.', 4500);
+      });
+      dl.append(el('dt', null, 'Insulation value'), el('dd', null, fmt.rvalue(rsi)));
       body.append(dl);
+      body.append(el('p', 'hintline', 'Type a length to change it: the left or upper end stays, and what is joined to the other end moves with it.'));
       body.append(el('p', 'hintline', 'Stops air. ' + (m.rsi != null ? 'A built-up wall: its insulation value is for the whole wall and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.')
         + (drawn > obj.t + 1e-6 ? ' Drawn ' + fmt.thick(drawn) + ' thick on this grid; its insulation value is kept.' : '')));
       actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
@@ -1412,6 +1421,36 @@
       selectField(body, { label: 'Built from', wide: true, value: o.wallMat, options: materialOptions(), onChange: (v) => { o.wallMat = v; showR(); } });
       selectField(body, { label: 'Thickness', value: o.wallTU, options: list.map((x, i) => [i + 1, fmt.thick(x)]), onChange: (v) => { o.wallTU = parseInt(v, 10); showR(); } });
       showR(); body.append(note);
+      if (t === 'room') {
+        const made = () => { const z = roomSize(); return z ? 'A click puts down a room ' + fmt.len(z.w - z.th) + ' by ' + fmt.len(z.h - z.th) + ' inside its walls. Empty both boxes to drag a box instead.' : 'Type both sizes and a click puts down a room that size inside its walls. Left empty, drag a box.'; };
+        const say = el('p', 'hintline'), upd = () => { say.textContent = made(); if (app.editor.last) app.editor.updateGhost(app.editor.last.p, { altKey: false, shiftKey: false }); };
+        lenField(body, 'Inside, across', o.roomW, (v) => { o.roomW = v; upd(); }, 'drag it');
+        lenField(body, 'Inside, down the page', o.roomH, (v) => { o.roomH = v; upd(); }, 'drag it');
+        say.textContent = made(); body.append(say);
+      } else body.append(el('p', 'hintline', 'While drawing a wall, type its length (' + (us() ? '12\' 6"' : '3.8') + ') and press Enter: it goes the way the pointer is leading it.'));
+      box.hidden = false;
+    } else if (t === 'blueprint') {
+      $('toolOptsTitle').textContent = 'Blueprint';
+      const b = state.scene.blueprint;
+      if (!blueprintShown()) {
+        body.append(el('p', 'hintline', b ? 'This layout has a blueprint, but its picture is not in this browser. Choose it again: a picture of the same size goes back where it was.'
+          : 'A picture of the floor plan to trace the walls over: a scan, a photo, or a screenshot of a PDF page. It stays on this computer.'));
+        actionRow(body, [['Choose a picture', () => $('bpInput').click(), 'primary'], ['Paste one', pasteBlueprint, '', 'Paste one|A picture copied to the clipboard, such as a screenshot. Dropping a picture file on the drawing works too.']]);
+        if (b) actionRow(body, [['Forget it', removeBlueprint, 'danger']]);
+      } else {
+        const w = b.pw * b.mpp, h = b.ph * b.mpp;
+        actionRow(body, [[state.bpScale ? 'Click two points…' : 'Set its scale', () => { if (state.bpScale) endBlueprintScale(); else startBlueprintScale(); }, state.bpScale ? 'primary' : '', 'Set its scale|Click the two ends of a length you know on the picture, then type that length.'],
+          ['Turn it', turnBlueprint, '', 'Turn it|A quarter turn.']]);
+        const dl = el('dl', 'readings');
+        dl.append(el('dt', null, 'The picture covers'), el('dd', null, fmt.len(b.rot % 180 ? h : w) + ' × ' + fmt.len(b.rot % 180 ? w : h)));
+        body.append(dl);
+        checkField(body, 'Show it', b.show, (v) => { b.show = v; commit(); });
+        numField(body, { label: 'How strongly', conv: CONV.pct(), value: b.opacity * 100, min: 5, max: 100, slider: true, sliderStep: 5, onChange: (v, final) => { b.opacity = v / 100; if (final) commit(); } });
+        selectField(body, { label: 'Drawn as', wide: true, value: b.look, options: Object.entries(S.BLUEPRINT_LOOKS), onChange: (v) => { b.look = v; commit(); } });
+        body.append(el('p', 'hintline', state.bpScale ? 'Click the two ends of a length you know (a wall with its size written on it, a door), then type how long it really is.'
+          : 'Drag the picture to move it: put a corner of the building on a grid line. Then pick Wall or Room and trace over it. It is saved with the layout.'));
+        actionRow(body, [['Another picture', () => $('bpInput').click()], ['Remove', removeBlueprint, 'danger']]);
+      }
       box.hidden = false;
     } else if (t === 'duct') {
       const D = S.Ducts, d = o.duct;
@@ -1537,6 +1576,7 @@
     register: 'Click where a duct will end. Run a duct to it from an air handler: from the front it blows air in, from the back it draws air out. Press R first to turn its throw.',
     sensor: 'Click where you want to measure. Its readings appear in the sensor chart at the bottom.',
     measure: 'Drag between two points to see how far apart they are. It clicks to wall ends. Esc clears it.',
+    blueprint: 'A picture of a floor plan under the drawing. Choose it and set its scale on the right; drag the picture to move it.',
   };
   // ---- the list of things to place, on the left: by what they are called, in groups that fold ----
   const ICON = {
@@ -1623,8 +1663,9 @@
     by: ['Click where it goes. Near a wall, it stands against it'],
   };
   const TOOL_HELP = {
-    wall: { title: 'Wall', what: 'Air closed in by walls is a room. What new walls are built from is on the right.', steps: ['Click point to point, or drag out one wall', 'Double-click, or press Esc, to stop'], keys: 'Shift: any angle · Alt: fine steps' },
-    room: { title: 'Room', what: 'Four walls in one go.', steps: ['Drag a box the size of the room'], keys: 'Alt: fine steps · Esc cancels' },
+    wall: { title: 'Wall', what: 'Air closed in by walls is a room. What new walls are built from is on the right.', steps: ['Click point to point, or drag out one wall', 'Or point the way it goes and type its length', 'Double-click, or press Esc, to stop'], keys: 'Shift: any angle · Alt: fine steps' },
+    room: { title: 'Room', what: 'Four walls in one go.', steps: ['Drag a box the size of the room', 'Or type its inside size on the right, then click'], keys: 'Alt: fine steps · Esc cancels' },
+    blueprint: { title: 'Blueprint', what: 'A picture of a floor plan laid under the drawing, to trace the walls over.', steps: ['Choose a picture of the plan (on the right)', 'Set its scale: click the two ends of a length you know, type the length', 'Drag the picture so a corner of the building sits on a grid line', 'Pick Wall or Room and trace over it'], keys: 'Esc stops' },
     window: { title: 'Window', what: 'Glass in a wall. It lets the sun in, and heat out faster than the wall does.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
     door: { title: 'Door', what: 'A door in a wall. Open, it lets air through.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
     gap: { title: 'Opening', what: 'A way through a wall with no door in it: a doorway, an archway, a pass-through. Air always flows through.', steps: ON_WALL, then: 'Click one later to set its width and its height above the floor.' },
@@ -1712,8 +1753,9 @@
       const ed = app.editor;
       if (ed.duct) ed.finishDuct();
       ed.wall = ed.room = ed.opDrag = ed.measure = null; ed.ghost = null; ed.hover = null;
+      closeTypeBox(true);
       if (!state.view3d) ed.scaleOverride = 0;
-      if (!drawsHere() && toolNeedsDrawing(state.tool)) setTool('select');
+      if ((!drawsHere() && toolNeedsDrawing(state.tool)) || (state.tool === 'blueprint' && !flat)) setTool('select');      // (the blueprint is worked on in the floor plan)
       if (!flat) state.cursor = null;
       state.viewHover = null;
     }
@@ -1729,6 +1771,7 @@
   const toolNeedsDrawing = (t) => !(t === 'select' || t === 'erase' || S.DEVICES[t]);
   const drawsHere = () => !state.cutView && !(state.view3d && state.scene.mode !== 'plan');
   function toolPicked(t) {
+    if (t === 'blueprint' && state.scene.mode === 'plan' && state.show !== 'plan') { setShow('plan'); return; }
     if (!drawsHere() && toolNeedsDrawing(t)) {
       setShow(mainView());
       toast(state.scene.mode === 'plan' ? 'Walls, windows, doors and ducts are drawn on the floor, so the floor plan is on screen now. (They can be drawn in 3D too.)' : 'Walls, windows and doors are drawn in the side view, so that is on screen now.', 5000);
@@ -1739,9 +1782,12 @@
   function setTool(t) {
     if (state.tool === t) return;
     if (t === 'sensor' && !canAddSensor()) return;
+    if (t === 'blueprint' && state.scene.mode !== 'plan') { toast('A blueprint goes under a building drawn from above. Load "Empty floor plan" first.', 5000); return; }
+    if (state.tool === 'blueprint') endBlueprintScale();
+    closeTypeBox(true);
     state.tool = t;
     app.editor.ghost = null; app.editor.hover = null;
-    canvas.style.cursor = t === 'select' || t === 'erase' ? 'default' : 'crosshair';
+    canvas.style.cursor = t === 'select' || t === 'erase' || t === 'blueprint' ? 'default' : 'crosshair';
     refreshTool();
   }
   function setPlaying(p) {
@@ -1812,7 +1858,7 @@
       numField(row, { label: c.dir === 'x' ? 'Cut, from the top' : 'Cut, from the left', conv: CONV.height(), value: c.at, min: sc.dx / 2, max: span - sc.dx / 2, slider: true, sliderStep: sc.dx, onChange: (v, final) => { sc.cut = { dir: c.dir, at: S.snapCut(sc, v) }; cutChanged(); if (final) commit(); } });
     }
   }
-  function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); renderLoads(); }
+  function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); renderLoads(); if (state.tool === 'blueprint' || state.tool === 'room') renderToolOpts(); }
 
   // "Whole layout" numbers on the right
   const READ_ROWS = [
@@ -2105,8 +2151,201 @@
     }
   }
 
+  // --- a blueprint under the drawing, and sizes that are typed ------------------
+  // The picture of a floor plan that walls are traced over. Where it lies and how big it is are in the layout
+  // (scene.blueprint: moving it can be undone, and it is saved with the layout). The picture itself is held here,
+  // written into the layout's file beside the numbers, and kept between visits in this browser's storage when it fits.
+  const BP_KEY = 'airflowlab.blueprint.v1', BP_MAX = 2600;
+  const blueprint = {
+    img: null, id: '', src: '', lightImg: null,
+    // the same picture with dark and light swapped, so the lines of a drawing on white paper show light
+    light() {
+      if (!this.lightImg) {
+        const c = document.createElement('canvas'); c.width = this.img.width; c.height = this.img.height;
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        g.globalCompositeOperation = 'difference'; g.drawImage(this.img, 0, 0);
+        this.lightImg = c;
+      }
+      return this.lightImg;
+    },
+  };
+  const blueprintShown = () => { const b = state.scene.blueprint; return !!(b && blueprint.img && blueprint.id === b.id); };
+  // A picture as a canvas on white, no bigger than BP_MAX pixels on its long side.
+  function pictureToCanvas(im) {
+    const w0 = im.naturalWidth || im.width, h0 = im.naturalHeight || im.height;
+    if (!(w0 > 0 && h0 > 0)) return null;
+    const k = Math.min(1, BP_MAX / Math.max(w0, h0)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w0 * k)); c.height = Math.max(1, Math.round(h0 * k));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.imageSmoothingQuality = 'high'; g.drawImage(im, 0, 0, c.width, c.height);
+    return c;
+  }
+  function loadPicture(src, done) { const im = new Image(); im.onload = () => done(pictureToCanvas(im)); im.onerror = () => done(null); im.src = src; }
+  function storeBlueprint() {
+    try { localStorage.setItem(BP_KEY, JSON.stringify({ id: blueprint.id, src: blueprint.src })); return true; }
+    catch (e) { try { localStorage.removeItem(BP_KEY); } catch (e2) { /* storage is off */ } return false; }
+  }
+  function holdPicture(c, id, src) { blueprint.img = c; blueprint.lightImg = null; blueprint.id = id; blueprint.src = src; if (view3d) view3d.dirty = true; }
+  // A picture the user chose (a file, one dropped on the page, or one from the clipboard) becomes the blueprint.
+  function newBlueprint(file) {
+    if (state.scene.mode !== 'plan') { toast('A blueprint goes under a building drawn from above. Load "Empty floor plan" first.', 5000); return; }
+    if (!file || !/^image\//.test(file.type)) {
+      toast(file && /pdf/i.test(file.type + ' ' + file.name) ? 'A PDF cannot be read here yet. Save the page as a picture (PNG or JPG), or take a screenshot of it, and choose that.' : 'That is not a picture. Choose a PNG or JPG of the floor plan.', 7000);
+      return;
+    }
+    const rd = new FileReader();
+    rd.onload = () => loadPicture(String(rd.result), (c) => {
+      if (!c) { toast('That picture could not be read.', 4000); return; }
+      const old = state.scene.blueprint, back = old && !blueprintShown() && old.pw === c.width && old.ph === c.height;
+      const id = back ? old.id : 'b' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      holdPicture(c, id, c.toDataURL('image/jpeg', 0.85));
+      if (!back) S.placeBlueprint(state.scene, id, c.width, c.height);      // (a picture found again goes back where it was)
+      commit();
+      const kept = storeBlueprint();
+      if (state.show !== 'plan') setShow('plan');
+      app.editor.cancel(true); setTool('blueprint');
+      if (!back) startBlueprintScale();
+      renderToolOpts();
+      toast((back ? 'The picture is back where it was.' : 'Now set its scale: click the two ends of a length you know (a wall with its size written on it), then type that length.')
+        + (kept ? '' : ' The picture is too big for this browser to keep between visits: save the layout to a file to keep it.'), 9000);
+    });
+    rd.readAsDataURL(file);
+  }
+  // After a layout is loaded: find the picture that goes with it. It came in the file, or is already held, or is in
+  // this browser's storage. When none of those has it, its place is kept and nothing is drawn.
+  function adoptBlueprint(src) {
+    const b = state.scene.blueprint;
+    if (!b) return;
+    if (!src && blueprint.img && blueprint.id === b.id) return;
+    if (!src) { try { const st = JSON.parse(localStorage.getItem(BP_KEY) || 'null'); if (st && st.id === b.id && typeof st.src === 'string') src = st.src; } catch (e) { /* ignore */ } }
+    if (!src) return;
+    const id = b.id;
+    loadPicture(src, (c) => {
+      if (!c || !state.scene.blueprint || state.scene.blueprint.id !== id) return;
+      holdPicture(c, id, src); storeBlueprint();
+      if (state.tool === 'blueprint') renderToolOpts();
+    });
+  }
+  function removeBlueprint() { delete state.scene.blueprint; endBlueprintScale(); commit(); renderToolOpts(); }
+  function turnBlueprint() { const b = state.scene.blueprint; if (!b) return; b.rot = (b.rot + 90) % 360; commit(); renderToolOpts(); }
+  function startBlueprintScale() {
+    if (!blueprintShown()) return;
+    state.bpScale = true; app.editor.bpPts = null; app.editor.ghost = null;
+    renderToolOpts();
+  }
+  function endBlueprintScale() {
+    if (!state.bpScale && !app.editor.bpPts) return;
+    state.bpScale = false; app.editor.bpPts = null; app.editor.ghost = null;
+    closeTypeBox(false);
+    if (state.tool === 'blueprint') renderToolOpts();
+  }
+  // The two points are clicked: ask how far apart they really are, and resize the picture to match.
+  function askBlueprintScale(q) {
+    const v = state.view, r = canvas.getBoundingClientRect(), s = stage.getBoundingClientRect();
+    askLength('How long is that really?', (q.x2 - v.x) * v.scale + r.left - s.left, (q.y2 - v.y) * v.scale + r.top - s.top, '', (m) => {
+      if (!S.scaleBlueprint(state.scene, q.x1, q.y1, q.x2, q.y2, m)) return 'That length does not work here. Try another.';
+      commit(); endBlueprintScale();
+      const b = state.scene.blueprint, sc = state.scene, bw = b.rot % 180 ? b.ph * b.mpp : b.pw * b.mpp, bh = b.rot % 180 ? b.pw * b.mpp : b.ph * b.mpp;
+      const big = bw > S.sceneW(sc) + 1e-6 || bh > S.sceneH(sc) + 1e-6;
+      toast('The picture is to scale now: ' + fmt.len(bw) + ' by ' + fmt.len(bh) + '. '
+        + (big ? (S.isLarge(sc) ? 'It is bigger than the field: only the part on the field can be traced.' : 'It is bigger than the field: set Field to the large one under Conditions.') + ' ' : '')
+        + 'Drag it so a corner of the building sits on a grid line, then pick Wall or Room and trace over it.', 10000);
+    }, () => { if (app.editor.bpPts === q) { app.editor.bpPts = null; app.editor.ghost = null; } });      // (a click elsewhere has already started a new pair of points: leave those)
+  }
+  async function pasteBlueprint() {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const it of items) {
+        const type = it.types.find((t) => /^image\//.test(t));
+        if (type) { newBlueprint(new File([await it.getType(type)], 'clipboard', { type })); return; }
+      }
+      toast('There is no picture on the clipboard. Copy a picture, or take a screenshot, first.', 5000);
+    } catch (e) { toast('The browser did not let the page read the clipboard. Save the picture to a file and choose it instead.', 6000); }
+  }
+
+  // A small box on the picture for typing a length. done(metres) may return a sentence saying why that length will
+  // not do, and the box then stays open; cancel() is called when it is closed without an answer.
+  let typeDone = null, typeCancel = null;
+  const mouse = { x: 0, y: 0 };
+  window.addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, true);
+  function askLength(label, x, y, first, done, cancel) {
+    const box = $('typeBox'), inp = $('typeIn');
+    closeTypeBox(true);
+    $('typeLab').textContent = label;
+    $('typeHint').textContent = us() ? 'such as 12\' 6" or 12.5 (feet), then Enter' : 'such as 3.8 or 380 cm, then Enter';
+    $('typeHint').classList.remove('bad');
+    box.hidden = false;
+    const s = stage.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(s.width - box.offsetWidth - 8, x + 14)) + 'px';
+    box.style.top = Math.max(8, Math.min(s.height - box.offsetHeight - 8, y + 14)) + 'px';
+    inp.value = first || ''; typeDone = done; typeCancel = cancel || null;
+    const aim = () => { if (box.hidden || typeDone !== done) return; inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); };
+    aim(); setTimeout(aim, 0);      // (again after the click that opened it has finished: a press on the drawing takes the pointer's place away)
+  }
+  function closeTypeBox(cancelled) {
+    const box = $('typeBox');
+    if (box.hidden) return;
+    box.hidden = true;
+    const c = typeCancel; typeDone = typeCancel = null;
+    if (cancelled && c) c();
+  }
+  $('typeIn').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeTypeBox(true); return; }
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); e.stopPropagation();
+    const m = S.parseLen($('typeIn').value, us()), hint = $('typeHint'), done = typeDone;
+    let err = m > 0 ? null : 'That is not a length. Try ' + (us() ? '12\' 6" or 12.5' : '3.8 or 380 cm') + '.';
+    if (!err && done) err = done(m);
+    if (typeof err === 'string') { hint.textContent = err; hint.classList.add('bad'); $('typeIn').select(); } else closeTypeBox(false);
+  });
+  $('typeIn').addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== $('typeIn')) closeTypeBox(true); }, 0));
+  // A number typed while a wall is being drawn: its length, the way the pointer is leading it.
+  function typeWallLength(first) {
+    const s = stage.getBoundingClientRect();
+    askLength('Length of this wall', mouse.x - s.left, mouse.y - s.top, first, (m) => {
+      const got = app.editor.wallTyped(m);
+      if (!got) return 'Too short, or it would leave the field.';
+      // (said a moment later, and after anything the new wall itself gave rise to, such as "New room")
+      if (Math.abs(got - m) > 0.004) setTimeout(() => { const t = $('toast'), said = t.hidden ? '' : t.textContent + ' '; toast(said + 'Walls sit on the ' + fmt.thick(state.scene.dx) + ' grid: this one is ' + fmt.len(got) + ' long.', 6000); }, 350);
+      return null;
+    });
+  }
+  // The Room tool with a typed inside size: the size between wall centres that gives it, in whole cells (null when no size is typed).
+  function roomSize() {
+    const o = state.toolOpts, sc = state.scene;
+    if (!(o.roomW > 0 && o.roomH > 0)) return null;
+    const dx = sc.dx, th = 2 * S.rasterHalf(newWallT(), dx);
+    const cells = (v, most) => Math.round(Math.max(4 * dx, Math.min(most, Math.round((v + th) / dx) * dx)) * 1e4) / 1e4;
+    return { w: cells(o.roomW, S.sceneW(sc)), h: cells(o.roomH, S.sceneH(sc)), th };
+  }
+  // A labelled box for a length that is typed the way people write one (12' 6", 3.8 m). onChange(metres, or null when emptied).
+  function lenField(parent, label, value, onChange, empty) {
+    const id = 'f' + (++fieldSeq);
+    const row = el('div', 'field');
+    const lab = el('label', null, label); lab.htmlFor = id;
+    const inp = el('input'); inp.type = 'text'; inp.id = id; inp.maxLength = 16; inp.autocomplete = 'off';
+    const show = () => { inp.value = value > 0 ? fmt.len(value) : ''; };
+    if (empty) inp.placeholder = empty;
+    show();
+    inp.addEventListener('change', () => {
+      const raw = inp.value.trim();
+      if (!raw) { value = null; onChange(null); return; }
+      const m = S.parseLen(raw, us());
+      if (!(m > 0)) { show(); toast('That is not a length. Try ' + (us() ? '12\' 6" or 12.5' : '3.8 or 380 cm') + '.', 4000); return; }
+      value = m; show(); onChange(m);
+    });
+    row.append(lab, inp); parent.append(row);
+    return row;
+  }
+
   // --- files -----------------------------------------------------------------
-  function saveFile() { download(JSON.stringify(state.scene, null, 1), 'application/json', fileBase() + '.airflow.json'); }
+  function saveFile() {
+    // (a blueprint's picture goes into the file beside the layout, so the file opens with it anywhere)
+    const out = blueprintShown() ? Object.assign({}, state.scene, { blueprintImage: blueprint.src }) : state.scene;
+    download(JSON.stringify(out, null, 1), 'application/json', fileBase() + '.airflow.json');
+  }
   function openFile(file) {
     const rd = new FileReader();
     rd.onload = () => {
@@ -2235,6 +2474,7 @@
     setTool, setPlaying, cycleLayer, toast, saveFile, loadScene, describe, newWallT, unitState, roomAt,
     ductWidth, ductLook, ductLabel, ductPlace, registerLook, suppliesByDuct, set3d, fitAny, setShow, toolPicked, cutChanged,
     roomStatsOf: (r) => roomStats(r), refreshSel: () => renderSel(),
+    blueprint, blueprintShown, askBlueprintScale, endBlueprintScale, typeWallLength, roomSize,
     humidWork: (d) => { const hu = hunitOf(d); return hu ? hu.frac : 0; },      // how hard a humidifier or dehumidifier is working, 0 to 1
     selectedRoom: () => { const g = state.sel && state.sel.type === 'room' ? getSelected() : null; return g ? g.room : -1; },
   };
@@ -2268,6 +2508,15 @@
   $('btnSave').addEventListener('click', saveFile);
   $('btnOpen').addEventListener('click', () => $('fileInput').click());
   $('fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) openFile(f); e.target.value = ''; });
+  $('bpInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) newBlueprint(f); e.target.value = ''; });
+  // a file dropped on the drawing: a picture becomes the blueprint, a saved layout is opened
+  stage.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault(); });
+  stage.addEventListener('drop', (e) => {
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!f) return;
+    e.preventDefault();
+    if (/^image\//.test(f.type) || /pdf/i.test(f.type)) newBlueprint(f); else openFile(f);
+  });
   const exSel = $('examples');
   { const o = el('option', null, 'Examples…'); o.value = ''; exSel.append(o); }
   for (const ex of S.EXAMPLES) { if (ex.hidden) continue; const o = el('option', null, ex.label); o.value = ex.id; exSel.append(o); }

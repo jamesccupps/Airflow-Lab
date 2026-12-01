@@ -243,6 +243,20 @@
       if (sec) shade.position.z += 0.004; else shade.position.y += 0.004;
       shade.receiveShadow = true; shade.renderOrder = 1;
       this.root.add(shade); this.shade = shade;
+      // a blueprint picture lies on the floor, as in the floor plan
+      {
+        const b = scene.blueprint, pic = app.blueprint;
+        if (!sec && b && b.show && pic && pic.img && pic.id === b.id) {
+          const tex = new T.CanvasTexture(b.look === 'light' ? pic.light() : pic.img);
+          tex.colorSpace = T.SRGBColorSpace;
+          const mat = new T.MeshBasicMaterial({ map: tex, transparent: true, opacity: b.opacity, depthWrite: false });
+          if (b.look === 'light') mat.blending = T.AdditiveBlending;
+          const sheet = new T.Mesh(new T.PlaneGeometry(b.pw * b.mpp, b.ph * b.mpp), mat);
+          sheet.rotation.set(-Math.PI / 2, 0, -b.rot * Math.PI / 180); sheet.position.set(b.cx, 0.002, b.cy);
+          sheet.raycast = () => {};      // (pointing goes through it, to the floor)
+          this.root.add(sheet);
+        }
+      }
       // the ground around it
       const ground = new T.Mesh(new T.PlaneGeometry(W * 6, sec ? dp * 8 + 30 : H * 6), new T.MeshLambertMaterial({ color: sec ? 0x39452f : 0x0e1218 }));
       ground.rotation.x = -Math.PI / 2;

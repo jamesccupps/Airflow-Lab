@@ -138,6 +138,15 @@ reading; the **Guide** button explains the rest.
   supply air that would carry it, and what the heating and cooling you have
   drawn can give on that day. Set the two design days for where the building
   is; print it or save it as a spreadsheet.
+- **Trace a blueprint.** Pick **Blueprint**, choose a picture of the floor
+  plan (a scan, a photo, a screenshot of a PDF page), click the two ends of a
+  length you know and type it: the picture is then to scale under the drawing,
+  and you trace the walls over it. The picture stays on your computer and is
+  saved with the layout.
+- **Type the sizes.** While drawing a wall, point the way it goes, type its
+  length (`12' 6"`, `12.5`, `3.8 m`) and press Enter. A room can be put down
+  by its inside size, and a wall's length can be typed after it is drawn: what
+  is joined to its far end moves with it.
 - **Name the rooms** by clicking inside them.
 - **A bigger field.** Under Conditions, the field can be 85 ft 4 in by
   53 ft 4 in: a whole house or a shop.
@@ -154,7 +163,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-297 checks run on every change (`npm test`), among them the energy books of a
+320 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

@@ -1,5 +1,5 @@
 // Headless checks of what makes the app a tool for sizing a real building: the loads report (js/loads.js), room
-// names and the large field. node test/loads.test.js
+// names, the large field, sizes that are typed and a blueprint under the drawing. node test/loads.test.js
 // The report is hand sums from the drawing. Here each sum is done again, by hand, from the sizes the
 // layout was drawn with, and one building is set against the running model.
 'use strict';
@@ -174,6 +174,87 @@ console.log('L7. the large field');
   check('back to the normal field everything returns to where it was', S.setField(large, false) && !S.isLarge(large) && large.nx === 128 && near(large.walls[0].x1, w0[0], 1e-9) && near(large.walls[0].y1, w0[1], 1e-9));
   const big = S.newScene('plan'); S.setField(big, true); S.addRoom(big, 1, 1, 20, 12, 'insulated', 0.2);
   check('a building too big for the normal field stays on the large one', S.setField(big, false) === false && S.isLarge(big));
+}
+
+console.log('L8. sizes that are typed');
+{
+  const IN = 0.0254, FT = 0.3048, len = (t, us) => S.parseLen(t, us);
+  const same = (a, b) => Math.abs(a - b) < 1e-9;
+  check('US units: a bare number is feet; feet and inches the ways people write them', same(len('12', true), 12 * FT) && same(len('12.5', true), 12.5 * FT)
+    && ["12' 6\"", '12ft 6in', '12 6', '12-6', "12'6", '12 ft 6', '12′ 6″', '150in', '150"'].every((t) => same(len(t, true), 150 * IN)) && same(len('6"', true), 6 * IN),
+    `12' 6" is ${(len("12' 6\"", true) / IN).toFixed(1)} in`);
+  check('metric: a bare number is metres; centimetres and millimetres when written', same(len('3.8', false), 3.8) && same(len('3,8', false), 3.8) && same(len('380 cm', false), 3.8) && same(len('3800mm', false), 3.8) && same(len('3.8 m', false), 3.8));
+  check('a unit that is written wins over the units on screen', same(len('3.8m', true), 3.8) && same(len("10'", false), 10 * FT) && same(len('12 6', false) || 0, 0));
+  check('what is not a length is not read as one', ['', 'abc', '12 ft 6 in 3', '-4', 'ten', "6' 2' 1"].every((t) => !(len(t, true) > 0)));
+
+  // two rooms side by side on the feet grid, a window in the top wall of each and in the far end wall, a heater in the second
+  const mk = () => {
+    const s = S.newScene('plan'); S.convertGrid(s, 'ft');
+    const u = s.dx, a = S.addRoom(s, 12 * u, 12 * u, 48 * u, 42 * u, 'stud2x4', 2 * u), b = S.addRoom(s, 48 * u, 12 * u, 84 * u, 42 * u, 'stud2x4', 2 * u);
+    S.addOpening(s, a[0], 18 * u, 9 * u, 'window', false, 'double');       // top wall of the first room, drawn left to right
+    S.addOpening(s, a[2], 9 * u, 9 * u, 'window', false, 'double');        // its bottom wall, drawn right to left: 9 units from its right-hand end
+    S.addDevice(s, 'baseboard', 66 * u, 27 * u, 0);
+    return { s, a, b, u };
+  };
+  {
+    const { s, a, b, u } = mk(), dev = s.devices[0], x0 = dev.x, win = s.openings[1], wall = a[2];
+    const spot = () => { const L = S.wallLen(wall), t = win.pos / L; return wall.x1 + (wall.x2 - wall.x1) * t; };
+    const before = spot(), got = S.setWallLength(s, a[0], 13 * FT);       // 12 ft becomes 13 ft: three cells longer
+    check('the top wall of the first room typed to 13 ft: it is 13 ft, and its left end stayed', same(got, 13 * FT) && same(S.wallLen(a[0]), 13 * FT) && same(a[0].x1, 12 * u), `${(S.wallLen(a[0]) / FT).toFixed(3)} ft`);
+    check('its corner took the rest along: the shared wall and the whole second room moved 1 ft, the bottom wall grew to 13 ft', same(a[1].x1, 51 * u) && same(a[1].x2, 51 * u) && same(b[0].x1, 51 * u) && same(b[0].x2, 87 * u) && same(S.wallLen(b[0]), 12 * FT) && same(S.wallLen(a[2]), 13 * FT) && same(a[2].x2, 12 * u));
+    check('what stood in the second room moved with it, and the window in the stretched bottom wall stayed where it was in the room', same(dev.x, x0 + 3 * u) && Math.abs(spot() - before) < 1e-9 && same(win.pos, 12 * u),
+      `heater ${((dev.x - x0) / u).toFixed(0)} cells on; the window's middle moved ${((spot() - before) / u).toFixed(2)} cells`);
+    const sim = S.createSim(S.normalize(JSON.parse(JSON.stringify(s))));
+    check('still two closed rooms, of 13 by 10 ft and 12 by 10 ft between wall centres', sim.rooms.length === 2);
+  }
+  {
+    const { s, a, u } = mk(), far = Math.max(...s.walls.map((w) => Math.max(w.x1, w.x2)));
+    check('a length that would push the building off the field is refused, and nothing moves', S.setWallLength(s, a[0], 30 * FT) === false && same(S.wallLen(a[0]), 12 * FT) && same(Math.max(...s.walls.map((w) => Math.max(w.x1, w.x2))), far));
+    check('a length under two cells is refused', S.setWallLength(s, a[0], 0.3 * FT) === false && same(S.wallLen(a[0]), 12 * FT));
+    const loose = S.addWall(s, 30 * u, 12 * u, 30 * u, 30 * u, 'drywall', u), n = s.walls.map((w) => [w.x1, w.y1, w.x2, w.y2].join()).join(';');
+    const got = S.setWallLength(s, loose, 4 * FT + 0.03);      // an inch and a bit over 4 ft: to the nearest cell
+    check('a partition with a loose end: only that end moves, to the nearest cell', same(got, 4 * FT) && same(loose.y2, 24 * u) && same(loose.y1, 12 * u)
+      && s.walls.filter((w) => w !== loose).map((w) => [w.x1, w.y1, w.x2, w.y2].join()).join(';') === n.split(';').slice(0, -1).join(';'), `${(got / FT).toFixed(3)} ft`);
+    const up = S.addWall(s, 100 * u, 60 * u, 100 * u, 40 * u, 'drywall', u);      // drawn upward: its first end is the lower one
+    S.addOpening(s, up, 6 * u, 6 * u, 'door', false);
+    const doorY = () => up.y1 + (up.y2 - up.y1) * s.openings[s.openings.length - 1].pos / S.wallLen(up), y0 = doorY();
+    S.setWallLength(s, up, 26 * u);
+    check('a wall drawn upward: its upper end stays, the lower end moves, and its door stays where it was', same(up.y2, 40 * u) && same(up.y1, 66 * u) && Math.abs(doorY() - y0) < 1e-9);
+  }
+}
+
+console.log('L9. a blueprint under the drawing');
+{
+  const s = S.newScene('plan'); S.convertGrid(s, 'ft');
+  const W = S.sceneW(s), H = S.sceneH(s), b = S.placeBlueprint(s, 'pic1', 900, 640);
+  check('a new picture is put in the middle of the field and fills most of it', near(b.cx, W / 2, 1e-9) && near(b.cy, H / 2, 1e-9) && b.pw * b.mpp <= 0.9 * W + 1e-9 && b.ph * b.mpp <= 0.9 * H + 1e-9 && (near(b.pw * b.mpp, 0.9 * W, 1e-9) || near(b.ph * b.mpp, 0.9 * H, 1e-9)));
+  // the point of the picture at pixel (px, py), on the field
+  const at = (px, py) => { const q = s.blueprint, a = q.rot * Math.PI / 180, lx = (px - q.pw / 2) * q.mpp, ly = (py - q.ph / 2) * q.mpp; return [q.cx + lx * Math.cos(a) - ly * Math.sin(a), q.cy + lx * Math.sin(a) + ly * Math.cos(a)]; };
+  const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  // a wall drawn 720 pixels long on the picture is really 30 ft
+  const A = at(90, 80), B = at(810, 80), f = S.scaleBlueprint(s, A[0], A[1], B[0], B[1], 30 * 0.3048);
+  check('two points 720 pixels apart said to be 30 ft: one pixel is now 30 ft / 720, and the first point has not moved', near(s.blueprint.mpp, 30 * 0.3048 / 720, 1e-9) && near(dist(at(90, 80), at(810, 80)), 30 * 0.3048, 1e-9) && dist(at(90, 80), A) < 1e-9 && f > 0,
+    `one pixel is ${(s.blueprint.mpp * 1000).toFixed(3)} mm; it grew ${f.toFixed(4)} times`);
+  check('the other way on the picture comes out to scale too: 480 pixels are 20 ft', near(dist(at(90, 80), at(90, 560)), 20 * 0.3048, 1e-9));
+  check('points on top of each other, or a length of nothing, change nothing', S.scaleBlueprint(s, 1, 1, 1, 1, 3) === 0 && S.scaleBlueprint(s, 1, 1, 2, 1, 0) === 0 && near(s.blueprint.mpp, 30 * 0.3048 / 720, 1e-9));
+  check('inBlueprint knows the picture from the field around it', S.inBlueprint(s.blueprint, ...at(450, 320)) && S.inBlueprint(s.blueprint, ...at(5, 5)) && !S.inBlueprint(s.blueprint, ...at(-20, 320)) && !S.inBlueprint(s.blueprint, ...at(450, 700)));
+  // a quarter turn: the same picture, lying on its side about its middle
+  s.blueprint.rot = 90;
+  const c = S.blueprintCorners(s.blueprint), w = Math.max(...c.map((p) => p[0])) - Math.min(...c.map((p) => p[0])), h = Math.max(...c.map((p) => p[1])) - Math.min(...c.map((p) => p[1]));
+  check('turned a quarter turn it covers its height across and its width down, and a point on it is still on it', near(w, 640 * s.blueprint.mpp, 1e-9) && near(h, 900 * s.blueprint.mpp, 1e-9) && S.inBlueprint(s.blueprint, ...at(880, 20)) && near(dist(at(90, 80), at(810, 80)), 30 * 0.3048, 1e-9));
+  s.blueprint.rot = 0;
+  // walls traced over it keep their place against it when the layout changes grid or field
+  const P = at(90, 80), wall = S.addWall(s, 12 * s.dx, 12 * s.dx, 102 * s.dx, 12 * s.dx, 'stud2x4', 2 * s.dx), off = () => [at(90, 80)[0] - wall.x1, at(90, 80)[1] - wall.y1], o0 = off();
+  const k = S.convertGrid(s, 'm');
+  check('to the metre grid: the picture is rescaled with the walls (a 30 ft wall becomes 9 m, and so does its picture)', near(k, 0.1 / 0.1016, 1e-9) && near(off()[0], o0[0] * k, 1e-6) && near(off()[1], o0[1] * k, 1e-6) && near(dist(at(90, 80), at(810, 80)), 9, 1e-6), `the drawn wall ${S.wallLen(wall).toFixed(3)} m, the wall on the picture ${dist(at(90, 80), at(810, 80)).toFixed(3)} m`);
+  S.convertGrid(s, 'ft');
+  check('and back to feet it is where it was', dist(at(90, 80), P) < 1e-6);
+  S.setField(s, true);
+  check('to the large field: the picture moves with what is drawn', near(off()[0], o0[0], 1e-6) && near(off()[1], o0[1], 1e-6) && S.isLarge(s));
+  const again = S.normalize(JSON.parse(JSON.stringify(s)));
+  check('saved and opened again: the same place, scale, turn and look', JSON.stringify(again.blueprint) === JSON.stringify(s.blueprint), JSON.stringify(again.blueprint).slice(0, 90));
+  check('a broken placement is dropped, not kept', !S.normalize(Object.assign(JSON.parse(JSON.stringify(s)), { blueprint: { id: 'x', cx: 1, cy: 1, mpp: 0, pw: 10, ph: 10 } })).blueprint
+    && !S.normalize(Object.assign(JSON.parse(JSON.stringify(s)), { blueprint: 'yes' })).blueprint && !S.normalize(Object.assign(S.newScene('section'), { blueprint: s.blueprint })).blueprint);
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

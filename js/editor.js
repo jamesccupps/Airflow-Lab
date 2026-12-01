@@ -18,6 +18,7 @@
       this.ghost = null; this.hover = null; this.hoverHandle = false;
       this.drag = null; this.pan = null; this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.duct = null;
       this.box = null;                // a box being dragged around several things (Shift+drag over empty air)
+      this.bpPts = null;              // the two points being clicked to set a blueprint's scale
       this.last = null;
       this.scaleOverride = 0;         // pixels per metre under the pointer, when another view is handing in the points
       canvas.addEventListener('pointerdown', (e) => this.onDown(e));
@@ -356,9 +357,25 @@
         }
         this.updateGhost(p, e);
       } else if (tool === 'room') {
+        if (app.roomSize()) {
+          // a room of a typed size: one click puts it down
+          this.updateGhost(p, e);
+          const g = this.ghost;
+          if (g && g.type === 'room') { S.addRoom(scene, g.x1, g.y1, g.x2, g.y2, opts.wallMat, this.app.newWallT()); app.commit(); }
+          return;
+        }
         const sp = this.snapPt(p, e);
         this.room = { x1: sp.x, y1: sp.y, x2: sp.x, y2: sp.y };
         this.updateGhost(p, e);
+      } else if (tool === 'blueprint') {
+        const b = scene.blueprint;
+        if (app.state.bpScale && b) {
+          // two clicks on the picture, on the ends of a length that is known (points are taken as clicked: no grid)
+          if (!this.bpPts || this.bpPts.done) this.bpPts = { x1: p.x, y1: p.y, x2: p.x, y2: p.y, done: false };
+          else if (Math.hypot(this.px(p.x - this.bpPts.x1), this.px(p.y - this.bpPts.y1)) > 6) { this.bpPts.x2 = p.x; this.bpPts.y2 = p.y; this.bpPts.done = true; app.askBlueprintScale(this.bpPts); }
+          this.updateGhost(p, e);
+        } else if (b && app.blueprintShown() && S.inBlueprint(b, p.x, p.y)) this.drag = { kind: 'bp', start: p, cx: b.cx, cy: b.cy, moved: false };
+        else { const v = app.state.view; this.pan = { sx: p.sx, sy: p.sy, vx: v.x, vy: v.y, moved: false, button: 0 }; }
       } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
         const near = this.nearestWall(p);
         if (near) this.opDrag = { wall: near.wall, s0: near.s };
@@ -397,6 +414,10 @@
         this.hover = this.hoverHandle ? null : this.hitTest(p);
         this.hoverCut = this.tool === 'select' && !this.hover && !this.hoverHandle && this.nearCut(p);
         this.canvas.style.cursor = this.hoverHandle ? 'grab' : this.hover ? (this.tool === 'erase' ? 'pointer' : 'move') : this.hoverCut ? (S.cutOf(this.scene).dir === 'x' ? 'ns-resize' : 'ew-resize') : 'default';
+      } else if (this.tool === 'blueprint') {
+        const b = this.scene.blueprint;
+        this.hover = null; this.hoverHandle = false;
+        this.canvas.style.cursor = app.state.bpScale ? 'crosshair' : b && app.blueprintShown() && S.inBlueprint(b, p.x, p.y) ? 'move' : 'default';
       } else { this.hover = null; this.hoverHandle = false; this.canvas.style.cursor = 'crosshair'; }
     }
 
@@ -422,11 +443,20 @@
           this.ghost = { type: 'duct', x1: sp.x, y1: sp.y, x2: sp.x, y2: sp.y, size, magnet: sp.magnet, drawing: false };
         }
       } else if (tool === 'room') {
+        const sized = this.app.roomSize();
         if (this.room) {
           const sp = this.snapPt(p, e);
           this.room.x2 = sp.x; this.room.y2 = sp.y;
           this.ghost = { type: 'room', x1: this.room.x1, y1: this.room.y1, x2: sp.x, y2: sp.y, t: this.app.newWallT() };
+        } else if (sized) {
+          // a room of a typed size hangs from the pointer by its top left corner, kept inside the field
+          const sp = this.snapPt(p, e), W = S.sceneW(this.scene), H = S.sceneH(this.scene);
+          const x1 = r4(Math.max(0, Math.min(W - sized.w, sp.x))), y1 = r4(Math.max(0, Math.min(H - sized.h, sp.y)));
+          this.ghost = { type: 'room', x1, y1, x2: r4(x1 + sized.w), y2: r4(y1 + sized.h), t: this.app.newWallT() };
         } else this.ghost = null;
+      } else if (tool === 'blueprint') {
+        const q = this.bpPts;
+        this.ghost = q && this.app.state.bpScale ? { type: 'scale', x1: q.x1, y1: q.y1, x2: q.done ? q.x2 : p.x, y2: q.done ? q.y2 : p.y, done: q.done } : null;
       } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
         let wall, s;
         if (this.opDrag) { wall = this.opDrag.wall; s = S.projectOnWall(wall, p.x, p.y).s; }
@@ -458,6 +488,13 @@
         const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
         for (const en of dr.ends || []) S.setDuctEnd(en, r4(d.x + en.lx * c - en.ly * s), r4(d.y + en.lx * s + en.ly * c));
         app.markDirty();
+        return;
+      }
+      if (dr.kind === 'bp') {
+        // the blueprint picture slides freely: line a corner of its building up with the grid
+        const b = scene.blueprint;
+        if (!b || (!dr.moved && Math.hypot(this.px(p.x - dr.start.x), this.px(p.y - dr.start.y)) < 3)) return;
+        b.cx = dr.cx + p.x - dr.start.x; b.cy = dr.cy + p.y - dr.start.y; dr.moved = true;
         return;
       }
       if (dr.kind === 'cut') {
@@ -646,13 +683,32 @@
 
     // Stop whatever is half done. Returns true if there was something to stop.
     cancel(fromPointer) {
-      const busy = this.wall || this.room || this.opDrag || this.measure || this.duct;
+      const busy = this.wall || this.room || this.opDrag || this.measure || this.duct || this.bpPts || this.app.state.bpScale;
       if (this.duct) this.finishDuct();
       this.wall = null; this.room = null; this.opDrag = null; this.measure = null; this.ghost = null; this.box = null;
+      if (this.bpPts || this.app.state.bpScale) { this.bpPts = null; this.app.endBlueprintScale(); }
       if (busy) return true;
       if (this.tool !== 'select') { this.app.setTool('select'); return true; }
       if (!fromPointer && this.app.state.sel) { this.app.select(null); return true; }
       return false;
+    }
+
+    // The wall being drawn gets a typed length: from its start, the way the pointer is leading it, to the nearest
+    // cell. The next wall carries on from its end. Returns the length it got (false if it could not be made).
+    wallTyped(len) {
+      const w = this.wall, scene = this.scene, dx = scene.dx, app = this.app;
+      if (!w || !(len > 0)) return false;
+      let ux = w.x2 - w.x1, uy = w.y2 - w.y1;
+      const L = Math.hypot(ux, uy);
+      if (L < 1e-6) { ux = 1; uy = 0; } else { ux /= L; uy /= L; }
+      const sn = (v) => r4(Math.round(v / dx) * dx);
+      const x2 = this.clampX(sn(w.x1 + ux * len)), y2 = this.clampY(sn(w.y1 + uy * len)), got = Math.hypot(x2 - w.x1, y2 - w.y1);
+      if (got < 2 * dx - 1e-6) return false;
+      S.addWall(scene, w.x1, w.y1, x2, y2, app.state.toolOpts.wallMat, app.newWallT());
+      app.commit();
+      this.wall = { x1: x2, y1: y2, x2, y2, chain: true, pressed: false };
+      if (this.last) this.updateGhost(this.last.p, { altKey: false, shiftKey: false });
+      return got;
     }
 
     rotate(dir) {
@@ -683,6 +739,8 @@
         return;
       }
       if (e.altKey) return;
+      // a number typed while a wall is being drawn is its length
+      if (this.tool === 'wall' && this.wall && /^[0-9.]$/.test(key)) { e.preventDefault(); app.typeWallLength(key); return; }
       if (key === ' ') { e.preventDefault(); app.setPlaying(!app.state.playing); }
       else if (key === 'Escape') this.cancel(false);
       else if (key === 'Enter') { if (this.wall) { this.wall = null; this.ghost = null; } if (this.duct) this.finishDuct(); }

@@ -266,6 +266,118 @@
     return true;
   }
 
+  // --- typed sizes -------------------------------------------------------------
+  // A length as a person types it, in metres (NaN if it cannot be read). In US units a bare number is feet:
+  // 12, 12.5, 12' 6", 12ft 6in, 12 6, 12-6, 6", 150in. In metric a bare number is metres: 3.8, 3.8m, 380cm, 3800mm.
+  // A unit that is written always wins, whichever units are on screen.
+  function parseLen(text, us) {
+    const s = String(text == null ? '' : text).trim().toLowerCase().replace(/[′’‘`]/g, "'").replace(/[″“”]|''/g, '"').replace(/,/g, '.').replace(/\s+/g, ' ');
+    if (!s) return NaN;
+    const N = '(\\d+(?:\\.\\d*)?|\\.\\d+)';
+    let m = s.match(new RegExp('^' + N + ' ?(mm|cm|m|meters?|metres?)$'));
+    if (m) return +m[1] * (m[2] === 'mm' ? 0.001 : m[2] === 'cm' ? 0.01 : 1);
+    m = s.match(new RegExp('^' + N + " ?(?:'|ft|feet|foot)\\.?(?: ?-? ?" + N + ' ?(?:"|in|inch|inches)?\\.?)?$'));
+    if (m) return +m[1] * FT + (m[2] ? +m[2] * IN : 0);
+    m = s.match(new RegExp('^' + N + ' ?(?:"|in|inch|inches)\\.?$'));
+    if (m) return +m[1] * IN;
+    m = s.match(new RegExp('^' + N + '$'));
+    if (m) return +m[1] * (us ? FT : 1);
+    m = us ? s.match(new RegExp('^' + N + '(?: | ?- ?)' + N + '$')) : null;      // 12 6 and 12-6: feet and inches
+    if (m) return +m[1] * FT + +m[2] * IN;
+    return NaN;
+  }
+  // After a wall changes length, keep its openings on it (those that no longer fit are dropped).
+  function fitOpenings(scene, w) {
+    const L = wallLen(w), dx = scene.dx;
+    scene.openings = scene.openings.filter((o) => {
+      if (o.wall !== w.id) return true;
+      if (o.w > L - 2 * dx + 1e-6) return false;
+      o.pos = r4(Math.max(o.w / 2 + dx, Math.min(L - o.w / 2 - dx, o.pos)));
+      return true;
+    });
+  }
+  // Give a wall a length, to the nearest cell. Its left-hand or upper end stays where it is; the other end moves.
+  // Where that end is a corner of a wall square to the grid, everything from the corner on moves with it (walls,
+  // equipment, ducts, room names), so the rooms beyond keep their shape and the building grows or shrinks there.
+  // A loose end just moves. Returns the length it now has, or false when that is too short or would leave the field.
+  function setWallLength(scene, w, len) {
+    const dx = scene.dx, L = wallLen(w), W = sceneW(scene), H = sceneH(scene);
+    if (!(L > 0) || !(len > 0)) return false;
+    const horiz = Math.abs(w.y2 - w.y1) < 1e-9, vert = Math.abs(w.x2 - w.x1) < 1e-9;
+    const far = (vert ? w.y2 > w.y1 : w.x2 > w.x1) ? 2 : 1;
+    const ax = far === 2 ? w.x1 : w.x2, ay = far === 2 ? w.y1 : w.y2, bx = far === 2 ? w.x2 : w.x1, by = far === 2 ? w.y2 : w.y1;
+    const ux = (bx - ax) / L, uy = (by - ay) / L, sn = (v) => r4(Math.round(v / dx) * dx);
+    const nx = sn(ax + ux * len), ny = sn(ay + uy * len);
+    if (nx < -1e-9 || ny < -1e-9 || nx > W + 1e-9 || ny > H + 1e-9) return false;
+    if (Math.hypot(nx - ax, ny - ay) < 2 * dx - 1e-6) return false;
+    const mx = r4(nx - bx), my = r4(ny - by);
+    if (!mx && !my) return wallLen(w);
+    const at = (x, y) => Math.abs(x - bx) < 1e-6 && Math.abs(y - by) < 1e-6;
+    const mates = scene.walls.filter((o) => o !== w && (at(o.x1, o.y1) || at(o.x2, o.y2)));
+    const lens = new Map(scene.walls.map((o) => [o, wallLen(o)])), ends1 = new Set();
+    if ((horiz || vert) && mates.length) {
+      const s0 = (horiz ? bx : by) - 1e-6, d = horiz ? mx : my, lim = horiz ? W : H;
+      const on = (x, y) => (horiz ? x : y) >= s0;
+      // nothing may be pushed out of the field
+      let hi = -Infinity;
+      const see = (x, y) => { if (on(x, y)) hi = Math.max(hi, horiz ? x : y); };
+      for (const o of scene.walls) { see(o.x1, o.y1); see(o.x2, o.y2); }
+      for (const o of scene.devices) see(o.x, o.y);
+      for (const o of scene.ducts || []) { see(o.x1, o.y1); see(o.x2, o.y2); }
+      if (hi + d > lim + 1e-9) return false;
+      const mv = (o, kx, ky) => { if (on(o[kx], o[ky])) { if (horiz) o[kx] = r4(o[kx] + d); else o[ky] = r4(o[ky] + d); return true; } return false; };
+      for (const o of scene.walls) { const a = mv(o, 'x1', 'y1'), b = mv(o, 'x2', 'y2'); if (a && !b) ends1.add(o); }
+      for (const o of scene.devices) mv(o, 'x', 'y');
+      for (const o of scene.ducts || []) { mv(o, 'x1', 'y1'); mv(o, 'x2', 'y2'); }
+      for (const o of scene.roomTags || []) mv(o, 'x', 'y');
+      if (scene.cut && (scene.cut.dir === 'x') !== horiz && scene.cut.at >= s0) scene.cut.at = r4(scene.cut.at + d);
+    } else {
+      // a loose end, or a slanted wall: the end moves, and the ends of other walls that met it there come along
+      for (const o of mates) { if (at(o.x1, o.y1)) { o.x1 = nx; o.y1 = ny; ends1.add(o); } else { o.x2 = nx; o.y2 = ny; } }
+      if (far === 2) { w.x2 = nx; w.y2 = ny; } else { w.x1 = nx; w.y1 = ny; ends1.add(w); }
+    }
+    // openings are measured from a wall's first end: where that end moved, keep them where they are in the room
+    for (const o of scene.walls) {
+      const now = wallLen(o), was = lens.get(o);
+      if (Math.abs(now - was) < 1e-9) continue;
+      if (ends1.has(o)) for (const q of scene.openings) if (q.wall === o.id) q.pos = r4(q.pos + now - was);
+      fitOpenings(scene, o);
+    }
+    return wallLen(w);
+  }
+
+  // --- a blueprint under the drawing ---------------------------------------------
+  // scene.blueprint places a picture of a floor plan on the field: its middle (cx, cy), how many metres one of its
+  // pixels is (mpp), its size in pixels (pw, ph), a turn in quarter turns (rot, degrees), how strongly it shows and
+  // how it is drawn. The picture itself is not part of the layout's numbers: the app keeps it beside them (`id`
+  // says which picture this is).
+  const BLUEPRINT_LOOKS = { picture: 'The picture as it is', dark: 'Its dark lines only', light: 'Its lines, drawn light' };
+  // A picture of pw by ph pixels, placed to fill most of the field.
+  function placeBlueprint(scene, id, pw, ph) {
+    const W = sceneW(scene), H = sceneH(scene), mpp = Math.min(0.9 * W / pw, 0.9 * H / ph);
+    scene.blueprint = { id: String(id), cx: r4(W / 2), cy: r4(H / 2), mpp, pw, ph, rot: 0, opacity: 0.6, look: 'picture', show: true };
+    return scene.blueprint;
+  }
+  // Two points on the field (x1, y1) and (x2, y2) are really `real` metres apart: resize the picture so they are.
+  // The first point stays where it is. Returns the factor it grew by, or 0 if the points are too close together.
+  function scaleBlueprint(scene, x1, y1, x2, y2, real) {
+    const b = scene.blueprint, d = Math.hypot(x2 - x1, y2 - y1);
+    if (!b || !(d > 1e-6) || !(real > 0)) return 0;
+    const f = real / d;
+    if (!(b.mpp * f > 1e-6 && b.mpp * f < 10)) return 0;
+    b.mpp *= f; b.cx = x1 + (b.cx - x1) * f; b.cy = y1 + (b.cy - y1) * f;
+    return f;
+  }
+  // The four corners of the picture on the field, in order round it.
+  function blueprintCorners(b) {
+    const a = b.rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), hw = b.pw * b.mpp / 2, hh = b.ph * b.mpp / 2;
+    return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([x, y]) => [b.cx + x * c - y * s, b.cy + x * s + y * c]);
+  }
+  function inBlueprint(b, x, y) {
+    const a = -b.rot * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), lx = (x - b.cx) * c - (y - b.cy) * s, ly = (x - b.cx) * s + (y - b.cy) * c;
+    return Math.abs(lx) <= b.pw * b.mpp / 2 && Math.abs(ly) <= b.ph * b.mpp / 2;
+  }
+
   function addWall(scene, x1, y1, x2, y2, mat, t) {
     const w = { id: scene.seq++, x1, y1, x2, y2, mat: mat || 'insulated', t: t || 0.2 };
     scene.walls.push(w); return w;
@@ -1782,6 +1894,7 @@
     for (const d of scene.devices) { d.x = r4(d.x + sx); d.y = r4(d.y + sy); }
     for (const d of scene.ducts || []) { d.x1 = r4(d.x1 + sx); d.y1 = r4(d.y1 + sy); d.x2 = r4(d.x2 + sx); d.y2 = r4(d.y2 + sy); }
     for (const t of scene.roomTags || []) { t.x = r4(t.x + sx); t.y = r4(t.y + sy); }
+    if (scene.blueprint) { scene.blueprint.cx += sx; scene.blueprint.cy += sy; }
     if (scene.cut) scene.cut.at = r4(scene.cut.at + (scene.cut.dir === 'x' ? sy : sx));
     const span = large ? FIELD.large : FIELD.normal;
     scene.dx = r4(u); scene.nx = span[0]; scene.ny = span[1];
@@ -1802,6 +1915,7 @@
     for (const d of scene.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
     for (const d of scene.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
     for (const t of scene.roomTags || []) { t.x = k(t.x); t.y = k(t.y); }
+    if (scene.blueprint) { const b = scene.blueprint, f = to / from; b.cx *= f; b.cy *= f; b.mpp *= f; }
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
     // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
@@ -1917,6 +2031,17 @@
     out.roomTags = (Array.isArray(s.roomTags) ? s.roomTags : []).slice(0, 200)
       .filter((t) => t && Number.isFinite(+t.x) && Number.isFinite(+t.y) && typeof t.name === 'string' && t.name.trim())
       .map((t) => ({ x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: t.name.trim().slice(0, 24) }));
+    {
+      // the place of a blueprint picture (the picture itself is kept by the app)
+      const b = s.blueprint;
+      if (out.mode === 'plan' && b && typeof b === 'object' && +b.pw >= 1 && +b.ph >= 1 && +b.mpp > 0 && Number.isFinite(+b.cx) && Number.isFinite(+b.cy)) {
+        out.blueprint = {
+          id: String(b.id || '').slice(0, 40), cx: num(b.cx, 0, -1e4, 1e4), cy: num(b.cy, 0, -1e4, 1e4), mpp: num(b.mpp, 0.01, 1e-6, 10),
+          pw: Math.round(num(b.pw, 1, 1, 20000)), ph: Math.round(num(b.ph, 1, 1, 20000)), rot: ((Math.round(num(b.rot, 0, -3600, 3600) / 90) * 90) % 360 + 360) % 360,
+          opacity: num(b.opacity, 0.6, 0.05, 1), look: BLUEPRINT_LOOKS[b.look] ? b.look : 'picture', show: b.show !== false,
+        };
+      }
+    }
     if (s.design && typeof s.design === 'object') {
       const pick = (o, keys) => { const r = {}; for (const k of keys) if (o && Number.isFinite(+o[k]) && o[k] !== null && o[k] !== '') r[k] = num(o[k], 0, -100, 2000); return r; };
       out.design = { heat: pick(s.design.heat, ['tout', 'tin', 'wind']), cool: pick(s.design.cool, ['tout', 'tin', 'rhOut', 'rhIn', 'wind', 'sun', 'sunHeight']) };
@@ -2273,5 +2398,6 @@
     weatherAt, applyWeather, COMPASS,
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
+    parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
   };
 });
