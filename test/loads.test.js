@@ -1,6 +1,7 @@
 // Headless checks of what makes the app a tool for sizing a real building: the loads report (js/loads.js), room
 // names, the large field, sizes that are typed, a blueprint under the drawing, ventilation air, design days
-// from a weather file (js/weatherfile.js) and a year's energy and cost (js/season.js). node test/loads.test.js
+// from a weather file (js/weatherfile.js), a year's energy and cost (js/season.js) and the report to print
+// (js/report.js). node test/loads.test.js
 // The report is hand sums from the drawing. Here each sum is done again, by hand, from the sizes the
 // layout was drawn with, and one building is set against the running model.
 'use strict';
@@ -723,6 +724,132 @@ console.log('L13. cells of 8 in, 1 ft and 2 ft: fields for big buildings');
       off.field === 'x6' && off.rooms === 2 && near(off.net, 5000, 0.1) && Math.abs(onn.net) < 600 && onn.heat < 0.75 * off.heat,
       `${off.net.toFixed(0)} CFM in at the door and ${(off.heat * 3.412 / 1000).toFixed(0)}k BTU/h of heating; with make-up air ${onn.net.toFixed(0)} CFM and ${(onn.heat * 3.412 / 1000).toFixed(0)}k BTU/h`);
   }
+}
+
+console.log('L14. the report to print: the drawing to scale, the equipment by its tags, what the building is made of');
+{
+  const Report = require(path.join(__dirname, '..', 'js', 'report.js'));
+  const attr = (el, name) => { const m = new RegExp('\\b' + name + '="([^"]*)"').exec(el); return m ? m[1] : null; };
+  const els = (svg, re) => svg.match(re) || [];
+
+  // (a) The two-room building (9.2 by 4.2 m over its walls) on A4. By hand: sideways the drawing has 271.6 by
+  //     158.6 mm (the sheet less 12.7 mm all round and 26 mm for the title), and the building needs 26 and 30 mm
+  //     round it. At 1:25 it would be 368 mm wide: too big. At 1:50 it is 184 + 26 = 210 by 84 + 30 = 114 mm.
+  //     Upright there are 184.6 mm across: 1:50 no longer fits, 1:75 (122.7 + 26 mm) does.
+  const scene = build({}, (s, a, b) => {
+    openings(s, a, b);
+    S.addDevice(s, 'heatpump', 2.3, 4, 0, { capacity: 3000 });
+    S.addDevice(s, 'baseboard', 10.7, 4, 180, { power: 1000 });
+    S.addDevice(s, 'bathfan', 9, 3, 0);
+    S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'person', 5, 4, 0); S.addDevice(s, 'person', 5, 5, 0, { on: false });
+    S.addDevice(s, 'fridge', 6.2, 5.2, 0);
+    S.addDevice(s, 'sensor', 4, 3, 0);
+  });
+  const sim = S.createSim(scene), D = { heat: WINTER };
+  const side = Report.fit(scene, { us: false }), up = Report.fit(scene, { us: false, sideways: false });
+  check('the scale is the biggest standard one that fits the sheet: 1 : 50 on A4 sideways, 1 : 75 upright; the sheet turns sideways for a building wider than it is deep',
+    side.sheet === 'a4' && side.sideways === true && side.scale.ratio === 50 && up.scale.ratio === 75 && Math.abs(side.box.drawW - 271.6) < 0.01 && Math.abs(side.box.drawH - 158.6) < 0.01,
+    `${side.scale.label} sideways (${side.box.drawW.toFixed(1)} by ${side.box.drawH.toFixed(1)} mm for the drawing), ${up.scale.label} upright`);
+  const want100 = Report.fit(scene, { us: false, ratio: 100 }), want25 = Report.fit(scene, { us: false, ratio: 25 });
+  check('a scale that is asked for is used when the drawing fits at it (1 : 100), and not when it does not (1 : 25 gives 1 : 50); the list offers only those that fit',
+    want100.scale.ratio === 100 && want25.scale.ratio === 50 && side.scales[0].ratio === 50 && side.scales.every((q) => q.ratio >= 50),
+    `asked 1 : 100: ${want100.scale.label}; asked 1 : 25: ${want25.scale.label}; offered ${side.scales.map((q) => q.label).join(', ')}`);
+
+  // (b) to scale: at 1:50 a metre is 20 mm. Room A's north wall is drawn 5 m long between wall centres and runs
+  //     on to the far faces of the walls it meets (0.1 m at each end): 5.2 m is 104 mm, and 0.2 m thick is 4 mm.
+  const d = Report.drawing(scene, sim, { us: false }), walls = els(d.svg, /<rect [^>]*class="wall"[^>]*>/g);
+  const north = walls.find((w) => attr(w, 'data-id') === String(scene.walls[0].id));
+  check('the drawing is to scale: the sheet of it 210 by 114 mm, a 5 m wall 104 mm long with its corners and 4 mm thick, 20 mm for each metre',
+    Math.abs(d.w - 210) < 0.01 && Math.abs(d.h - 114) < 0.01 && attr(d.svg, 'width') === '210mm' && attr(d.svg, 'height') === '114mm' && attr(d.svg, 'viewBox') === '0 0 210 114'
+    && north && Math.abs(+attr(north, 'width') - 104) < 0.02 && Math.abs(+attr(north, 'height') - 4) < 0.02 && Math.abs(d.k - 20) < 1e-9,
+    `${attr(d.svg, 'width')} by ${attr(d.svg, 'height')}; the wall ${north ? attr(north, 'width') + ' by ' + attr(north, 'height') : '?'} mm`);
+  const bar = els(d.svg, /<g class="bar"[^>]*>.*?<\/g>/g)[0] || '', barRect = els(bar, /<rect [^>]*>/g)[0] || '';
+  check('the scale bar is 2 m long: 40 mm on the paper', Math.abs(d.bar - 2) < 1e-9 && Math.abs(+attr(barRect, 'width') - 40) < 0.02, `${d.bar} m, ${attr(barRect, 'width')} mm`);
+  check('everything drawn is there: 8 walls, 3 openings (the door with the arc it swings through), 3 pieces of equipment, 4 faint things, and no sensor',
+    walls.length === 8 && d.counts.walls === 8 && els(d.svg, /<g [^>]*class="op /g).length === 3 && els(d.svg, /class="swing"/g).length === 1 && els(d.svg, /class="eq"/g).length === 3 && d.counts.gains === 4
+    && els(d.svg, /class="gain"/g).length === 4 && !/NaN|undefined|Infinity/.test(d.svg),
+    `${walls.length} walls, ${els(d.svg, /<g [^>]*class="op /g).length} openings, ${els(d.svg, /class="eq"/g).length} equipment, ${d.counts.gains} faint`);
+  // sizes: on the six outside walls (5 m twice, 4 m four times); the two walls between the rooms have none
+  const sizes = els(d.svg, /<text [^>]*class="size"[^>]*>[^<]*<\/text>/g).map((t) => />([^<]*)</.exec(t)[1]).filter((t) => / m$/.test(t) && t !== '1 m' && t !== '2 m');
+  check('each outside wall has its length beside it, and the walls between rooms do not', d.sizes === 6 && sizes.filter((t) => t === '5 m').length === 2 && sizes.filter((t) => t === '4 m').length === 4, `${d.sizes} sizes: ${sizes.join(', ')}`);
+
+  // (c) tags and the schedule
+  const eq = Report.equipment(scene, sim, D, false), rep = Loads.report(scene, sim, D);
+  const hp = eq.find((r) => r.tag === 'HP-1'), bb = eq.find((r) => r.tag === 'BB-1'), ef = eq.find((r) => r.tag === 'EF-1');
+  const hpDev = scene.devices.find((q) => q.kind === 'heatpump');
+  check('the schedule has a row for each tag on the drawing, and no other: HP-1, BB-1, EF-1',
+    eq.length === 3 && !!hp && !!bb && !!ef && d.tags.length === 3 && d.tags.map((t) => t.tag).sort().join() === eq.map((r) => r.tag).sort().join() && d.tags.every((t) => d.svg.includes('>' + t.tag + '</text>')),
+    eq.map((r) => r.tag + ' ' + r.what + ' in ' + r.roomName).join('; '));
+  check('its figures are the model\'s: the heat pump the most its size gives on the two design days, the baseboard its 1,000 W on a thermostat at 21.1 °C, the bath fan its 80 CFM',
+    hp && near(hp.heat, S.heatPumpMost(S.heatPumpSpec(hpDev), true, WINTER.tout), 1e-9) && near(hp.cool, S.heatPumpMost(S.heatPumpSpec(hpDev), false, Loads.cleanDesign(D).cool.tout), 1e-9) && hp.heat > 0 && hp.cool > 0
+    && bb.heat === 1000 && bb.set === '21.1 °C' && bb.cool === 0 && near(ef.flow, 0.03776, 1e-9) && ef.heat === 0 && /outdoors/.test(ef.notes),
+    `HP-1 ${Math.round(hp.heat)} W of heat at ${WINTER.tout.toFixed(1)} °C and ${Math.round(hp.cool)} W of cooling; BB-1 ${bb.heat} W, set to ${bb.set}; EF-1 ${(ef.flow * 1000).toFixed(1)} L/s`);
+  check('and they add up to what the loads report says the heating can give, room by room',
+    rep.rooms.every((rm) => near(eq.filter((r) => r.room === rm.index).reduce((a, r) => a + r.heat, 0) || 1e-12, rm.canHeat || 1e-12, 1e-9)) && near(eq.reduce((a, r) => a + r.heat, 0), rep.canHeat, 1e-9),
+    rep.rooms.map((rm) => `${rm.name}: ${Math.round(rm.canHeat)} W`).join(', '));
+  const overlap = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+  const clear = (dr) => { const b = dr.tags.map((t) => t.box).concat(dr.rooms.map((r) => r.box)); for (let i = 0; i < b.length; i++) for (let j = i + 1; j < b.length; j++) if (overlap(b[i], b[j])) return false; return true; };
+  const inside = (dr) => dr.tags.map((t) => t.box).concat(dr.rooms.map((r) => r.box)).every((b) => b[0] >= 0 && b[1] >= 0 && b[2] <= dr.w && b[3] <= dr.h);
+  check('no tag or room name lies on another, and all are on the sheet', clear(d) && inside(d), `${d.tags.length} tags, ${d.rooms.length} names`);
+  const g = Report.gains(scene, sim), ppl = g.find((q) => q.what === 'Person' && q.on), off = g.find((q) => q.what === 'Person' && !q.on), fr = g.find((q) => q.what === 'Refrigerator');
+  check('the people and the things that give off heat are counted by room: two people at 75 W, one switched off set apart, a refrigerator at 150 W',
+    g.length === 3 && ppl && ppl.count === 2 && ppl.each === 75 && off && off.count === 1 && fr && fr.each === 150 && fr.count === 1 && near(g.filter((q) => q.on).reduce((a, q) => a + q.each * q.count, 0), rep.cool.people + rep.cool.equipment, 1e-9),
+    g.map((q) => `${q.count} × ${q.what} ${q.each} W${q.on ? '' : ' (off)'}`).join(', '));
+
+  // (d) what it is made of. By hand: 34 m of wall (two rooms of 5 by 4 and 4 by 4 m); outside wall, clear inside:
+  //     A 4.8 + 4.8 + 3.8 m and B 3.8 + 3.8 + 3.8 m, 2.5 m high, less 2.88 m2 of glass and 1.827 m2 of door.
+  const made = Report.constructions(scene, sim, D, false), wall = made.walls[0];
+  const byHand = (13.4 + 11.4) * 2.5 - 2 * glass - door;
+  check('walls: one kind, 34 m of it, R 2.0, and the outside wall less its windows and door as the hand sum has it',
+    made.walls.length === 1 && wall.mat === 'stud2x4' && near(wall.length, 34, 1e-9) && near(wall.rsi, 2.0, 1e-9) && near(wall.outside, byHand, 0.02) && near(made.glass, 2 * glass, 0.02) && near(made.doors, door, 0.02),
+    `${wall.what}: ${wall.length} m, ${wall.outside.toFixed(2)} m2 outside (by hand ${byHand.toFixed(2)}); glass ${made.glass.toFixed(2)} m2, door ${made.doors.toFixed(2)} m2`);
+  const wd = made.openings.find((o) => /double/.test(o.what)), ws = made.openings.find((o) => /single/.test(o.what)), dr = made.openings.find((o) => o.kind === 'door');
+  check('windows and doors by kind and size, each with the heat it passes on the winter design day',
+    made.openings.length === 3 && wd && ws && dr && wd.count === 1 && near(wd.w, 1.2, 1e-9) && near(wd.h, 1.2, 1e-9) && near(wd.u, Udouble, 1e-9) && near(ws.u, Usingle, 1e-9) && near(dr.u, Udoor, 1e-9) && near(dr.w, 0.9, 1e-9) && near(dr.h, 2.03, 1e-9),
+    made.openings.map((o) => `${o.count} × ${o.what} ${o.w} by ${o.h.toFixed(2)} m, U ${o.u.toFixed(2)}`).join('; '));
+  const fact = (k) => (made.facts.find((f) => f[0] === k) || [])[1] || '';
+  check('and the settings the drawing does not show: ceiling, floor, air leaks, ceiling height',
+    /R-19/.test(fact('Ceiling')) && /Crawl space/.test(fact('Under the floor')) && /12 air changes/.test(fact('Air leaks')) && fact('Ceiling height') === '2.5 m' && /10 cm/.test(fact('The model')),
+    `${fact('Ceiling')}; ${fact('Under the floor')}; ${fact('Air leaks')}`);
+
+  // (e) a name with signs in it is written out as text, not as markup
+  S.nameRoom(scene, sim, 0, 'Shop <A> & "B"');
+  const named = Report.drawing(scene, sim, { us: false });
+  check('a room\'s name is written as plain text', named.svg.includes('Shop &lt;A&gt; &amp; &quot;B&quot;') && !named.svg.includes('<A>'), '');
+
+  // (f) in feet: the warehouse, 200 ft 8 in by 120 ft 8 in over its walls. Letter sideways has 10 by 6.48 in for the
+  //     drawing: at 1 in = 20 ft it would be 10.03 + 1.02 in wide (too big), at 1 in = 30 ft it is 6.69 + 1.02 by
+  //     4.02 + 1.18 in. Tabloid sideways (16 by 8.98 in) takes 1/16 in = 1 ft: 12.54 + 1.02 by 7.54 + 1.18 in.
+  const wh = S.normalize(S.EXAMPLES.find((x) => x.id === 'warehouse').build()), whSim = S.createSim(wh);
+  const letter = Report.drawing(wh, whSim, { us: true }), tab = Report.fit(wh, { us: true, sheet: 'tabloid' });
+  const whEq = Report.equipment(wh, whSim, wh.design, true);
+  check('in feet: the 200 ft warehouse at 1 in = 30 ft on Letter and 1/16 in = 1 ft on Tabloid; a wall 200 ft long is 6.67 in on the paper',
+    letter.fit.sheet === 'letter' && letter.fit.sideways && letter.scale.ratio === 360 && tab.scale.ratio === 192 && near(letter.k * 200 * 0.3048 / 25.4, 200 / 30, 1e-9) && letter.w <= letter.fit.box.drawW && letter.h <= letter.fit.box.drawH,
+    `${letter.scale.label} on Letter (${(letter.w / 25.4).toFixed(2)} by ${(letter.h / 25.4).toFixed(2)} in), ${tab.scale.label} on Tabloid`);
+  check('its equipment: four unit heaters UH-1 to UH-4 at 200,000 BTU/h, a make-up air unit, a roof exhaust fan at 5,000 CFM, two ceiling fans, a baseboard',
+    whEq.filter((r) => /^UH-/.test(r.tag)).length === 4 && whEq.filter((r) => /^UH-/.test(r.tag)).every((r) => near(r.heat * 3.412142, 200000, 1e-4) && r.set === '60 °F') && whEq.some((r) => r.tag === 'MAU-1' && /switched off/.test(r.notes))
+    && whEq.some((r) => r.tag === 'EF-1' && near(r.flow * 2118.88, 5000, 1e-3)) && whEq.filter((r) => /^CF-/.test(r.tag)).length === 2 && whEq.some((r) => r.tag === 'BB-1') && clear(letter) && inside(letter),
+    whEq.map((r) => r.tag).join(', '));
+
+  // (g) every example makes a drawing that fits its sheet, with its tags clear of each other
+  const bad = [];
+  let n = 0;
+  for (const ex of S.EXAMPLES) {
+    const s = S.normalize(ex.build()), us = s.grid === 'ft', sm = S.createSim(s), dr2 = Report.drawing(s, sm, { us });
+    const any = s.walls.length + s.devices.length > 0;
+    if (!any) { if (!dr2.empty || dr2.svg) bad.push(ex.id + ': not empty'); continue; }
+    n++;
+    const rows = Report.equipment(s, sm, s.design, us), mk = Report.constructions(s, sm, s.design, us), gn = Report.gains(s, sm);
+    if (dr2.empty || /NaN|undefined|Infinity/.test(dr2.svg)) bad.push(ex.id + ': a bad number');
+    if (dr2.w > dr2.fit.box.drawW + 1e-6 || dr2.h > dr2.fit.box.drawH + 1e-6) bad.push(ex.id + ': does not fit');
+    if (dr2.counts.walls !== s.walls.filter((w) => S.wallLen(w) > 1e-6).length || dr2.counts.openings !== s.openings.length) bad.push(ex.id + ': walls or openings missing');
+    if (rows.length !== dr2.tags.length || new Set(rows.map((r) => r.tag)).size !== rows.length) bad.push(ex.id + ': tags');
+    if (rows.length + gn.reduce((a, q) => a + q.count, 0) !== s.devices.filter((q) => q.kind !== 'sensor').length) bad.push(ex.id + ': a thing is in neither list');
+    if (!inside(dr2)) bad.push(ex.id + ': a label off the sheet');
+    for (let i = 0; i < dr2.tags.length; i++) for (let j = i + 1; j < dr2.tags.length; j++) if (overlap(dr2.tags[i].box, dr2.tags[j].box)) bad.push(ex.id + ': ' + dr2.tags[i].tag + ' on ' + dr2.tags[j].tag);
+    if (s.mode === 'plan' && sm.rooms.length && !(mk.walls.length && mk.facts.length >= 8)) bad.push(ex.id + ': made of');
+  }
+  check('every example makes a drawing that fits its sheet, with each thing in one list or the other and no tag on another', bad.length === 0 && n >= 14, `${n} examples` + (bad.length ? ' | ' + bad.join('; ') : ''));
 }
 
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

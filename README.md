@@ -142,8 +142,15 @@ reading; the **Guide** button explains the rest.
   supply air that would carry it, and what the heating and cooling you have
   drawn can give on that day. Set the two design days for where the building
   is, or drop in a weather file for the place (`.epw`, free for nearly
-  anywhere) and they are worked out from its hours. Print it or save it as a
-  spreadsheet.
+  anywhere) and they are worked out from its hours. Save it as a spreadsheet,
+  or print the report.
+- **A report to print.** From the Loads window, **Report to print** puts it
+  all on sheets: the floor plan drawn to a standard scale (1/4 in = 1 ft,
+  1 in = 20 ft, 1 : 50), with the sizes of the outside walls, room names and
+  areas, doors, windows and ducts, and a tag on each piece of equipment
+  (RTU-1, UH-3); the equipment list by those tags; the loads; and what the
+  building is made of. Choose the sheet (Letter, Tabloid, A4, A3) and the
+  scale, then print it or save it as a PDF from the browser's print window.
 - **Ventilation air.** Outdoor air brought in for the people has its own
   line in the report: by the head count and the floor area, with the figures
   of ASHRAE 62.2 for a home and 62.1 for offices, classrooms, meeting rooms,
@@ -195,7 +202,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-425 checks run on every change (`npm test`), among them the energy books of a
+443 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

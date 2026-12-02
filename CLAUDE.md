@@ -125,6 +125,18 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`wallRsi`, `GLAZING`, `CEILINGS`, `floorU`, `leakArea` / `leakFlow`, the films). When a loss in the model changes,
   change it here too: check group L6 sets the report against the running model, part by part. The design days live
   in `scene.design`, room names in `scene.roomTags` (a point with a name: `S.roomName`, `S.nameRoom`).
+- `js/report.js`: what goes on paper (Report to print, in the Loads window). No DOM. `drawing` is the layout as a
+  line drawing in SVG, in millimetres of paper, at the biggest standard scale that fits the sheet (`fit`,
+  `SCALES`, `SHEETS`); `tagged` gives each piece of equipment its tag, `equipment` the schedule by those tags (its
+  heating and cooling are `Loads.unitMost`, so they add up to the loads report's), `gains` the people and heat
+  sources by room, `constructions` the walls, openings and settings. The drawing shows what was drawn (a wall on its
+  own line at its own thickness), not the grid; the areas beside the room names are the model's. Every name that
+  goes into the SVG is escaped there (`esc`): the page puts it in with `innerHTML`. The page part is `renderReport`
+  in `app.js`: the sheet on screen is `#rpPaper` (class `paper`: `sheet` is the heat pump's data sheet), the page
+  size for the printer is written into `#rpPage`, and the loads are the Loads window's own parts (`loadsInto`)
+  turned into plain words (`plainReport`). A sentence in the Loads window that only makes sense on screen goes in
+  a `span.screen`, which the report drops. A new kind of thing needs its letters in `PREFIX` and, if it is not a
+  plain box from above, its sign in `drawing`. Checks: group L14; look at the pages too (print to a PDF).
 - Ventilation air in the report is `scene.design.vent`: `kind` (a key of `Loads.VENT`), `people` (null: the usual
   number for that use), `flow` (for an amount that is set), `via` (a key of `Loads.VENT_VIA`) and `keep` (the share
   of the heat a recovery ventilator hands over). `Loads.ventilation` gives the flow; it is shared to the rooms by

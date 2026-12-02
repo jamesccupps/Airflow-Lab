@@ -338,7 +338,7 @@
   function autosave() { try { localStorage.setItem(STORE_KEY, lastCommitted); } catch (e) { /* storage may be off */ } }
   function savePrefs() {
     try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow, folded: state.folded }));
+      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow, folded: state.folded, sheet: reportOpt.sheet }));
     } catch (e) { /* ignore */ }
   }
   // Call after any finished change to the layout.
@@ -2206,15 +2206,28 @@
   function renderLoads() {
     if ($('loads').hidden) return;
     if (state.dirty) { requestAnimationFrame(renderLoads); return; }      // (the grid is about to be redrawn from the layout: wait for it)
-    const sc = state.scene, body = $('loadsBody'), keep = document.activeElement && document.activeElement.id && body.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+    const body = $('loadsBody'), keep = document.activeElement && document.activeElement.id && body.contains(document.activeElement) ? document.activeElement.dataset.k : null;
+    loadsInto(body);
+    $('loadsName').textContent = state.scene.name && state.scene.name !== 'Untitled' ? state.scene.name : '';
+    if (keep) { const n = body.querySelector('[data-k="' + keep + '"]'); if (n) n.focus(); }
+  }
+  // The parts of the loads report, put into `body`: the design days, the ventilation air, the two tables and the
+  // year. The Loads window shows them as they are; the report to print takes the same and turns the boxes into
+  // plain words (plainReport). A sentence that only makes sense on screen is a span with class "screen".
+  function loadsInto(body) {
+    const sc = state.scene;
     const D = Loads.cleanDesign(sc.design), rep = loadsRep = Loads.report(sc, state.sim, D);
+    const screen = (t) => el('span', 'screen', t);
     body.textContent = '';
-    $('loadsName').textContent = sc.name && sc.name !== 'Untitled' ? sc.name : '';
     const set = (season, key, v) => { const d = Loads.cleanDesign(sc.design); d[season][key] = v; sc.design = d; commit(); };      // (commit draws the report again)
     const field = (parent, season, key, label, conv, min, max) => { const row = numField(parent, { label, conv, value: D[season][key], min, max, onChange: (v, final) => { if (final) set(season, key, v); } }); row.querySelector('input').dataset.k = season + key; };
     const sunConv = () => (us() ? { unit: 'BTU/h·ft²', to: (w) => w / 3.15459, from: (v) => v * 3.15459, step: 10, d: 0 } : plain('W/m²', 50, 0));
     // the design days
-    body.append(el('p', 'small', 'Worked out from the drawing by hand sums (areas × how well each part insulates × the temperature difference), with the same figures the moving model uses. Set the two design days for where the building is: the coldest and the hottest weather it should be sized for.'));
+    {
+      const p = el('p', 'small', 'Worked out from the drawing by hand sums (areas × how well each part insulates × the temperature difference), with the same figures the moving model uses.');
+      p.append(screen(' Set the two design days for where the building is: the coldest and the hottest weather it should be sized for.'));
+      body.append(p);
+    }
     {
       const row = el('div', 'loads-from');
       const btn = el('button', 'btn', 'Take them from a weather file'); btn.type = 'button'; btn.id = 'loadsWx';
@@ -2248,7 +2261,7 @@
       }
       const p = el('p', 'small'), cfm = (q) => commas(CONV.flow().to(q)) + ' ' + CONV.flow().unit, areaText = us() ? commas(V.area * 10.7639) + ' sq ft' : V.area.toFixed(0) + ' m²';
       const people = (n) => (Math.round(n) === 1 ? '1 person' : commas(Math.round(n)) + ' people');
-      if (V.kind === 'none') p.textContent = 'None is counted: the only outdoor air in the sums is what leaks in. A building where people live or work needs outdoor air brought in on purpose; choose what it is used for and it gets its own column below.';
+      if (V.kind === 'none') { p.textContent = 'None is counted: the only outdoor air in the sums is what leaks in. A building where people live or work needs outdoor air brought in on purpose.'; p.append(screen(' Choose what it is used for and it gets its own column below.')); }
       else if (V.kind === 'set') p.textContent = cfm(V.flow) + ' of outdoor air, shared out to the rooms by their floor area and counted on top of the air leaks.';
       else if (V.kind === 'units') p.textContent = V.flow > 0 ? cfm(V.flow) + ' of outdoor air: what the air handlers and rooftop units in the drawing bring in at the least (their Outdoor air setting, of the air they move). It is shared out to the rooms by their floor area and counted on top of the air leaks.'
         : 'No air handler in the drawing brings in outdoor air yet. Pick one, give it ducts, and set its Outdoor air.';
@@ -2257,7 +2270,8 @@
         const who = V.own ? people(V.people) + ' (the number set here)' : V.kind === 'home' ? people(V.people) + ' (' + (V.bedrooms ? (V.bedrooms === 1 ? 'the 1 room named as a bedroom' : 'the ' + V.bedrooms + ' rooms named as bedrooms') : 'no room is named as a bedroom yet, so one is taken') + ', plus one)'
           : people(V.people) + ' (the usual ' + Loads.VENT[V.kind].density + ' for each 1,000 sq ft of this use)';
         p.textContent = cfm(V.flow) + ' of outdoor air: ' + rate + ', for ' + who + ' and ' + areaText + ' of floor. It is shared out to the rooms by their floor area and counted on top of the air leaks.'
-          + (V.own ? '' : ' Type a number of people to use your own.') + (V.units > 0 ? ' (The equipment in the drawing brings in ' + cfm(V.units) + ' at the least.)' : '');
+          + (V.units > 0 ? ' (The equipment in the drawing brings in ' + cfm(V.units) + ' at the least.)' : '');
+        if (!V.own) p.append(screen(' Type a number of people to use your own.'));
         if (V.own) { const back = el('button', 'linkish', 'Use the usual number'); back.type = 'button'; back.addEventListener('click', () => setV('people', null)); p.append(' ', back); }
       }
       body.append(p);
@@ -2309,9 +2323,131 @@
     body.append(el('p', 'small', '"Air to carry it" is the supply air that brings that much heat at ' + (us() ? '30 °F' : '17 °C') + ' above the room (heating) or takes it away at ' + (us() ? '20 °F' : '11 °C') + ' below it (cooling). '
       + 'A heat pump set from its data sheet is counted at what its sheet says it gives at the design temperature; an air handler is counted in the room it stands in. '
       + 'Ventilation air is taken as coming to every room, with as much going out again, so it adds to the air leaks rather than taking their place. '
-      + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses. Press Play to see the same building as moving air.'));
+      + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses.'));
+    body.lastChild.append(screen(' Press Play to see the same building as moving air.'));
     renderYear(body, D);
-    if (keep) { const n = body.querySelector('[data-k="' + keep + '"]'); if (n) n.focus(); }
+    return rep;
+  }
+
+  // --- the report to print: the drawing to scale, the equipment, the loads, and what the building is made of (report.js) ---
+  // What is chosen at the top of it: the sheet ('auto': the usual one for the units, turned to suit the building; or a
+  // key of Report.SHEETS with '-up' or '-side') and a scale that was picked (0: the biggest standard one that fits).
+  const Report = window.AirReport, reportOpt = { sheet: 'auto', ratio: 0 };
+  function reportFit() {
+    const m = /^([a-z0-9]+)-(up|side)$/.exec(reportOpt.sheet);
+    return { us: us(), sheet: m && Report.SHEETS[m[1]] ? m[1] : undefined, sideways: m ? m[2] === 'side' : undefined, ratio: reportOpt.ratio || undefined };
+  }
+  // The Loads window's parts as plain words: each box becomes "name: value", buttons and screen-only sentences go.
+  function plainReport(root, D) {
+    for (const e of root.querySelectorAll('.screen, .linkish, .loads-from, input[type=range]')) e.remove();
+    for (const e of root.querySelectorAll('#yearNone')) { const h = e.previousElementSibling; if (h && h.tagName === 'H2') h.remove(); e.remove(); }      // (no year of weather: no section for it)
+    for (const f of root.querySelectorAll('.field')) {
+      const lab = f.querySelector('label'), sel = f.querySelector('select'), inp = f.querySelector('input'), unit = f.querySelector('.unit'), u = unit ? unit.textContent : '';
+      const v = sel ? (sel.options[sel.selectedIndex] || {}).text || '' : inp ? (u === '$' ? '$' + inp.value : inp.value + (u ? (u === '%' || u === '°' ? '' : ' ') + u : '')) : '';
+      const row = el('div', 'rp-kv'); row.append(el('span', null, lab ? lab.textContent : ''), el('b', null, v));
+      f.replaceWith(row);
+    }
+    for (const b of root.querySelectorAll('button')) b.remove();
+    for (const h of root.querySelectorAll('h2')) { const h3 = el('h3', null, h.textContent); h.replaceWith(h3); }
+    for (const e of root.querySelectorAll('[id]')) e.removeAttribute('id');
+    for (const e of root.querySelectorAll('[data-k]')) e.removeAttribute('data-k');
+    if (D.place) { const first = root.querySelector('h3'); if (first) first.before(el('p', 'small', 'The two design days were started from the weather file for ' + D.place + '.')); }
+  }
+  function renderReport() {
+    if ($('report').hidden) return;
+    if (state.dirty) { requestAnimationFrame(renderReport); return; }      // (the grid is about to be redrawn from the layout: wait for it)
+    const sc = state.scene, sim = state.sim, sheet = $('rpPaper'), usu = us(), F = Report.formats(usu), plan = sc.mode === 'plan';
+    let draw = Report.drawing(sc, sim, reportFit());
+    if (reportOpt.ratio && draw.scale.ratio !== reportOpt.ratio) { reportOpt.ratio = 0; draw = Report.drawing(sc, sim, reportFit()); }      // (the scale that was picked does not fit this sheet)
+    const fit = draw.fit, box = fit.box, paper = Report.SHEETS[fit.sheet].label + (fit.sideways ? ', sideways' : ', upright');
+    // the choices at the top
+    {
+      const ss = $('rpSheet'), sl = $('rpScale'), opt = (sel, v, t) => { const o = el('option', null, t); o.value = v; sel.append(o); };
+      ss.textContent = ''; sl.textContent = '';
+      opt(ss, 'auto', 'To suit the building: ' + paper);
+      for (const k of Object.keys(Report.SHEETS)) { opt(ss, k + '-side', Report.SHEETS[k].label + ', sideways'); opt(ss, k + '-up', Report.SHEETS[k].label + ', upright'); }
+      ss.value = reportOpt.sheet; if (ss.value !== reportOpt.sheet) { reportOpt.sheet = 'auto'; ss.value = 'auto'; }
+      opt(sl, '0', 'The biggest that fits: ' + fit.auto.label);
+      for (const q of fit.scales) opt(sl, String(q.ratio), q.label);
+      sl.value = String(reportOpt.ratio || 0); sl.disabled = !!draw.empty;
+    }
+    sheet.textContent = '';
+    sheet.style.width = box.w + 'mm'; sheet.style.padding = box.margin + 'mm';
+    $('rpPage').textContent = '@page { size: ' + box.w + 'mm ' + box.h + 'mm; margin: ' + box.margin + 'mm; }';
+    const today = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    const table = (heads, rows, cls) => {
+      const wrap = el('div', 'loads-wrap'), t = el('table', 'loads-table rp-left' + (cls ? ' ' + cls : '')), hr = el('tr'), tb = el('tbody');
+      for (const h of heads) hr.append(el('th', h.num ? 'rp-n' : null, h.label));
+      t.append(el('thead')); t.tHead.append(hr); t.append(tb);
+      for (const r of rows) { const tr = el('tr'); r.forEach((v, i) => tr.append(el('td', (heads[i].num ? 'rp-n' : '') + (heads[i].cls ? ' ' + heads[i].cls : '') + (v === '–' ? ' zero' : ''), v))); tb.append(tr); }
+      wrap.append(t); return wrap;
+    };
+    const some = (v, f) => (v > 0 ? f(v) : '–');
+
+    // the first page: the name, and the drawing to scale
+    const first = el('div', 'rp-first'), head = el('div', 'rp-head');
+    head.append(el('h1', null, sc.name && sc.name !== 'Untitled' ? sc.name : 'Untitled layout'), el('div', 'rp-sub', (plan ? 'Floor plan' : 'Side view') + (draw.empty ? '' : ' · scale ' + draw.scale.label) + ' · ' + today));
+    first.append(head);
+    if (draw.empty) first.append(el('p', null, 'Nothing is drawn yet.'));
+    else {
+      const holder = el('div', 'rp-drawing');
+      holder.innerHTML = draw.svg;      // (report.js builds it from the layout's numbers; every name in it is escaped there)
+      first.append(holder, el('p', 'rp-note', 'To scale (' + draw.scale.label + ') when printed at 100%, "actual size", on ' + paper + '; the scale bar stays right at any size. '
+        + 'The sizes along the outside walls are between wall centres. Dashed outlines are overhead: a unit on the roof, a ceiling fan, a door that lifts. Each tag is listed under Equipment.'));
+    }
+    sheet.append(first);
+
+    // the equipment, by its tags
+    const rest = el('div', 'rp-rest'); sheet.append(rest);
+    rest.append(el('h2', null, 'Equipment'));
+    const eq = Report.equipment(sc, sim, sc.design, usu);
+    if (!eq.length) rest.append(el('p', null, 'No heating, cooling or fans are drawn yet.'));
+    else {
+      rest.append(table([{ label: 'Tag', cls: 'tag' }, { label: 'What it is' }, { label: 'Room' }, { label: 'Heating, ' + F.heatUnit, num: true }, { label: 'Cooling, ' + F.heatUnit, num: true }, { label: 'Air, ' + F.flowUnit, num: true }, { label: 'Set to', num: true }, { label: 'Notes' }],
+        eq.map((r) => [r.tag, r.what, r.roomName || '–', some(r.heat, F.heat), some(r.cool, F.heat), some(r.flow, F.flow), r.set || '–', r.notes]), 'rp-equip'));
+      rest.append(el('p', 'small', 'Heating and cooling are the most each one can give on the winter and the summer design day below (a heat pump gives less heat the colder it is outdoors). Air is what it moves.'));
+    }
+    const gains = Report.gains(sc, sim);
+    if (gains.length) {
+      rest.append(el('h3', null, 'People and things that give off heat'));
+      rest.append(table([{ label: 'Room' }, { label: 'What' }, { label: 'How many', num: true }, { label: 'Each, W', num: true }, { label: 'Together, ' + F.heatUnit, num: true }, { label: '' }],
+        gains.map((g) => [g.roomName || '–', g.what, String(g.count), commas(g.each), F.heat(g.each * g.count), g.on ? '' : 'switched off: not counted'])));
+      rest.append(el('p', 'small', 'Drawn faintly on the plan, without tags. They count in the summer loads while they are switched on.'));
+    }
+
+    // the loads: the Loads window's own parts, as plain words
+    rest.append(el('h2', null, 'Heating and cooling loads'));
+    const loads = el('div', 'rp-loads'); rest.append(loads);
+    loadsInto(loads);
+    plainReport(loads, Loads.cleanDesign(sc.design));
+
+    // what the building is made of
+    rest.append(el('h2', null, 'What the building is made of'));
+    const made = Report.constructions(sc, sim, sc.design, usu);
+    if (made.walls.length) {
+      rest.append(el('h3', null, 'Walls'));
+      rest.append(table([{ label: 'Built as' }, { label: 'Thickness', num: true }, { label: 'Insulates', num: true }, { label: 'Length, all of it', num: true }].concat(plan ? [{ label: 'Outside wall, less its windows and doors', num: true }] : []),
+        made.walls.map((w) => [w.what, F.thick(w.t), F.rvalue(w.rsi), F.len(w.length)].concat(plan ? [some(w.outside, F.area)] : []))));
+    }
+    if (made.openings.length) {
+      rest.append(el('h3', null, 'Windows, doors and openings'));
+      rest.append(table([{ label: 'What' }, { label: 'Wide', num: true }, { label: 'High', num: true }, { label: 'How many', num: true }, { label: 'Passes heat at', num: true }],
+        made.openings.map((o) => [o.what, F.len(o.w), plan ? F.len(o.h) : '–', String(o.count), o.u == null ? '–' : F.uvalue(o.u)])));
+    }
+    {
+      const dl = el('dl', 'rp-facts');
+      for (const [k, v] of made.facts) dl.append(el('dt', null, k), el('dd', null, v));
+      rest.append(dl);
+      rest.append(el('p', 'small', 'A wall\'s "Insulates" figure is the whole wall, framing included, without the still air on its two faces. "Passes heat at" is the whole window or door with that air, in the winter design day\'s wind.'));
+    }
+    rest.append(el('p', 'rp-foot', 'Made with Airflow Lab ' + $('appVersion').textContent + ' on ' + today + '. The numbers are worked out from the drawing by a simplified model, with what is listed above left out: have them checked before equipment is bought on them.'));
+  }
+  // (closing it goes back to the Loads window it was opened from)
+  function showReport(show) {
+    $('report').hidden = !show;
+    document.body.classList.toggle('rp-open', !!show);
+    if (show) { renderReport(); $('report').querySelector('.report-scroll').scrollTop = 0; $('rpPrint').focus({ preventScroll: true }); }
+    else { $('rpPaper').textContent = ''; $('rpPage').textContent = ''; }
   }
   // A weather file chosen or dropped: the design days are worked out of its hours and put in the report.
   function designFromFile(file) {
@@ -2801,7 +2937,17 @@
   $('btnLoads').addEventListener('click', () => showLoads(true));
   $('loadsClose').addEventListener('click', () => showLoads(false));
   $('loads').addEventListener('pointerdown', (e) => { if (e.target === $('loads')) showLoads(false); });
-  $('loadsPrint').addEventListener('click', () => window.print());
+  $('loadsPrint').addEventListener('click', () => { showLoads(false); showReport(true); });
+  $('rpClose').addEventListener('click', () => { showReport(false); showLoads(true); });
+  $('rpPrint').addEventListener('click', () => window.print());
+  $('rpSheet').addEventListener('change', (e) => { reportOpt.sheet = e.target.value; savePrefs(); renderReport(); });
+  $('rpScale').addEventListener('change', (e) => { reportOpt.ratio = +e.target.value || 0; renderReport(); });
+  // while the report to print is open, Esc goes back to the Loads window and nothing else reaches the page
+  window.addEventListener('keydown', (e) => {
+    if ($('report').hidden) return;
+    e.stopImmediatePropagation();
+    if (e.key === 'Escape') { e.preventDefault(); showReport(false); showLoads(true); }
+  }, true);
   $('loadsCsv').addEventListener('click', () => { if (loadsRep) download(Loads.csv(loadsRep, us()), 'text/csv', fileBase() + '-loads.csv'); });
   // while the report is open, Esc closes it and nothing but typing in its own boxes reaches the page
   window.addEventListener('keydown', (e) => {
@@ -2847,6 +2993,7 @@
     if (typeof p.ceiling === 'boolean') state.ceilingShow = p.ceiling;
     if (p.folded && typeof p.folded === 'object') { for (const k in p.folded) if (p.folded[k] === true) state.folded[k] = true; applyFolds(); }
     if (typeof p.gpu3 === 'boolean') state.gpu3 = p.gpu3;
+    if (typeof p.sheet === 'string' && /^(auto|[a-z0-9]+-(up|side))$/.test(p.sheet)) reportOpt.sheet = p.sheet;
     // (the 3D view always starts off: it is switched on with its button)
   } catch (e) { /* ignore */ }
   $('chkParticles').checked = state.particles;
