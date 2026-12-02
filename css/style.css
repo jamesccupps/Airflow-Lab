@@ -322,6 +322,23 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
   .paper tr, .paper p, .rp-kv, .rp-facts dd { break-inside: avoid; }
 }
 
+/* choosing the equipment: the chart of the heat pumps against the building's load line */
+.choose-chart { max-width: 680px; margin: 8px 0 4px; }
+.choose-chart svg { width: 100%; height: auto; display: block; }
+.choose-chart .cc-t { font-size: 11px; fill: currentColor; opacity: 0.8; }
+.choose-chart .cc-grid { stroke: currentColor; opacity: 0.12; stroke-width: 1; }
+.choose-chart .cc-axis { stroke: currentColor; opacity: 0.55; stroke-width: 1; }
+.choose-chart .cc-mark { stroke: currentColor; opacity: 0.55; stroke-width: 1; stroke-dasharray: 4 3; }
+.choose-chart path { fill: none; stroke-width: 2.2; stroke-linejoin: round; }
+.choose-chart .cc-need { stroke: #e0683a; }
+.choose-chart .cc-pumps { stroke: #2f9bff; }
+.choose-chart .cc-all { stroke: #8b6fd6; stroke-dasharray: 6 4; }
+.choose-chart .cc-dot { fill: #e0683a; stroke: currentColor; stroke-width: 1; }
+.cc-key { font-size: 12px; opacity: 0.85; margin-top: 2px; }
+.cc-key .k { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin: 0 5px 0 10px; }
+.cc-key .k:first-child { margin-left: 0; }
+.cc-key .k.need { border-color: #e0683a; } .cc-key .k.pumps { border-color: #2f9bff; } .cc-key .k.all { border-color: #8b6fd6; border-top-style: dashed; }
+
 /* guide */
 #guide { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(5, 7, 10, .68); }
 .guide-card {

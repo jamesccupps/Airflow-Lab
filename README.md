@@ -162,7 +162,15 @@ reading; the **Guide** button explains the rest.
   heat in the layout draw to give it (each heat pump from its data sheet, at
   that hour's outdoor temperature), and what that costs at your price for a
   kWh. It comes month by month and by outdoor temperature, with the hours the
-  equipment cannot keep up.
+  equipment cannot keep up. Gas heat is counted as gas: therms burned, at
+  your price for a therm.
+- **Choosing the equipment.** The same window sets the loads against what is
+  in the layout: the nearest standard size at or above each load, and whether
+  what you have drawn is short, about right or much more than it needs; a
+  chart of what the building needs at each outdoor temperature against what
+  the heat pumps can give there (from their data sheets), with the balance
+  point where they stop keeping up and the other heat that takes; and for each
+  room the air its load needs against what its registers move now.
 - **Shops and warehouses.** A group of things for commercial buildings: a
   **rooftop unit** that brings in outdoor air and has an economizer (while it
   is cool enough outdoors it cools with outdoor air, and the compressor only
@@ -170,7 +178,22 @@ reading; the **Guide** button explains the rest.
   exhaust fan** and a **big ceiling fan**. Any air handler with ducts can
   take a share of outdoor air, and the loads report can count it as the
   ventilation air. Sizes go up to about 1,000,000 BTU/h and 42,000 CFM. The
-  example "A shop with a rooftop unit" shows it at work.
+  example "A shop with a rooftop unit" shows it at work. A unit heater, a
+  make-up air unit and an air handler's furnace can burn **gas** (the gas is
+  counted, and a make-up air unit that burns it in its air stream adds the
+  flame's steam and CO₂ to that air). An economizer can go by **enthalpy**,
+  and the outdoor air can go by the **CO₂** in the air coming back. A **dock
+  door** rolls up; an **air curtain** over a door stops part of the air that
+  passes while it stands open.
+- **VAV boxes.** Put a **VAV box** on the supply duct to each room or zone:
+  the air handler then holds its supply air at a set temperature, each box
+  lets through what its rooms need (down to a least amount, with a reheat
+  coil for when they get cold), and the blower slows as the boxes close.
+- **Plants and laboratories.** A **machine or process** that gives off heat
+  (and steam or smoke), a **process cooling unit**, a **fume hood** (its air
+  is the speed at its open front times the opening, less as the sash comes
+  down) and a **dust collector** that hands its cleaned air back to the room
+  or blows it outdoors.
 - **Trace a blueprint.** Pick **Blueprint**, choose a picture of the floor
   plan (a scan, a photo, a screenshot of a PDF page), click the two ends of a
   length you know and type it: the picture is then to scale under the drawing,
@@ -202,7 +225,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-443 checks run on every change (`npm test`), among them the energy books of a
+493 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

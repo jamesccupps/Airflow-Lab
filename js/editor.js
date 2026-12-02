@@ -233,7 +233,7 @@
       const sn = (v) => r4(Math.round(v / dx) * dx);
       const g = Object.assign({ kind, x: this.clampX(sn(p.x)), y: this.clampY(sn(p.y)), ...S.deviceSize(this.scene, kind), angle: app.state.toolOpts.angle, on: true }, def.defaults);
       const m = e && e.altKey ? null : S.mountAt(this.scene, kind, p.x, p.y, (x, y) => app.roomAt(x, y) >= 0);
-      if (m) { g.x = m.x; g.y = m.y; g.angle = m.angle; g.mounted = m.how; }
+      if (m) { g.x = m.x; g.y = m.y; g.angle = m.angle; g.mounted = m.how; if (m.over) { g.h = m.over.h; g.z = m.over.z; } }      // (an air curtain: as wide as its door, just above it)
       return g;
     }
     isRoom() { const app = this.app; return (x, y) => app.roomAt(x, y) >= 0; }
@@ -379,7 +379,7 @@
           this.updateGhost(p, e);
         } else if (b && app.blueprintShown() && S.inBlueprint(b, p.x, p.y)) this.drag = { kind: 'bp', start: p, cx: b.cx, cy: b.cy, moved: false };
         else { const v = app.state.view; this.pan = { sx: p.sx, sy: p.sy, vx: v.x, vy: v.y, moved: false, button: 0 }; }
-      } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
+      } else if (S.OPENING_TOOLS[tool]) {
         const near = this.nearestWall(p);
         if (near) this.opDrag = { wall: near.wall, s0: near.s };
         this.updateGhost(p, e);
@@ -390,7 +390,7 @@
       } else if (S.DEVICES[tool]) {
         if (tool === 'sensor' && !app.canAddSensor()) { app.setTool('select'); return; }
         const g = this.deviceGhost(p, e);
-        const d = S.addDevice(scene, tool, g.x, g.y, g.angle);
+        const d = S.addDevice(scene, tool, g.x, g.y, g.angle, g.mounted === 'over' ? { h: g.h, z: g.z } : null);
         app.commit();
         if (tool === 'sensor') app.onSensorPlaced();
         app.setTool('select');
@@ -460,13 +460,13 @@
       } else if (tool === 'blueprint') {
         const q = this.bpPts;
         this.ghost = q && this.app.state.bpScale ? { type: 'scale', x1: q.x1, y1: q.y1, x2: q.done ? q.x2 : p.x, y2: q.done ? q.y2 : p.y, done: q.done } : null;
-      } else if (tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') {
+      } else if (S.OPENING_TOOLS[tool]) {
         let wall, s;
         if (this.opDrag) { wall = this.opDrag.wall; s = S.projectOnWall(wall, p.x, p.y).s; }
         else { const near = this.nearestWall(p); if (near) { wall = near.wall; s = near.s; } }
         if (wall) {
           const g = this.openingAt(wall, s, S.openingDefault(this.scene, tool), this.opDrag);
-          this.ghost = { type: 'opening', wall, pos: g.pos, w: g.w, kind: tool, valid: g.valid };
+          this.ghost = { type: 'opening', wall, pos: g.pos, w: g.w, kind: S.OPENING_TOOLS[tool], dock: tool === 'dock', valid: g.valid };
         } else this.ghost = null;
       } else if (tool === 'measure') {
         const m = this.measure;
@@ -660,9 +660,10 @@
         const g = this.ghost; this.opDrag = null;
         if (g && g.type === 'opening' && g.valid) {
           const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, g.kind === 'vent', opts.glazing);      // a vent is there to let air through: a new one is open
+          if (g.dock) o.dock = true;
           app.commit();
           app.select({ type: 'opening', id: o.id });
-        } else if (g && g.type === 'opening') app.toast('That spot is too tight for a ' + g.kind + '.');
+        } else if (g && g.type === 'opening') app.toast('That spot is too tight for a ' + (g.dock ? 'dock door' : g.kind) + '.');
         this.updateGhost(p, e);
       }
     }

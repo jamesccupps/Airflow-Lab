@@ -381,6 +381,93 @@
       k.cyl(iron, Math.min(0.075, L * 0.16), up, 'y', -L * 0.18, top + up / 2, 0);
     },
     // a ceiling fan: a rod down from the ceiling, a motor, five blades that turn, a lamp
+    // ---- shops, plants and laboratories ----
+    // a make-up air unit: a casing with louvres on both faces, its burner section marked on top
+    makeupair(k) {
+      const { L, H, W } = k.c, n = Math.max(3, Math.round(H / 0.12));
+      const cab = k.mat(0x8794a1, 0.5, 0.35), dark = k.mat(0x20242a, 0.7), slat = k.glowing(k.mat(0xc9d6e2, 0.45, 0.3)), acc = k.mat(0xff8a3d, 0.4);
+      k.box(cab, L, H, W, 0, 0, 0);
+      k.grille(dark, slat, 1, 0, H * 0.76, W * 0.84, n, 0.4);
+      k.grille(dark, k.mat(0x8f99a4, 0.5, 0.3), -1, 0, H * 0.76, W * 0.84, n, 0.6);
+      k.box(acc, L * 0.3, 0.02, W * 0.5, 0, H / 2 + 0.01, 0);
+    },
+    // a unit heater: a casing hung on two rods, louvres in front, its fan behind
+    unitheater(k) {
+      const { L, H, W } = k.c, up = k.c.plan ? k.c.ceil : 0.3;
+      const cab = k.mat(0xc97a48, 0.5, 0.3), dark = k.mat(0x20242a, 0.7), slat = k.glowing(k.mat(0xe7c3a6, 0.45, 0.3)), rod = k.mat(0x59616d, 0.5, 0.5);
+      k.box(cab, L, H, W, 0, 0, 0);
+      k.grille(dark, slat, 1, 0, H * 0.8, W * 0.84, Math.max(3, Math.round(H / 0.1)), 0.5);
+      fanHead(k, Math.min(H, W) * 0.36, 0.08, -L / 2 - 0.05, 0, 0, rod, k.mat(0x8d97a2, 0.4, 0.5), 14);
+      if (up > 0.02) for (const s of [-1, 1]) k.cyl(rod, 0.012, up, 'y', 0, H / 2 + up / 2, s * W * 0.3);
+    },
+    // a machine: a bed, a motor, a wheel that turns, a control cabinet
+    process(k) {
+      const { L, H, W } = k.c;
+      const bed = k.mat(0x6a7079, 0.6, 0.4), motor = k.mat(0xc9a36b, 0.5, 0.3), dark = k.mat(0x30353c, 0.6, 0.3), steel = k.glowing(k.mat(0xaab2bb, 0.35, 0.7), 0.25);
+      k.box(bed, L, H * 0.5, W, 0, -H * 0.25, 0);
+      k.cyl(motor, H * 0.16, W * 0.4, 'z', -L * 0.2, H * 0.16, -W * 0.18);
+      const wheel = k.cyl(steel, Math.min(H * 0.22, L * 0.3), 0.06, 'z', L * 0.18, H * 0.22, W * 0.2, null, null, 24);
+      k.spin.push({ obj: wheel, axis: 'y', rate: 3 });
+      k.box(dark, L * 0.22, H * 0.42, W * 0.24, -L * 0.32, H * 0.21, W * 0.3);
+      k.box(steel, L * 0.5, 0.03, W * 0.3, L * 0.15, H * 0.02, -W * 0.25);
+    },
+    // a process cooling unit: a tall cabinet, cold air out of a grille near the top, room air in low at the back
+    processcool(k) {
+      const { L, H, W } = k.c;
+      const cab = k.mat(0xdfe8ef, 0.45, 0.25), dark = k.mat(0x20242a, 0.7), slat = k.glowing(k.mat(0xc4ccd4, 0.45, 0.3)), acc = k.mat(0x58b0e6, 0.4), seam = k.mat(0x8795a2, 0.6, 0.3);
+      const lamp = k.mat(0x2a2f36, 0.4); k.run.push(lamp);
+      k.box(seam, L * 0.97, H * 0.05, W * 0.98, 0, -H / 2 + H * 0.025, 0);
+      k.box(cab, L, H * 0.95, W, 0, H * 0.025, 0);
+      k.grille(dark, slat, 1, H * 0.29, H * 0.3, W * 0.8, 5, 0.3);
+      k.box(acc, 0.006, H * 0.03, W * 0.2, L / 2 + 0.006, H * 0.04, -W * 0.28);
+      k.ball(lamp, 0.014, L / 2 + 0.004, H * 0.04, W * 0.34);
+      k.grille(dark, k.mat(0x8f99a4, 0.5, 0.3), -1, -H * 0.2, H * 0.42, W * 0.8, 7, 0.3);
+    },
+    // a fume hood: a cupboard, a bench, the work space behind a glass sash, and its duct up through the roof
+    fumehood(k) {
+      const { L, H, W, d } = k.c, T = k.T, up = k.c.plan ? k.c.ceil : 0.3;
+      const cab = k.mat(0xc3ccd4, 0.5, 0.3), base = k.mat(0xaab4be, 0.6, 0.2), dark = k.mat(0x39424c, 0.8), top = k.mat(0x2b3036, 0.5, 0.2), duct = k.mat(0x9aa5b0, 0.4, 0.6);
+      const glass = new T.MeshStandardMaterial({ color: 0xaad7fa, transparent: true, opacity: 0.35, roughness: 0.1, metalness: 0.1 });
+      const sash = Math.max(10, Math.min(100, d.sash == null ? 100 : d.sash)) / 100, bench = -H / 2 + H * 0.38, roof = H / 2 - H * 0.12, tall = roof - bench;
+      k.box(base, L, H * 0.38, W, 0, -H / 2 + H * 0.19, 0);                                   // the cupboard
+      k.box(top, L * 1.02, 0.03, W * 1.01, 0, bench + 0.015, 0);                                // the bench top
+      k.box(cab, 0.04, tall, W, -L / 2 + 0.02, bench + tall / 2, 0);                            // the back
+      for (const s of [-1, 1]) k.box(cab, L, tall, 0.04, 0, bench + tall / 2, s * (W / 2 - 0.02));     // the sides
+      k.box(cab, L, H * 0.12, W, 0, H / 2 - H * 0.06, 0);                                       // the top, with the fan's collar
+      k.box(dark, L * 0.9, tall * 0.98, W * 0.9, -L * 0.02, bench + tall / 2, 0).userData.noShadow = true;   // (the dark of the work space)
+      const pane = k.box(glass, 0.012, tall * (1 - sash) + 0.02, W * 0.9, L / 2 - 0.02, roof - tall * (1 - sash) / 2, 0); pane.userData.noShadow = true;
+      if (up > 0.02) k.cyl(duct, Math.min(0.15, W * 0.12), up, 'y', -L * 0.1, H / 2 + up / 2, 0);
+    },
+    // a dust collector: the filter house on legs, the cone-shaped hopper under it, the bin, the fan on top
+    dustcollector(k) {
+      const { L, H, W } = k.c, R = Math.min(L, W) * 0.42;
+      const steel = k.mat(0x8a96a2, 0.45, 0.5), dark = k.mat(0x4c545d, 0.6, 0.4), bin = k.mat(0x59626c, 0.6, 0.3), acc = k.mat(0xd9dee3, 0.5, 0.2);
+      k.cyl(steel, R, H * 0.5, 'y', 0, H * 0.25, 0, null, null, 28);
+      k.cyl(steel, R * 0.22, H * 0.3, 'y', 0, -H * 0.15, 0, null, R, 28);                       // the hopper (narrow at the bottom)
+      k.cyl(bin, R * 0.34, H * 0.14, 'y', 0, -H * 0.37, 0);
+      for (const a of [0.785, 2.356, 3.927, 5.498]) k.box(dark, 0.05, H * 0.56, 0.05, R * 0.9 * Math.cos(a), -H / 2 + H * 0.28, R * 0.9 * Math.sin(a));
+      k.box(acc, 0.02, H * 0.2, W * 0.3, R + 0.01, H * 0.3, 0);                                  // the cleaned air's outlet
+      k.cyl(dark, R * 0.3, 0.12, 'y', 0, H * 0.5 + 0.02, 0);
+    },
+    // an air curtain: a long casing over the door, its slot underneath, and the sheet of air it blows down
+    aircurtain(k) {
+      const { L, H, W } = k.c, T = k.T, down = k.c.plan ? k.c.floor : 0;
+      const cab = k.mat(0xdbe4ea, 0.45, 0.3), dark = k.mat(0x20242a, 0.7);
+      k.box(cab, L, H, W, 0, 0, 0);
+      k.box(dark, L * 0.4, 0.008, W * 0.94, -L * 0.1, -H / 2 - 0.003, 0);
+      if (!k.c.off && down > 0.05) {
+        const air = new T.MeshBasicMaterial({ color: 0x78cdf0, transparent: true, opacity: 0.16, depthWrite: false, side: T.DoubleSide });
+        const sheet = k.box(air, 0.02, down, W * 0.94, -L * 0.1, -H / 2 - down / 2, 0); sheet.userData.noShadow = true;
+      }
+    },
+    // a VAV box: a sheet-metal casing in the duct, a round collar on each end, its control box on the side
+    vav(k) {
+      const { L, H, W } = k.c;
+      const cab = k.glowing(k.mat(0x8fb0c6, 0.45, 0.45), 0.5), ctl = k.mat(0x3d4a55, 0.6, 0.2), collar = k.mat(0xb8c4ce, 0.35, 0.7);
+      k.box(cab, L * 0.8, H * 0.85, W * 0.8, 0, 0, 0);
+      for (const s of [-1, 1]) k.cyl(collar, Math.min(H, W) * 0.3, L * 0.14, 'x', s * L * 0.45, 0, 0);
+      k.box(ctl, L * 0.4, H * 0.5, 0.08, -L * 0.1, 0, W * 0.4 + 0.04);
+    },
     ceilfan(k) {
       const { L, H, W, d } = k.c;
       const metal = k.mat(0x8c8478, 0.4, 0.6), wood = k.mat(0x9c7a50, 0.6), lamp = k.mat(0xfff1d0, 0.4, 0, k.c.off ? null : { emissive: 0xffe2a8, emissiveIntensity: 0.6 });

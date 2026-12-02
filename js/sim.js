@@ -30,7 +30,14 @@
   };
   // An economizer cools with outdoor air while that air is this much cooler than the air coming back to the unit
   // (2 F) and no warmer than the high limit (75 F: the usual fixed dry-bulb limit). It goes by temperature alone.
-  const ECON = { margin: 2 / 1.8, high: (75 - 32) / 1.8 };
+  // An economizer that goes by enthalpy also wants the outdoor air to hold less heat in all (its warmth and its
+  // moisture together) than the air coming back, by 1 BTU/lb: cool damp air can cost more to dry than it saves.
+  const ECON = { margin: 2 / 1.8, high: (75 - 32) / 1.8, hMargin: 2326 };
+  // Outdoor air by CO2: an air handler told to go by the CO2 in the air coming back brings in all of its outdoor air
+  // setting at the CO2 setting and above, a quarter of it 200 ppm lower and below, and in between by the CO2.
+  const DCV = { band: 200, least: 0.25, outdoors: 420 };
+  // the heat a kg of dry air holds with its moisture, J/kg (0 at 0 C, dry)
+  const enthalpy = (t, w) => 1005 * t + w * (2.501e6 + 1860 * t);
   const GRAV = 9.81;
   const BC_CLOSED = 0, BC_OPEN = 1, BC_INFLOW = 2;
 
@@ -931,7 +938,9 @@
         let t = 0, w = 0, sm = 0, cc = 0;
         const from = p.from, n = from.length;
         for (let k = 0; k < n; k++) { const c = from[k]; t += T[c]; w += hum[c]; sm += smoke[c]; cc += co2[c]; }
-        for (let k = 0; k < p.to.length; k++) { const c = p.to[k]; srcT[c] = t / n; srcW[c] = w / n; srcS[c] = sm / n; srcC[c] = cc / n; }
+        const ks = p.keep == null ? 1 : p.keep;      // (a dust collector's filters: the share of the smoke that gets through)
+        p.caught = p.q > 0 ? p.q * (1 - ks) * sm / n : 0;      // g/s it is catching now
+        for (let k = 0; k < p.to.length; k++) { const c = p.to[k]; srcT[c] = t / n; srcW[c] = w / n; srcS[c] = ks * sm / n; srcC[c] = cc / n; }
       }
     }
 
@@ -999,11 +1008,23 @@
         let h = 0, m = 0;
         for (const r of s.retRoots) { h += H[r]; m += M[r]; }
         const tMix = m > 0 ? h / m : this.tout;
-        const out = s.unit ? s.unit.out : 0;
+        let out = s.unit ? s.unit.out : 0;
+        const wBack = q > 0 ? w / q : this.humOut, cBack = q > 0 ? cc / q : 0;
         let f = s.oa > 0 ? Math.min(1, s.oa) : 0, free = 0;
+        if (s.dcv > 0 && f > 0) { const k = Math.max(0, Math.min(1, (DCV.outdoors + cBack - (s.dcv - DCV.band)) / DCV.band)); f *= DCV.least + (1 - DCV.least) * k; }
+        s.oaLeast = f; s.co2Back = DCV.outdoors + cBack;
+        if (s.sat != null && s.unit) {
+          // a unit that holds its supply air at a setting (it feeds VAV boxes): the coil does just what brings the
+          // mixed air there, within what it can give
+          const u = s.unit, capH = u.capH == null ? u.cap : u.capH, capC = u.capC == null ? u.cap : u.capC;
+          let need = rc * s.Q * (s.sat - (tMix + f * (this.tout - tMix))) - s.fanW;
+          if (need > capH) need = capH; else if (need < -capC) need = -capC;
+          if (u.mode === 'heat' && need < 0) need = 0; else if (u.mode === 'cool' && need > 0) need = 0;
+          this.totalPower += need - u.out; u.out = need; out = need;
+        }
         if (s.econ && out < 0 && f < 1) {
           const dT = tMix - this.tout;
-          if (dT > ECON.margin && this.tout <= ECON.high) {
+          if (dT > ECON.margin && this.tout <= ECON.high && (s.econ !== 'enthalpy' || enthalpy(this.tout, this.humOut) < enthalpy(tMix, wBack) - ECON.hMargin)) {
             const can = rc * s.Q * (1 - f) * dT;          // W of cooling in going all the way to outdoor air
             free = Math.min(-out, can); f += (1 - f) * free / can;
           }
@@ -1023,7 +1044,8 @@
         let wm = q > 0 ? w / q : this.humOut, smm = q > 0 ? sm / q : 0, ccm = q > 0 ? cc / q : 0;
         if (f > 0) { wm += f * (this.humOut - wm); smm *= 1 - f; ccm *= 1 - f; }      // (CO2 is counted above outdoors: outdoor air brings none)
         for (const t of s.supTerms) {
-          const cells = t.cells, tt = Tn[t.node];
+          // (behind a VAV box with reheat: its coil warms the air the box passes)
+          const cells = t.cells, tt = Tn[t.node] + (t.box && t.box.reheat > 0 && t.box.qNow > 1e-9 ? t.box.reheat / (rc * t.box.qNow) : 0);
           t.temp = tt;
           for (let k = 0; k < cells.length; k++) { const c = cells[k]; srcT[c] = tt; srcW[c] = wm; srcS[c] = smm; srcC[c] = ccm; }
         }
@@ -1801,5 +1823,5 @@
     }
   }
 
-  return { Sim, AIR, ECON, GRAV, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, FILM_PER_SPEED, FILM_CONV, psy, kSnow, L_FUS, RHO_ICE, RHO_WATER };
+  return { Sim, AIR, ECON, DCV, enthalpy, GRAV, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, FILM_PER_SPEED, FILM_CONV, psy, kSnow, L_FUS, RHO_ICE, RHO_WATER };
 });

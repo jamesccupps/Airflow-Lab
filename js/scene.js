@@ -47,6 +47,12 @@
   // Openings in a wall: window, door, or a louvred vent (attic, soffit, ridge, crawl space).
   // (a 'gap' is a doorway, archway or pass-through with nothing in it: always open, with a door's size until its heights are set)
   const OPENING_LABEL = { window: 'Window', door: 'Door', vent: 'Vent', gap: 'Opening' };
+  // A dock door is a door (kind 'door') with `dock` set: 9 ft wide and 10 ft high to begin with, an insulated
+  // sectional door that rolls up (about R-4 as it hangs, with its tracks and seals), drawn dashed, with no swing.
+  const DOCK = { c: 1.4, rhoCp: 1.5e5, z1: 3.048 };
+  const openingLabel = (o) => (o.kind === 'door' && o.dock ? 'Dock door' : OPENING_LABEL[o.kind] || 'Window');
+  // the tools that put an opening in a wall, and the kind each makes
+  const OPENING_TOOLS = { window: 'window', door: 'door', vent: 'vent', gap: 'gap', dock: 'door' };
   // Heat stored by floors, ceilings and furnishings, J per m2 of floor per K (the usual
   // building-energy classes). The picture does not draw these, so each room air cell is tied
   // to a store of this size. 'none' leaves the rooms as bare air.
@@ -111,7 +117,7 @@
   // (a ceiling fan seen from the side is a thin, wide thing; seen from above, a disc)
   const deviceSize = (s, kind) => { const u = unitOf(s), def = DEVICES[kind]; return { w: r4((kind === 'ceilfan' && s.mode === 'section' ? 2 : def.w) * u), h: r4(def.h * u) }; };
   // 1.2 m / 4 ft window, 1 m / 3 ft door
-  const openingDefault = (s, kind) => r4((kind === 'door' || kind === 'gap' ? (gridOf(s) === 'ft' ? 9 : 10) : kind === 'vent' ? 4 : 12) * unitOf(s));
+  const openingDefault = (s, kind) => r4((kind === 'dock' ? 27 : kind === 'door' || kind === 'gap' ? (gridOf(s) === 'ft' ? 9 : 10) : kind === 'vent' ? 4 : 12) * unitOf(s));
   const nearest = (list, v, dflt) => { let best = list[dflt], bd = Infinity; for (const x of list) { const d = Math.abs(x - v); if (d < bd) { bd = d; best = x; } } return best; };
 
   // w is the size along the device's direction (angle), h the size across it, both in grid units.
@@ -135,6 +141,7 @@
     humid: { label: 'Humidifier', color: '#cfe6f2', w: 4, h: 4, fields: ['hset', 'water'], directional: true, humid: 'wet', defaults: { hset: 40, water: 2.6e-4, speed: 0.5 }, what: 'Evaporates water into the air while the room is drier than its setting. Evaporating it cools the air a little.' },
     appliance: { label: 'Appliance', color: '#e3e8ee', w: 6, h: 6, fields: ['power'], defaults: { power: 150 }, what: 'Anything that gives off steady heat: a refrigerator, a television, a computer, lights.' },
     sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
+    vav: { label: 'VAV box', color: '#7fb6d9', w: 6, h: 6, big: true, fields: ['qmax', 'qmin', 'coolto', 'heatto', 'reheat'], defaults: { qmax: 0.18878, qmin: 30, coolTo: 23.8889, heatTo: 21.1111, reheat: 0 }, what: 'A box on a supply duct with its own thermostat, for one room or zone. It lets through more of the air handler\'s cool air as its rooms warm up, down to a least amount when they need none, and a reheat coil in it can warm that air when the rooms get cold. Put it on the duct that feeds the zone\'s registers. The air handler then holds its supply air at a set temperature and its blower slows as the boxes close.' },
   };
   const MAX_SENSORS = 8;
   // What a sensor's temperature is. 'air': the air where it sits, at once (a fast bare probe). 'room': what a real
@@ -190,10 +197,16 @@
     waterheater: { base: 'appliance', label: 'Water heater', w: 6, h: 6, defaults: { power: 120 }, what: 'A tank water heater: the heat its tank and pipes lose to the room.' },
     // shops, stores and warehouses (big: their sliders reach commercial sizes)
     rtu: { base: 'ahu', label: 'Rooftop unit', color: '#8fa3b8', w: 15, h: 21, big: true, defaults: { capacity: 35168.5, thru: 1.88779, oa: 15, econ: true }, what: 'A packaged unit on the roof: 10 tons (120,000 BTU/h) and 4,000 CFM to begin with. It heats and cools as a heat pump, brings in outdoor air, and with its economizer cools with outdoor air when that is cool enough. Run ducts from its front to supply registers and from its back to return grilles: the outdoor air comes in once it has a duct.' },
-    makeupair: { base: 'supply', label: 'Make-up air unit', color: '#6fc3d8', w: 4, h: 12, big: true, defaults: { flow: 1.41584, temp: 18.3333, speed: 2.54 }, what: 'Brings in outdoor air to replace what exhaust fans and hoods take out: 3,000 CFM to begin with, warmed to its set temperature when outdoors is colder (it does not cool or dry the air). Without it a big exhaust fan pulls its air in through doors and cracks, or moves little.' },
-    unitheater: { base: 'rack', label: 'Unit heater', color: '#e0864f', w: 4, h: 6, big: true, fields: ['heatout', 'tstat', 'cfm'], defaults: { power: 17584.3, speed: 2.54, tstat: true, setpoint: 15.5556 }, what: 'A heater with a fan, hung under the roof of a shop or a warehouse: 60,000 BTU/h on a thermostat, blowing the way its arrow points. Its heat is counted like electric heat (gas is not counted yet).' },
+    makeupair: { base: 'supply', label: 'Make-up air unit', color: '#6fc3d8', w: 4, h: 12, big: true, fuels: true, defaults: { flow: 1.41584, temp: 18.3333, speed: 2.54 }, what: 'Brings in outdoor air to replace what exhaust fans and hoods take out: 3,000 CFM to begin with, warmed to its set temperature when outdoors is colder (it does not cool or dry the air). Without it a big exhaust fan pulls its air in through doors and cracks, or moves little.' },
+    unitheater: { base: 'rack', label: 'Unit heater', color: '#e0864f', w: 4, h: 6, big: true, fuels: true, fields: ['heatout', 'tstat', 'cfm'], defaults: { power: 17584.3, speed: 2.54, tstat: true, setpoint: 15.5556 }, what: 'A heater with a fan, hung under the roof of a shop or a warehouse: 60,000 BTU/h on a thermostat, blowing the way its arrow points. It burns natural gas to begin with (four fifths of the gas\'s heat reaches the room, the rest goes up its flue), or it can be electric.' },
     roofexhaust: { base: 'exhaust', like: 'bathfan', label: 'Roof exhaust fan', color: '#b9a6ef', w: 9, h: 9, big: true, defaults: { flow: -2.35974 }, what: 'A fan on the roof that pulls air out of the space below: 5,000 CFM. As much outdoor air has to come in: through a make-up air unit, open doors, or the cracks of the building.' },
     bigfan: { base: 'ceilfan', label: 'Big ceiling fan', w: 48, h: 48, defaults: { speed: 1.2 }, what: 'A slow fan 16 ft across under a high roof. It pushes the warm air that gathers up there back down to the floor. It needs air that can move up and down: 3D air in a floor plan.' },
+    // plants and laboratories
+    process: { base: 'smoke', like: 'appliance', label: 'Machine or process', color: '#c9a36b', w: 12, h: 18, big: true, fields: ['heatout', 'moist', 'smoke'], defaults: { smoke: 0, power: 10000, moist: 0 }, what: 'A machine, an oven, a row of motors: anything in a plant that gives off steady heat, 34,000 BTU/h (10 kW) to begin with, and steam or smoke if you set them. Nearly all the electricity a machine draws ends up as heat in the room.' },
+    processcool: { base: 'cooler', label: 'Process cooling unit', color: '#58b0e6', w: 9, h: 18, big: true, defaults: { power: -35168.5, tstat: true, setpoint: 23.889 }, what: 'A cooling unit for a room full of machines or computers: 10 tons (120,000 BTU/h) on its own thermostat. The heat it takes out of the room goes outdoors.' },
+    fumehood: { base: 'exhaust', like: 'hood', label: 'Fume hood', color: '#b7c2cc', w: 9, h: 18, big: true, fields: ['facev', 'sash'], defaults: { flow: -0.5506, sash: 100 }, what: 'A laboratory fume hood, 6 ft wide. It pulls room air in at its open front at a set speed (100 ft a minute is usual) and sends it outdoors: about 1,170 CFM with the sash fully up, less as the sash comes down. As much outdoor air has to come in.' },
+    dustcollector: { base: 'exhaust', label: 'Dust collector', color: '#9aa7b5', w: 12, h: 12, big: true, fields: ['exflow', 'catch', 'motor'], defaults: { flow: -0.9439, back: true, catch: 99, power: 3700 }, what: 'Pulls dusty or smoky air through its filters: 2,000 CFM. The cleaned air goes back into the room (no outdoor air is needed, and its motor\'s heat stays indoors), or outdoors, and then as much outdoor air has to come in. Smoke stands for the dust.' },
+    aircurtain: { base: 'appliance', label: 'Air curtain', color: '#8fd0e8', w: 3, h: 9, big: true, fields: ['stops', 'power'], defaults: { power: 500, stops: 70 }, what: 'A fan over a doorway that blows a sheet of air down across it. While the door stands open it stops a good part of the air that would pass (70% is a usual figure): put it on the wall over a door, a dock door or an opening, as wide as the door. Its motor\'s electricity ends up as heat indoors.' },
   };
   for (const id of Object.keys(NAMED)) {
     const v = NAMED[id], b = DEVICES[v.base];
@@ -208,6 +221,55 @@
   const baseOf = (kind) => (DEVICES[kind] && DEVICES[kind].base) || kind;
   // Things that go on the ceiling.
   const ON_CEILING = { ceilfan: 1, bathfan: 1, housefan: 1, light: 1, register: 1, rtu: 1, roofexhaust: 1, bigfan: 1, unitheater: 1 };
+  // Natural gas. A vented burner (a unit heater, the furnace of an air handler or rooftop unit) sends about a fifth
+  // of the gas's heat up its flue: 80% reaches the air. A make-up air unit burns it in the air stream itself
+  // (direct-fired): all the heat that can be felt stays in the air, 92% of the gas's full heat (the rest is in the
+  // steam the flame makes), and so do the flame's steam and CO2: for every joule of gas (methane, 55.5 MJ/kg),
+  // 2.25 kg of water and 2.74 kg of CO2 (1.8 kg/m3) for each kg burned. therm: the joules in a therm.
+  const GAS = { eff: 0.8, direct: 0.92, therm: 105.5056e6, water: 2.25 / 55.5e6, co2: 2.74 / 55.5e6 / 1.8 };
+  // Does this thing burn gas for its heat? (A thing with a choice of fuel burns gas unless set to electricity; an
+  // air handler or rooftop unit heats as a heat pump unless set to a gas furnace.)
+  const burnsGas = (d) => { const def = DEVICES[lookOf(d)]; return def && def.fuels ? d.fuel !== 'elec' : d.kind === 'ahu' && d.heatBy === 'gas'; };
+  // The gas a make-up air unit burns to warm q m3/s of outdoor air from tout to its setting, W of gas.
+  const makeupGas = (q, temp, tout) => AIR.rhoCp * Math.max(0, q) * Math.max(0, temp - tout) / GAS.direct;
+  // The gas a thing is burning now, W (0 for anything that burns none). u: its thermostat unit, when it has one;
+  // sim: for a make-up air unit, the weather and how much of its set air it really moves.
+  function gasUse(d, u, sim) {
+    if (!d.on || !burnsGas(d)) return 0;
+    if (lookOf(d) === 'makeupair') { const f = sim && sim.flowFac ? sim.flowFac.get(d.id) : null; return makeupGas((d.flow || 0) * (f == null ? 1 : f), d.temp == null ? 18 : d.temp, sim ? sim.tout : 0); }
+    return Math.max(0, u ? u.out : d.tstat ? 0 : d.power || 0) / GAS.eff;
+  }
+  // A fume hood's open front, m2: its width less the frame, by 28 in of sash height, by how far the sash is up.
+  const hoodArea = (d) => Math.max(0.3, d.h - 0.3048) * 0.7112 * Math.max(10, Math.min(100, d.sash == null ? 100 : d.sash)) / 100;
+  // An air curtain over a doorway: the share of the doorway that still passes air while the door stands open
+  // (1: all of it). A curtain that stops 70% leaves the doorway passing what a door 30% as wide would. It counts
+  // for the part of the door's width it covers; it has to be on the door's wall (within 0.6 m of it) and switched on.
+  function openShare(scene, o) {
+    const w = scene.walls.find((x) => x.id === o.wall);
+    if (!w) return 1;
+    let best = 0;
+    for (const d of scene.devices) {
+      if (d.as !== 'aircurtain' || d.on === false) continue;
+      const pr = projectOnWall(w, d.x, d.y);
+      if (Math.abs(pr.perp) > rasterHalf(w.t, scene.dx) + 0.6) continue;
+      const cover = Math.min(pr.sRaw + d.h / 2, o.pos + o.w / 2) - Math.max(pr.sRaw - d.h / 2, o.pos - o.w / 2);
+      if (cover > 0) best = Math.max(best, Math.max(0, Math.min(90, d.stops == null ? 70 : d.stops)) / 100 * Math.min(1, cover / o.w));
+    }
+    return 1 - best;
+  }
+  // The opening an air curtain at this spot would hang over, if any (for the editor's magnet and the panel).
+  function curtainDoor(scene, d) {
+    let best = null, bd = Infinity;
+    for (const o of scene.openings) {
+      if (o.kind !== 'door' && o.kind !== 'gap') continue;
+      const w = scene.walls.find((x) => x.id === o.wall);
+      if (!w) continue;
+      const pr = projectOnWall(w, d.x, d.y);
+      if (Math.abs(pr.perp) > rasterHalf(w.t, scene.dx) + 0.6 || Math.abs(pr.sRaw - o.pos) > o.w / 2 + d.h / 2) continue;
+      if (Math.abs(pr.sRaw - o.pos) < bd) { bd = Math.abs(pr.sRaw - o.pos); best = o; }
+    }
+    return best;
+  }
   // A fan set through a wall has its own hole. For the air it is an open vent of the fan's size, where
   // the fan is, through the wall it sits in. (Switched off, it is still a hole: air can drift through.)
   // (depth: the ceiling height the solver works with, when it is not the layout's own)
@@ -232,7 +294,7 @@
   //   'in'  set into a wall, facing the room: a supply or exhaust grille
   //   'by'  usually stood against a wall, so it clicks to one that is close: a radiator, a range
   const MOUNT = { heatpump: 'on', baseboard: 'on', hwbaseboard: 'on', fireplace: 'on', hood: 'on', supply: 'in', exhaust: 'in', windowac: 'in', windowfan: 'in', wallfan: 'in', washer: 'by', dishwasher: 'by',
-    makeupair: 'in', heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
+    makeupair: 'in', aircurtain: 'over', fumehood: 'by', processcool: 'by', dustcollector: 'by', heater: 'by', radiator: 'by', spaceheater: 'by', cooler: 'by', smoke: 'by', range: 'by', appliance: 'by', fridge: 'by', dryer: 'by', tv: 'by', computer: 'by', waterheater: 'by', shower: 'by' };
   // Where a thing of this kind would sit against the wall nearest (x, y): its centre and the way it
   // faces, which is away from the wall on the side the point is on. null when no wall is close
   // enough or the spot is a doorway. isRoom(x, y) says which side is indoors, for a point on the
@@ -240,7 +302,7 @@
   function mountAt(scene, kind, x, y, isRoom, size) {
     const how = MOUNT[kind];
     if (!how) return null;
-    const sz = size || deviceSize(scene, kind), dx = scene.dx, reach = how === 'by' ? 0.45 : 0.9;
+    const sz = size || deviceSize(scene, kind), dx = scene.dx, reach = how === 'by' ? 0.45 : 0.9, over = how === 'over';
     let best = null, bd = Infinity;
     for (const w of scene.walls) {
       const pr = projectOnWall(w, x, y), half = rasterHalf(w.t, dx);
@@ -254,8 +316,16 @@
     const { w, pr, half } = best, L = pr.L, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
     // along the wall: a whole number of cells from its start, clear of the corners
     const lo = sz.h / 2 + half, hi = L - lo;
-    const st = editStep(scene), s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / st) * st)) : L / 2;
-    for (const o of scene.openings) {
+    const st = editStep(scene);
+    let s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / st) * st)) : L / 2, overDoor = null;
+    if (over) {
+      // an air curtain goes over a doorway: the nearest door or opening in this wall, and its middle
+      let door = null, dd = Infinity;
+      for (const o of scene.openings) if (o.wall === w.id && (o.kind === 'door' || o.kind === 'gap') && Math.abs(o.pos - pr.sRaw) < Math.min(dd, o.w / 2 + 0.9)) { dd = Math.abs(o.pos - pr.sRaw); door = o; }
+      if (!door) return null;
+      s = door.pos; overDoor = door;
+    }
+    for (const o of over ? [] : scene.openings) {
       // a doorway is no place for anything; a grille cannot go where a window is, but a window unit can
       if (o.wall !== w.id || (o.kind !== 'door' && o.kind !== 'gap' && (how !== 'in' || kind === 'windowac' || kind === 'windowfan'))) continue;
       if (s - sz.h / 2 < o.pos + o.w / 2 && s + sz.h / 2 > o.pos - o.w / 2) return null;
@@ -271,7 +341,9 @@
     let angle = Math.atan2(ny, nx) * 180 / Math.PI;
     angle = Math.round((((angle % 360) + 360) % 360) * 100) / 100;
     if (angle >= 360) angle = 0;
-    return { x: r4(w.x1 + ux * s + nx * out), y: r4(w.y1 + uy * s + ny * out), angle, wall: w, how };
+    // (over a door: as wide as the door, its bottom just above the door's top, as far as the ceiling lets it)
+    const top = overDoor ? openingSpan(overDoor, scene.depth)[1] : 0;
+    return { x: r4(w.x1 + ux * s + nx * out), y: r4(w.y1 + uy * s + ny * out), angle, wall: w, how, over: overDoor ? { h: overDoor.w, z: Math.max(0, Math.min(top + 0.02, scene.depth - 0.32)) } : null };
   }
 
   function newScene(mode) {
@@ -511,7 +583,7 @@
   function openingSpan(o, depth) {
     const kind = typeof o === 'string' ? o : o.kind;
     let z0, z1;
-    if (kind === 'door' || kind === 'gap') { z0 = 0; z1 = Math.min(2.03, depth - 0.15); }
+    if (kind === 'door' || kind === 'gap') { z0 = 0; z1 = Math.min(typeof o !== 'string' && o.dock ? DOCK.z1 : 2.03, depth - 0.15); }
     else if (kind === 'vent') { z0 = 0.15; z1 = 0.5; }
     else { z0 = Math.min(0.9, depth * 0.36); z1 = Math.max(z0 + 0.4, Math.min(2.1, depth - 0.3)); }
     if (typeof o !== 'string' && o.z0 != null && o.z1 != null) {
@@ -551,6 +623,12 @@
       case 'unitheater': return [Math.max(0.4, depth - 0.95), depth - 0.35];
       case 'makeupair': return [Math.max(0.3, depth - 1.0), depth - 0.2];
       case 'bigfan': return [depth - 0.6, depth - 0.4];
+      case 'process': return [0, Math.min(1.8, depth - 0.2)];
+      case 'processcool': return [0, Math.min(1.9, depth - 0.2)];
+      case 'fumehood': return [0, Math.min(2.35, depth - 0.1)];
+      case 'dustcollector': return [0, Math.min(2.7, depth - 0.1)];
+      case 'aircurtain': return [Math.min(2.1, depth - 0.45), Math.min(2.4, depth - 0.15)];
+      case 'vav': return [depth + 0.06, depth + 0.46];
       case 'wallfan': return [depth - 0.6, depth - 0.2];
       case 'windowfan': return [0.95, 1.45];
       case 'washer': return [0, 1.0];
@@ -855,6 +933,7 @@
   // opts.forceClosed treats every opening as closed (used to find the rooms).
   function rasterize(scene, sim, opts) {
     opts = opts || {};
+    sim.redo = false;
     const { nx, ny, dx, n } = sim;
     const { solid, tag, kCond, rhoCp } = sim;
     solid.fill(0); tag.fill(0); kCond.fill(AIR.k); rhoCp.fill(AIR.rhoCp);
@@ -900,15 +979,22 @@
       const half = rasterHalf(w.t, dx);
       const isOpen = o.open && !opts.forceClosed;
       // a shut vent is a thin louvre: it stops air but hardly insulates
-      const cond = o.kind === 'door' ? DOOR.c : o.kind === 'vent' ? GLAZING.single.c : (GLAZING[o.glazing] || GLAZING.double).c;
+      const cond = o.kind === 'door' ? (o.dock ? DOCK.c : DOOR.c) : o.kind === 'vent' ? GLAZING.single.c : (GLAZING[o.glazing] || GLAZING.double).c;
       // (share: on the big cells an opening is whole cells; shut, it passes the heat and the sun of its real width)
       const { cells, share } = openingCells(sim, w, o, half);
+      // an air curtain over an open doorway: only the middle part of it passes air (openShare), at least one cell
+      const part = isOpen && !o.through ? openShare(scene, o) : 1;
+      let through = null;
+      if (part < 1 && cells.length > 1) {
+        through = new Set(openingCells(sim, w, Object.assign({}, o, { w: o.w * part }), half).cells.filter((c) => cells.includes(c)));
+        if (!through.size) { let best = cells[0], bd = Infinity; for (const c of cells) { const q = Math.hypot(((c % nx) + 0.5) * dx - (w.x1 + (w.x2 - w.x1) * o.pos / L), (((c / nx) | 0) + 0.5) * dx - (w.y1 + (w.y2 - w.y1) * o.pos / L)); if (q < bd) { bd = q; best = c; } } through.add(best); }
+      }
       for (const c of cells) {
-        if (isOpen) { solid[c] = 0; tag[c] = 0; kCond[c] = AIR.k; rhoCp[c] = AIR.rhoCp; gap[c] = 1; }
+        if (isOpen && (!through || through.has(c))) { solid[c] = 0; tag[c] = 0; kCond[c] = AIR.k; rhoCp[c] = AIR.rhoCp; gap[c] = 1; }
         else {
           solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
           kCond[c] = cond * 2 * half * share;
-          rhoCp[c] = o.kind === 'door' ? DOOR.rhoCp : 1.0e5;
+          rhoCp[c] = o.kind === 'door' ? (o.dock ? DOCK.rhoCp : DOOR.rhoCp) : 1.0e5;
           sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, (GLAZING[o.glazing] || GLAZING.double).sun * share) : 0;
         }
       }
@@ -1050,12 +1136,26 @@
     for (const d of scene.devices) {
       const def = DEVICES[d.kind];
       if (!d.on || !def || def.passive) continue;
-      if (d.kind === 'register' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;   // worked out with the ducts, below
+      if (d.kind === 'register' || d.kind === 'vav' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;   // worked out with the ducts, below
       const ang = d.angle * Math.PI / 180, ca = Math.cos(ang), sa = Math.sin(ang);
       const { cells, outlet } = cellsOf(d);
       if (!cells.length) continue;
       const vol = cells.length * dx * dx * sim.depth;   // m3
-      const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
+      // A dust collector that hands its cleaned air back to the room moves no air in or out of the building: it
+      // takes its air in at its back half and lets it out at its front, with the share of the smoke it does not catch.
+      let recirc = null;
+      if (d.back && d.flow < 0 && lookOf(d) === 'dustcollector') {
+        const front = [], rear = [];
+        for (const c of cells) (((c % nx) + 0.5) * dx - d.x) * ca + ((((c / nx) | 0) + 0.5) * dx - d.y) * sa >= 0 ? front.push(c) : rear.push(c);
+        if (!front.length || !rear.length) {
+          // (smaller than two cells: the air comes out in the cell ahead of it)
+          const c = sim.cellAt(d.x + ca * (d.w / 2 + dx), d.y + sa * (d.w / 2 + dx));
+          rear.length = 0; front.length = 0;
+          if (c >= 0 && !solid[c] && !cells.includes(c)) { for (const q of cells) rear.push(q); front.push(c); }
+        }
+        if (front.length && rear.length) recirc = { from: rear, to: front, q: -d.flow };
+      }
+      const flow = recirc ? 0 : d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
       // A unit given by its airflow and outlet speed. Its real outlet is small and fast; here it
       // spans the whole slice, so it blows at the speed that gives the same push (momentum
       // flux, flow x outlet speed). That push is what stirs the room.
@@ -1065,10 +1165,11 @@
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const hp = heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
-        const cap = hp ? Math.max(heatPumpMost(hp, true, sim.tout), heatPumpMost(hp, false, sim.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power);
+        const gas = burnsGas(d);
+        const cap = hp ? Math.max(heatMost(hp, gas, sim.tout), heatPumpMost(hp, false, sim.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power);
         const mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
         power = Math.max(-cap, Math.min(cap, prevOut.get(d.id) || 0));
-        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: AIR.rhoCp * vol, store: !!def.store, hp });
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: AIR.rhoCp * vol, store: !!def.store, hp, gas });
       }
       if (def.humid) {
         // takes water out of the air, or adds it, on a humidity setting (see control)
@@ -1097,7 +1198,13 @@
         portals.push({ from: Int32Array.from(cells), to: Int32Array.from(out) });
       }
       if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: fanPmax(d), outlet: out, perOut: out ? -flow / vo : 0 });
-      if (flow > 0 && lookOf(d) === 'makeupair') warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp });
+      if (flow > 0 && lookOf(d) === 'makeupair') { const gas = burnsGas(d); warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp, gas }); if (gas) sim.hasCo2Src = true; }
+      if (recirc) {
+        const cv = dx * dx * sim.depth;
+        for (const c of recirc.from) sim.src[c] -= recirc.q / (recirc.from.length * cv);
+        for (const c of recirc.to) { sim.src[c] += recirc.q / (recirc.to.length * cv); sim.srcT[c] = scene.env.tinit; sim.srcW[c] = sim.humOut; }
+        portals.push({ id: d.id, from: Int32Array.from(recirc.from), to: Int32Array.from(recirc.to), keep: 1 - Math.max(0, Math.min(100, d.catch == null ? 99 : d.catch)) / 100, q: recirc.q });
+      }
     }
     sim.portals = portals; sim.warmed = warmed;
 
@@ -1126,6 +1233,7 @@
           t.cells = t.own ? own : t.dev ? cellsOf(t.dev).cells : endCells(t.node);
           if (!t.cells.length) t.open = false;
         }
+        boxTargets(sys, sim.units);
         Ducts.solve(sys);
         const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
         const run = (e) => {
@@ -1138,6 +1246,7 @@
         const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
         const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
         const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        const boxes = boxUnits(sys, sim.units, roomOf, sim.rooms, cellVol);
         for (const t of sys.sup.terms) {
           if (!(t.Q > 0)) continue;
           const vol = t.cells.length * cellVol;
@@ -1158,10 +1267,10 @@
           for (const c of t.cells) sim.src[c] -= t.Q / vol;
         }
         // its thermostat: output kept from before, held to what this much air can carry
-        const hp = heatPumpSpec(d), mostH = heatPumpMost(hp, true, sim.tout), mostC = heatPumpMost(hp, false, sim.tout);
+        const hp = heatPumpSpec(d), gas = burnsGas(d), mostH = heatMost(hp, gas, sim.tout), mostC = heatPumpMost(hp, false, sim.tout);
         const capH = Math.min(mostH, sys.capH), capC = Math.min(mostC, sys.capC);
         const out = Math.max(-capC, Math.min(capH, prevOut.get(d.id) || 0));
-        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, gas, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
         // what it reads: a chosen sensor, or else the air coming back at the returns
         const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
         const sc = sensor ? sim.cellAt(sensor.x, sensor.y) : -1;
@@ -1174,6 +1283,7 @@
         for (const r of served) cellsServed += sim.rooms[r].length;
         u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
         u.served = Array.from(served);
+        u.sat = supplySetting(sys);
         units.push(u);
         totalPower += out + sys.fanW;
         runtime.push({
@@ -1181,9 +1291,10 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
-          oa: outdoorShare(d), econ: !!d.econ, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
+          oa: outdoorShare(d), econ: econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
         });
         sys.rt = runtime[runtime.length - 1];
+        for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
       }
       sim.ducts = runtime; sim.ductNet = net;
     }
@@ -1339,9 +1450,68 @@
   // to nothing. In an airtight region with nowhere for air to come from a fan therefore moves nothing; in a
   // leaky house a bath fan loses a few percent. links: [{ a, b, q, pmax }], air from region a to region b
   // (-1: the outdoors, or a region open to it); fixed[k]: other air given to region k, m3/s (duct registers).
-  const PMAX = { fan: 50, exhaust: 125, supply: 125, stove: 15, windowfan: 40, wallfan: 50, bathfan: 125, hood: 175, housefan: 60, fireplace: 8, dryer: 250, roofexhaust: 250, makeupair: 250 };
+  const PMAX = { fan: 50, exhaust: 125, supply: 125, stove: 15, windowfan: 40, wallfan: 50, bathfan: 125, hood: 175, housefan: 60, fireplace: 8, dryer: 250, roofexhaust: 250, makeupair: 250, fumehood: 375, dustcollector: 2000 };
   // the share of an air handler's air that is outdoor air (its setting is in percent)
   const outdoorShare = (d) => Math.max(0, Math.min(1, (d.oa || 0) / 100));
+  // its economizer: none, by temperature (true), or by enthalpy
+  const econOf = (d) => (d.econ === 'enthalpy' ? 'enthalpy' : !!d.econ);
+  // VAV boxes (the flat rasterizer and the 3D one share these).
+  // An air handler with VAV boxes on its ducts holds its supply air at a setting (55 F unless set): this is it, or null.
+  const SAT_USUAL = 12.7778, BOX_STEP = 0.05, BOX_WAIT = 20;
+  const supplySetting = (sys) => (sys.boxes && sys.boxes.length ? (sys.unit.sat == null ? SAT_USUAL : sys.unit.sat) : null);
+  // The air each box is asked to pass when the ducts are solved: what its thermostat last asked for (kept by its
+  // unit from before), or its most to begin with. Between its least and its most.
+  function boxTargets(sys, oldUnits) {
+    for (const b of sys.boxes || []) {
+      const d = b.dev, old = (oldUnits || []).find((u) => u.box && u.id === d.id);
+      b.qMax = Math.max(0.002, d.qmax || 0.1); b.qMin = b.qMax * Math.max(5, Math.min(100, d.qmin == null ? 30 : d.qmin)) / 100;
+      b.target = Math.max(b.qMin, Math.min(b.qMax, old && old.q > 0 ? old.q : b.qMax));
+    }
+  }
+  // Each box's thermostat, as a unit for S.control, once the ducts are solved and every supply terminal has its
+  // runtime entry (t.rt): the terminals behind the box, the rooms they are in (its zone), the air it passes now.
+  function boxUnits(sys, oldUnits, roomOf, rooms, cellVol) {
+    const list = [];
+    const boxOf = (t) => { for (let n = t.node; n && n.parent; n = n.parent.up) if (n.parent.box) return n.parent.box; return null; };
+    for (const b of sys.boxes || []) {
+      const d = b.dev, old = (oldUnits || []).find((u) => u.box && u.id === d.id), served = new Set(), all = [];
+      let qNow = 0;
+      const u = { id: d.id, box: true, ducted: true, cells: new Int32Array(0), vol: 1, out: old ? old.out : 0, reheat: old ? Math.min(old.reheat, Math.max(0, d.reheat || 0)) : 0,
+        cap: 1, capH: Math.max(0, d.reheat || 0), capC: 0, mode: 'cool', setpoint: d.coolTo, lo: Math.min(d.heatTo, d.coolTo - 0.5), hi: d.coolTo, x: d.x, y: d.y, room: -1, sense: old ? old.sense : NaN,
+        heatCap: 1, senseCells: null, served: [], q: b.target, qAt: old ? old.qAt : -1e9, qNow: 0, qMax: b.qMax, qMin: b.qMin, short: b.short, dT: 0, rt: null };
+      for (const t of sys.sup.terms) {
+        if (!(t.Q > 0) || !t.rt || boxOf(t) !== b) continue;
+        t.rt.box = u; qNow += t.Q;
+        const r = roomOf[t.cells[0]];
+        if (r >= 0) served.add(r);
+      }
+      for (const r of served) for (const c of rooms[r]) all.push(c);
+      u.qNow = qNow; u.served = Array.from(served); u.senseCells = all.length ? Int32Array.from(all) : null; u.cells = u.senseCells || u.cells;
+      u.heatCap = AIR.rhoCp * Math.max(1, all.length) * cellVol;
+      list.push(u);
+    }
+    return list;
+  }
+  // A VAV box in S.control. What the thermostat rules there call its output is what the box adds on top of its
+  // least air: above nothing it is reheat, W; below nothing it is the extra cooling of passing more of the supply
+  // air than the least, (q - q least) x rho cp x (T zone - T supply). Between its two settings it does neither:
+  // below the middle of them the rule heats up to the lower one, above it the rule cools down to the upper one.
+  function boxLimits(sim, u, cells) {
+    let sum = 0;
+    for (let k = 0; k < cells.length; k++) sum += sim.T[cells[k]];
+    const t = sum / cells.length, s = u.rt, ts = s && s.tSupply === s.tSupply ? s.tSupply : NaN, dT = t - ts;
+    u.dT = dT > 0.5 ? dT : 0;
+    u.capC = u.dT ? AIR.rhoCp * (u.qMax - u.qMin) * u.dT : 0; u.cap = Math.max(u.capH, u.capC, 1);
+    if (t < (u.lo + u.hi) / 2) { u.setpoint = u.lo; u.mode = 'heat'; } else { u.setpoint = u.hi; u.mode = 'cool'; }
+  }
+  // The air the box now asks for. The ducts are solved again (sim.redo: the layout is rasterized afresh) only when
+  // that has moved by a twentieth of its range, or reached an end of it, and not more often than every 20 s.
+  function boxFlow(sim, u, long) {
+    const want = Math.max(u.qMin, Math.min(u.qMax, u.qMin + (u.out < 0 && u.dT ? -u.out / (AIR.rhoCp * u.dT) : 0)));
+    u.want = want;
+    const end = (want <= u.qMin + 1e-12 || want >= u.qMax - 1e-12) && Math.abs(want - u.q) > 1e-9;
+    if ((Math.abs(want - u.q) >= BOX_STEP * (u.qMax - u.qMin) || end) && (long || !(sim.time - u.qAt < BOX_WAIT))) { u.q = want; u.qAt = sim.time; sim.redo = true; }
+  }
   const fanPmax = (d) => PMAX[lookOf(d)] || PMAX[d.kind] || 100;
   const CRACK_N = 0.65;
   function airNetwork(nRegion, isOpen, leak4, links, fixed) {
@@ -1496,6 +1666,11 @@
         for (let i = 0; i < m.cells.length; i++) {
           const c = m.cells[i], own = crk ? Math.max(0, src[c] - crk[c]) : 1, cracks = crk ? Math.max(0, crk[c]) : 0, k = own + cracks > 0 ? own / (own + cracks) : 1;
           sim.srcT[c] = k * tM + (1 - k) * tC; sim.srcW[c] = k * sim.humOut + (1 - k) * sim.humLeak;
+          if (m.gas && sim.srcC) {
+            // (per m3 of its air: the gas burned to warm it, and what that flame leaves in the air)
+            const g = makeupGas(1, m.temp, sim.tout);
+            sim.srcW[c] += k * g * GAS.water / AIR.rho; sim.srcC[c] = k * g * GAS.co2 * 1e6;
+          }
         }
       }
     }
@@ -1519,11 +1694,12 @@
     for (const u of units) {
       const cells = u.senseCells || (u.room >= 0 && sim.rooms[u.room] ? sim.rooms[u.room] : u.cells);
       if (!cells.length) continue;
+      if (u.box) boxLimits(sim, u, cells);
       // most it can give: its size, and for a ducted unit what the air passing through can carry
       const hp = u.hp;
       if (hp) {
         // a heat pump: the most it can give in this weather (its data sheet, or its size), within what its air can carry
-        u.mostH = heatPumpMost(hp, true, sim.tout); u.mostC = heatPumpMost(hp, false, sim.tout);
+        u.mostH = heatMost(hp, u.gas, sim.tout); u.mostC = heatPumpMost(hp, false, sim.tout);
         u.capH = Math.min(u.airH == null ? Infinity : u.airH, u.mostH); u.capC = Math.min(u.airC == null ? Infinity : u.airC, u.mostC);
         u.cap = Math.max(u.mostH, u.mostC, 1e-3);
       }
@@ -1531,6 +1707,7 @@
       let sum = 0;
       for (let k = 0; k < cells.length; k++) sum += T[cells[k]];
       u.sense = sum / cells.length;
+      if (u.sat != null) continue;      // it holds its supply air at a setting: its coil is set where the air passes it (sim.updateDucts)
       let out;
       if (hp && hp.cycle && !long) {
         // On and off, start by start (see HP_CPH above). The thermostat goes by a reading that follows the room
@@ -1611,7 +1788,12 @@
         const maxStep = u.cap * dt / 5;
         out = u.out + Math.max(-maxStep, Math.min(maxStep, frac * (frac > 0 ? capH : capC) - u.out));
       }
-      if (out !== u.out) {
+      if (u.box) {
+        // (a box: only its reheat is heat of its own, and that goes into the air it passes: sim.updateDucts)
+        const rh = Math.max(0, out);
+        sim.totalPower += rh - u.reheat; u.reheat = rh; u.out = out;
+        boxFlow(sim, u, long);
+      } else if (out !== u.out) {
         // a ducted unit's heat goes into its supply air (sim.updateDucts), not the air around it
         if (!u.ducted) {
           const d = (out - u.out) / u.vol, into = u.store ? sim.massQ : heat;
@@ -1658,7 +1840,9 @@
   // and tracers with that flow. ffEnd returns the length to use for the next long step: longer
   // while little is changing, shorter when the air temperature is moving quickly.
   const FF_SPIN = 12, FF_MIN = 2, FF_MAX = 600;
-  function ffBegin(sim, Dt, scene) { if (scene) applyWeather(scene, sim); control(sim, Dt + FF_SPIN * SIM_DT, true); sim.beginMean(); }
+  function ffBegin(sim, Dt, scene) { if (scene) applyWeather(scene, sim); control(sim, Dt + FF_SPIN * SIM_DT, true); if (sim.redo && scene) rasterize(scene, sim); sim.beginMean(); }
+  // A VAV box has asked for a different amount of air (sim.redo): solve the ducts again, with everything else as it is.
+  const redo = (scene, sim) => { if (!sim.redo) return false; rasterize(scene, sim); return true; };
   function ffEnd(sim, Dt) {
     sim.longStep(Dt);
     const ch = sim.stats.longChange, k = ch > 1e-9 ? Math.max(0.5, Math.min(1.5, 0.2 / ch)) : 1.5;
@@ -1798,6 +1982,8 @@
   const hpSide = (hp, heating) => (hp ? (heating ? hp.heat : hp.cool) : null);
   // the most it can give in this weather, W (its size, where no sheet says)
   const heatPumpMost = (hp, heating, tout) => { const s = hpSide(hp, heating); return s ? sheetMost(s, tout) : hp.size; };
+  // the most heat a unit gives: a gas furnace gives its size in any weather, a heat pump what the weather leaves it
+  const heatMost = (hp, gas, tout) => (gas ? hp.size : heatPumpMost(hp, true, tout));
   // the heat it gives while it runs, when asked for less: the least a variable-speed unit turns down to,
   // or the level an on-and-off unit runs at. Asked for less than this, it runs part of the time.
   function heatPumpOn(hp, heating, tout) {
@@ -1849,6 +2035,7 @@
   }
   // electricity a thermostat unit's heat pump draws now, W (compressor only)
   function heatPumpDraw(u, tin, tout) {
+    if (u.gas && u.out > 0) return 0;      // (heating with gas: no compressor runs. The gas is S.gasUse)
     const hp = u.hp, free = u.free > 0 && u.out < 0 ? Math.min(u.free, -u.out) : 0;      // (cooling an economizer's outdoor air did: the compressor is spared it)
     if (hp && hp.cycle && u.level != null) return u.level ? heatPumpSteady(hp, Math.abs(u.level), u.level > 0, tin, tout) * (free ? 1 + free / u.out : 1) : 0;
     return heatPumpPower(u.out + free, u.cap, tin, tout, hp);
@@ -2112,6 +2299,7 @@
         id: seq++, wall: ids.get(o.wall), pos: num(o.pos, 0.5, 0, 100), w: num(o.w, 1, 0.1, 20),
         kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: o.kind === 'gap' ? true : !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
       };
+      if (o.dock && no.kind === 'door') no.dock = true;
       // its bottom and top above the floor, when they have been set by hand
       if (Number.isFinite(o.z0) && Number.isFinite(o.z1) && o.z1 > o.z0) { no.z0 = num(o.z0, 0, 0, 50); no.z1 = num(o.z1, 1, 0, 50); }
       out.openings.push(no);
@@ -2122,15 +2310,20 @@
       const as = d.as && DEVICES[d.as] && DEVICES[d.as].base === d.kind ? d.as : null, sz = deviceSize(out, as || d.kind);
       const nd = { id: seq++, kind: d.kind, x: num(d.x, 1, 0, W), y: num(d.y, 1, 0, H), w: num(d.w, sz.w, 0.1, 10), h: num(d.h, sz.h, 0.1, 10), angle: num(d.angle, 0, -360, 360), on: d.on !== false };
       if (as) nd.as = as;
-      for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water', 'oa']) {
+      for (const k of ['power', 'speed', 'flow', 'temp', 'smoke', 'co2', 'capacity', 'setpoint', 'thru', 'jet', 'moist', 'rh', 'fan', 'sense', 'hset', 'water', 'oa', 'sash', 'catch', 'stops', 'qmax', 'qmin', 'coolTo', 'heatTo', 'reheat']) {
         const dv = (as ? DEVICES[as] : def).defaults[k];       // (a named thing may have a setting its plain kind does not)
         if (dv != null) nd[k] = num(d[k], dv, -1e6, 1e6);
       }
       if (Number.isFinite(d.z)) nd.z = num(d.z, 0, 0, 50);       // its bottom above the floor, when set by hand
       if ('tstat' in (as ? DEVICES[as] : def).defaults) nd.tstat = !!d.tstat;
       if (def.defaults.mode) nd.mode = ['auto', 'heat', 'cool'].includes(d.mode) ? d.mode : def.defaults.mode;
+      if ((as ? DEVICES[as] : def).fuels && d.fuel === 'elec') nd.fuel = 'elec';      // (gas unless it says electricity)
+      if ('back' in (as ? DEVICES[as] : def).defaults) nd.back = d.back !== false;
+      if (as === 'fumehood') nd.sash = Math.max(10, Math.min(100, Math.round(nd.sash)));
+      if (d.kind === 'ahu' && d.heatBy === 'gas') nd.heatBy = 'gas';
       if (def.defaults.filter) nd.filter = Ducts.FILTERS[d.filter] ? d.filter : def.defaults.filter;
-      if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); nd.oa = Math.max(0, Math.min(100, nd.oa)); if (d.econ) nd.econ = true; }
+      if (d.kind === 'ahu') { nd.fan = Math.max(30, Math.min(100, Math.round(nd.fan))); nd.sense = Math.max(-1, Math.min(MAX_SENSORS - 1, Math.round(nd.sense))); nd.oa = Math.max(0, Math.min(100, nd.oa)); if (d.econ) nd.econ = d.econ === 'enthalpy' ? 'enthalpy' : true; if (d.dcv > 0) nd.dcv = num(d.dcv, 1000, 500, 2500); if (Number.isFinite(d.sat)) nd.sat = num(d.sat, SAT_USUAL, 7, 20); }
+      if (d.kind === 'vav') { nd.qmax = Math.max(0.005, Math.min(20, nd.qmax)); nd.qmin = Math.max(5, Math.min(100, nd.qmin)); nd.reheat = Math.max(0, nd.reheat); nd.coolTo = Math.max(10, Math.min(35, nd.coolTo)); nd.heatTo = Math.max(5, Math.min(nd.coolTo - 0.5, nd.heatTo)); }
       if (d.kind === 'heatpump' || d.kind === 'ahu') {
         // how it runs, and its data sheet when it has one
         if (d.run === 'cycle') { nd.run = 'cycle'; nd.onShare = num(d.onShare, 1, 0.2, 1); nd.cph = num(d.cph, HP_CPH, 1, 8); }
@@ -2580,8 +2773,8 @@
         for (const pos of [10, 28]) addOpening(s, top, f(pos), f(4), 'window', false, 'double');
         void under;
         // (the bottom wall runs from right to left) two dock doors, one open; a man door in the left wall
-        addOpening(s, bottom, f(60), f(9), 'door', true);
-        addOpening(s, bottom, f(90), f(9), 'door', false);
+        addOpening(s, bottom, f(60), f(9), 'door', true).dock = true;
+        addOpening(s, bottom, f(90), f(9), 'door', false).dock = true;
         addOpening(s, left, f(40), f(3), 'door', false);
         const heat = { power: 58614.2, setpoint: 15.556, tstat: true };       // 200,000 BTU/h each
         addDevice(s, 'unitheater', f(109), f(155), 0, heat);
@@ -2608,7 +2801,7 @@
   return {
     SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
     newScene, sceneW, sceneH, roomName, nameRoom, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
-    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
+    ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, econOf, supplySetting, boxTargets, boxUnits, redo, SAT_USUAL, GAS, burnsGas, makeupGas, gasUse, hoodArea, openShare, curtainDoor, DOCK, openingLabel, OPENING_TOOLS, heatMost, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,
     weatherAt, applyWeather, COMPASS,

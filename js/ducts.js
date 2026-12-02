@@ -212,6 +212,22 @@
       systems.push(sys); byDev.set(unit.id, sys);
     }
     for (const e of edges) { if (!byDuct.has(e.duct.id)) byDuct.set(e.duct.id, []); byDuct.get(e.duct.id).push(e); }
+    // VAV boxes: each sits on the supply run nearest to it (within reach) and governs the air that run carries
+    for (const sys of systems) sys.boxes = [];
+    for (const dev of scene.devices) {
+      if (dev.kind !== 'vav' || dev.on === false) continue;
+      let best = null, bd = Math.max(0.5, 2.5 * scene.dx);
+      for (const e of edges) {
+        if (!e.tree || e.tree.side !== 'S' || e.box) continue;
+        const ex = e.b.x - e.a.x, ey = e.b.y - e.a.y, L2 = ex * ex + ey * ey;
+        const t = L2 > 0 ? Math.max(0, Math.min(1, ((dev.x - e.a.x) * ex + (dev.y - e.a.y) * ey) / L2)) : 0;
+        const q = Math.hypot(dev.x - (e.a.x + t * ex), dev.y - (e.a.y + t * ey));
+        if (q < bd) { bd = q; best = e; }
+      }
+      if (!best) continue;
+      const box = { box: true, dev, edge: best, sys: best.tree.sys, target: 0, Q: 0, short: false };
+      best.box = box; best.tree.sys.boxes.push(box); byDev.set(dev.id, box);
+    }
     return { nodes, edges, systems, byDev, byDuct, warnings: Array.from(new Set(warnings)), tol };
   }
 
@@ -224,6 +240,11 @@
 
   // Sizes, fittings and the flow in every run of one air handler's ducts.
   // Terminals with `open` false (a shut register, or one buried in a wall) pass no air.
+  // A VAV box (sys.boxes, each with a `target` flow, m3/s) throttles its run until just that much air passes: its
+  // damper is a resistance Rbox with  P upstream = (R of the run + Rbox + R of all beyond it) x target^2, never
+  // less than nothing (a box wide open that still gets too little is `short`). With boxes, the blower has a
+  // variable-speed drive: it slows until the box that needs the most pressure has just enough, and no further than
+  // 30% of full speed, which is what a duct-pressure setting that is reset to the neediest box comes to.
   function solve(sys) {
     const unit = sys.unit, Qr = unit.thru > 0 ? unit.thru : 0.1;
     const speed = unit.on === false ? 0 : Math.max(0, Math.min(1, (unit.fan == null ? 100 : unit.fan) / 100));
@@ -265,14 +286,17 @@
     }
     const kf = (FAN.shutoff - FAN.rated) / (Qr * Qr);
     const Rf = (FILTERS[unit.filter] || FILTERS.m8).dp / (Qr * Qr);
+    const boxes = (sys.boxes || []).filter((b) => b.target > 0);
+    for (const b of sys.boxes || []) b.edge.Rbox = 0;
     let Q = 0, it = 0;
-    for (; it < 80; it++) {
+    const flowAt = (speed) => {
+    for (it = 0; it < (boxes.length ? 400 : 80); it++) {
       for (const tree of trees) {
         for (const n of tree.nodes) n.g = n.term && n.term.R < Infinity ? 1 / Math.sqrt(n.term.R) : 0;
         for (let k = tree.edges.length - 1; k >= 0; k--) {
           const e = tree.edges[k];
           e.R = edgeR(e, e.Q);
-          e.Ri = e.shut || !(e.down.g > 0) ? Infinity : e.R + 1 / (e.down.g * e.down.g);
+          e.Ri = e.shut || !(e.down.g > 0) ? Infinity : e.R + (e.Rbox || 0) + 1 / (e.down.g * e.down.g);
           if (e.Ri < Infinity) e.up.g += 1 / Math.sqrt(e.Ri);
         }
         let g = 0;
@@ -288,12 +312,35 @@
         for (const e of tree.edges) {
           const q = e.Ri < Infinity && e.up.p > 0 ? Math.sqrt(e.up.p / e.Ri) : 0;
           change = Math.max(change, Math.abs(q - e.Q));
-          e.Q = q; e.down.p = q > 0 ? Math.max(0, e.up.p - e.R * q * q) : 0;
+          e.Q = q; e.down.p = q > 0 ? Math.max(0, e.up.p - (e.R + (e.Rbox || 0)) * q * q) : 0;
         }
         for (const t of tree.terms) t.Q = t.R < Infinity && t.node.p > 0 ? Math.sqrt(t.node.p / t.R) : 0;
       }
-      if (change <= 1e-10 * (Q + 1e-9)) break;
+      // each box sets its damper for the air it is asked to pass, with the pressure it has
+      let moved = 0;
+      for (const b of boxes) {
+        const e = b.edge;
+        if (e.shut || !(e.down.g > 0)) continue;
+        const want = e.up.p > 0 ? Math.max(0, e.up.p / (b.target * b.target) - e.R - 1 / (e.down.g * e.down.g)) : 0;
+        moved = Math.max(moved, Math.abs(want - e.Rbox) * b.target * b.target / FAN.shutoff);
+        e.Rbox = 0.3 * e.Rbox + 0.7 * want;
+      }
+      if (change <= 1e-10 * (Q + 1e-9) && moved <= 1e-9) break;
     }
+    };
+    if (!boxes.length) flowAt(speed);
+    else {
+      const shortAt = (s) => { flowAt(s); return boxes.some((b) => b.edge.Q < b.target * 0.999); };
+      const slow = Math.min(speed, 0.3);
+      let at = speed;
+      if (!(speed > 0)) flowAt(0);
+      else if (!shortAt(speed)) {
+        if (!shortAt(slow)) at = slow;
+        else { let lo = slow, hi = speed; for (let k = 0; k < 16; k++) { const mid = (lo + hi) / 2; if (shortAt(mid)) lo = mid; else hi = mid; } at = hi; flowAt(at); }
+      }
+      sys.speed = at;
+    }
+    for (const b of sys.boxes || []) { b.Q = b.edge.Q; b.short = b.target > 0 && b.edge.Q < b.target * 0.999; }
     sys.iters = it;
     sys.Q = Q;
     sys.dpSupply = Q > 0 ? sys.sup.R * Q * Q : 0; sys.dpReturn = Q > 0 ? sys.ret.R * Q * Q : 0; sys.dpFilter = Rf * Q * Q;

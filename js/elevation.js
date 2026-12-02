@@ -48,6 +48,77 @@
 
   const ELEV = {
     // ---- everyday things by name (the rest are drawn as their plain kind) ----
+    // ---- shops, plants and laboratories ----
+    // a make-up air unit: a casing with louvres
+    makeupair(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T, w, h, 2, '#8794a1');
+      if (p.view === 'side') { const g = Math.max(2, w * 0.18), t = warm(p, 1.2); rr(c, w / 2 - g, T + h * 0.1, g, h * 0.8, 0, t || DARK, null); lines(c, L + 1, T + h * 0.12, w * 0.4, h * 0.76, 5, '#c9d6e2'); }
+      else grille(p, L + w * 0.08, T + h * 0.12, w * 0.84, h * 0.76, Math.max(3, Math.round(h / 8)));
+    },
+    // a unit heater hung from the roof: its casing on two rods, louvres in front, the fan behind
+    unitheater(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, t = warm(p, 1.4);
+      toCeil(p, -w * 0.3, Math.max(1, w * 0.04), '#59616d'); toCeil(p, w * 0.26, Math.max(1, w * 0.04), '#59616d');
+      rr(c, L, T, w, h, 2, '#c97a48');
+      if (p.view === 'front') grille(p, L + w * 0.08, T + h * 0.1, w * 0.84, h * 0.8, Math.max(3, Math.round(h / 7)), '#e7c3a6');
+      else if (p.view === 'back') { disc(c, 0, 0, Math.min(w, h) * 0.36, DARK, '#8d5a3a'); disc(c, 0, 0, Math.min(w, h) * 0.08, '#8d97a2'); }
+      else { const g = Math.max(2, w * 0.12), b = Math.min(4, w * 0.12); rr(c, w / 2 - g, T + h * 0.1, g, h * 0.8, 0, t || '#e7c3a6', null); rr(c, L - b, -h * 0.3, b, h * 0.6, 1, DARK, null); }
+    },
+    // a machine: its bed, its motor, a wheel that turns while it runs
+    process(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      rr(c, L, T + h * 0.45, w, h * 0.55, 2, '#6a7079');
+      rr(c, L + w * 0.08, T + h * 0.12, w * 0.42, h * 0.36, 2, '#c9a36b');
+      const r = Math.min(w * 0.2, h * 0.24), cx = w * 0.22, cy = T + h * 0.32, a = p.on ? p.t * 2 : 0;
+      disc(c, cx, cy, r, '#30353c', INK);
+      c.strokeStyle = '#aab2bb'; c.lineWidth = 1.2; c.beginPath(); for (let i = 0; i < 3; i++) { const q = a + i * 2.094; c.moveTo(cx, cy); c.lineTo(cx + r * Math.cos(q), cy + r * Math.sin(q)); } c.stroke();
+      rr(c, L + w * 0.1, T + h * 0.62, w * 0.3, h * 0.2, 1, '#454c55', null);
+    },
+    // a process cooling unit: a tall cabinet, cold air out near the top of its front, room air back in low at the back
+    processcool(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, t = warm(p, 1.2);
+      rr(c, L, T, w, h, 2, '#dfe8ef');
+      if (p.view === 'side') { const g = Math.max(2, w * 0.1); rr(c, w / 2 - g, T + h * 0.06, g, h * 0.3, 0, t || DARK, null); rr(c, L, T + h * 0.55, g, h * 0.38, 0, DARK, null); }
+      else if (p.view === 'front') { grille(p, L + w * 0.1, T + h * 0.06, w * 0.8, h * 0.3, 5); rr(c, L + w * 0.1, T + h * 0.42, w * 0.8, h * 0.5, 1, '#cdd8e1', 'rgba(8,11,16,0.35)'); rr(c, L + w * 0.14, T + h * 0.46, w * 0.2, Math.max(2, h * 0.03), 0, '#58b0e6', null); }
+      else { rr(c, L + w * 0.1, T + h * 0.5, w * 0.8, h * 0.42, 1, DARK, null); lines(c, L + w * 0.1, T + h * 0.5, w * 0.8, h * 0.42, 7, '#8f99a4'); }
+    },
+    // a fume hood: a cupboard, a bench, the work space behind a glass sash, a duct up through the roof
+    fumehood(p) {
+      const { ctx: c, w, h, d } = p, L = -w / 2, T = -h / 2, bench = T + h * 0.62, top = T + h * 0.12;
+      const sash = Math.max(10, Math.min(100, d.sash == null ? 100 : d.sash)) / 100;
+      toCeil(p, -w * 0.12, w * 0.24, '#9aa5b0');
+      rr(c, L, T, w, h, 2, '#c3ccd4');
+      rr(c, L, bench, w, h / 2 - bench, 1, '#aab4be');
+      if (p.view === 'front') {
+        rr(c, L + w * 0.07, top, w * 0.86, bench - top, 1, '#39424c');
+        rr(c, L + w * 0.07, top, w * 0.86, (bench - top) * (1 - sash), 0, 'rgba(170,215,250,0.55)', 'rgba(8,11,16,0.4)');
+      } else if (p.view === 'side') { const g = Math.max(2, w * 0.08); rr(c, w / 2 - g, top, g, (bench - top) * (1 - sash), 0, 'rgba(170,215,250,0.7)', null); rr(c, w / 2 - g, top + (bench - top) * (1 - sash), g, (bench - top) * sash, 0, '#39424c', null); }
+    },
+    // a dust collector: the filter house on legs, the hopper under it, the bin the dust falls into
+    dustcollector(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
+      for (const s of [-1, 1]) rr(c, s * w * 0.38 - 1.5, T + h * 0.5, 3, h * 0.5, 0, '#4c545d', null);
+      rr(c, L + w * 0.1, T, w * 0.8, h * 0.5, 2, '#8a96a2');
+      c.beginPath(); c.moveTo(L + w * 0.1, T + h * 0.5); c.lineTo(w * 0.4, T + h * 0.5); c.lineTo(w * 0.1, T + h * 0.8); c.lineTo(-w * 0.1, T + h * 0.8); c.closePath(); c.fillStyle = '#77828e'; c.fill(); c.strokeStyle = INK; c.lineWidth = 1; c.stroke();
+      rr(c, -w * 0.13, T + h * 0.8, w * 0.26, h * 0.14, 1, '#59626c');
+      lines(c, L + w * 0.16, T + h * 0.06, w * 0.68, h * 0.38, Math.max(3, Math.round(w / 9)), 'rgba(30,36,44,0.45)', true);
+    },
+    // an air curtain: a casing over the door, and the sheet of air it blows down to the floor
+    aircurtain(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, side = p.view === 'side';
+      if (p.on && p.yf > h / 2 + 2) { c.fillStyle = 'rgba(120,205,240,0.22)'; c.fillRect(side ? L : L + w * 0.04, h / 2, side ? Math.max(2, w * 0.5) : w * 0.92, p.yf - h / 2); }
+      rr(c, L, T, w, h, 2, '#dbe4ea');
+      rr(c, L + w * 0.05, h / 2 - Math.max(2, h * 0.22), w * 0.9, Math.max(1.5, h * 0.14), 0, DARK, null);
+    },
+    // a VAV box above the ceiling: its casing, the damper inside, its control box
+    vav(p) {
+      const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2, t = warm(p, 1.2);
+      rr(c, L, T, w, h, 2, '#8fb0c6'); if (t) rr(c, L, T, w, h, 2, t, null);
+      rr(c, L + w * 0.62, T + h * 0.2, w * 0.3, h * 0.6, 1, '#3d4a55', null);
+      disc(c, L + w * 0.32, 0, Math.min(w, h) * 0.2, null, 'rgba(14,26,36,0.8)');
+      c.strokeStyle = 'rgba(14,26,36,0.85)'; c.lineWidth = 1.4; c.beginPath(); c.moveTo(L + w * 0.2, h * 0.14); c.lineTo(L + w * 0.44, -h * 0.14); c.stroke();
+    },
     shower(p) {
       const { ctx: c, w, h } = p, L = -w / 2, T = -h / 2;
       rr(c, L, h / 2 - Math.max(3, h * 0.04), w, Math.max(3, h * 0.04), 1, '#e9edf0');                 // the tray

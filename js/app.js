@@ -599,6 +599,7 @@
       if (!fit || !fit.valid || Math.abs(fit.w - wd) > 1e-6) { left++; continue; }
       const no = S.addOpening(sc, wall, fit.pos, fit.w, o.kind, o.open, o.glazing);
       if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; }
+      if (o.dock) no.dock = true;
       made.push({ type: 'opening', id: no.id });
     }
     if (made.length) { commit(); pickMany(made); }
@@ -628,7 +629,7 @@
     for (const { w, ops } of data.walls) {
       const t = thick.reduce((b, x) => (Math.abs(x - w.t * k) < Math.abs(b - w.t * k) ? x : b), thick[0]);
       const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t);
-      for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } }
+      for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } if (o.dock) no.dock = true; }
       made.push({ type: 'wall', id: nw.id });
     }
     for (const d of data.devices) {
@@ -880,7 +881,10 @@
     switch (d.kind) {
       case 'heater': case 'baseboard': return u ? u.out : d.power;
       case 'radiant': return u ? u.out : 0;
-      case 'rack': return d.tstat && u ? u.out : d.power;      // (a unit heater: what it gives now, counted like electric heat)
+      case 'rack': return S.burnsGas(d) ? cfm * 0.05 : d.tstat && u ? u.out : d.power;      // (a unit heater: on gas only its fan draws; electric, what it gives now)
+      case 'exhaust': return d.as === 'dustcollector' ? d.power || 0 : 0;      // (its motor)
+      case 'smoke': return d.as === 'process' ? d.power || 0 : 0;      // (a machine: nearly all it draws ends up as this heat)
+      case 'vav': return u ? u.reheat : 0;      // (its reheat coil, taken as electric)
       case 'appliance': return d.power;
       case 'ceilfan': return 15 + 45 * (d.speed || 0);
       case 'dehum': case 'humid': { const hu = hunitOf(d); return hu ? hu.frac * hu.watts : 0; }
@@ -934,7 +938,8 @@
       case 'fan': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(S.defOf(d).through ? throughFlow(d) || 0 : deviceFlow(d));
       case 'supply': return fanStarved(d) ? 'no way for air to leave' : fmt.flow(d.flow * fanShare(d)) + ' at ' + fmt.temp(d.temp, 0);
       case 'exhaust': return fanStarved(d) ? 'no way for air to follow' : fmt.flow(-d.flow * fanShare(d));
-      case 'smoke': return d.as === 'range' ? fmt.power(d.power) : d.smoke > 0 ? d.smoke + ' g/s' : '';
+      case 'smoke': return d.as === 'process' ? fmt.heat(d.power) : d.as === 'range' ? fmt.power(d.power) : d.smoke > 0 ? d.smoke + ' g/s' : '';
+      case 'vav': { const u = unitOf(d); return u ? fmt.flow(u.qNow) : 'not on a duct'; }
       case 'sensor': return fmt.q(state.chartQ, sensorRead(d, state.chartQ));
       default: return '';
     }
@@ -986,6 +991,16 @@
     temp: { label: 'Supply temperature', conv: CONV.temp, get: (d) => d.temp, set: (d, v) => { d.temp = v; }, min: -10, max: 60, sliderStep: 0.5 },
     capacity: { label: 'Capacity', conv: CONV.heat, get: (d) => d.capacity, set: (d, v) => { d.capacity = v; }, min: 500, max: 30000, bigMax: 180000, hard: 300000, sliderStep: 250 },
     oa: { label: 'Outdoor air, of its airflow', conv: CONV.pct, get: (d) => d.oa || 0, set: (d, v) => { d.oa = Math.round(v); }, min: 0, max: 100, sliderStep: 5 },
+    facev: { label: 'Air speed at its open front', conv: CONV.speed, get: (d) => -d.flow / S.hoodArea(d), set: (d, v) => { d.flow = -v * S.hoodArea(d); }, min: 0.2, max: 1, sliderStep: 0.01 },
+    sash: { label: 'Sash open', conv: CONV.pct, get: (d) => (d.sash == null ? 100 : d.sash), set: (d, v) => { const fv = -d.flow / S.hoodArea(d); d.sash = Math.round(v); d.flow = -fv * S.hoodArea(d); }, min: 10, max: 100, sliderStep: 5 },      // (the air speed at the front is kept: less air through a smaller opening)
+    catch: { label: 'Of the dust, it catches', conv: CONV.pct, get: (d) => (d.catch == null ? 99 : d.catch), set: (d, v) => { d.catch = Math.round(v); }, min: 50, max: 100, sliderStep: 1 },
+    motor: { label: 'Motor', conv: CONV.watts, get: (d) => d.power || 0, set: (d, v) => { d.power = v; }, min: 0, max: 15000, bigMax: 15000, hard: 75000, sliderStep: 50 },
+    stops: { label: 'Of the air through the open door, it stops', conv: CONV.pct, get: (d) => (d.stops == null ? 70 : d.stops), set: (d, v) => { d.stops = Math.round(v); }, min: 0, max: 90, sliderStep: 5 },
+    qmax: { label: 'Air, at most', conv: CONV.flow, get: (d) => d.qmax, set: (d, v) => { d.qmax = v; }, min: 0.02, max: 2, bigMax: 4, hard: 15, sliderStep: 0.01 },
+    qmin: { label: 'Air, at least (of its most)', conv: CONV.pct, get: (d) => d.qmin, set: (d, v) => { d.qmin = Math.round(v); }, min: 10, max: 100, sliderStep: 5 },
+    coolto: { label: 'Cool its rooms to', conv: CONV.temp, get: (d) => d.coolTo, set: (d, v) => { d.coolTo = v; if (d.heatTo > v - 0.5) d.heatTo = v - 0.5; }, min: 15, max: 32, sliderStep: 0.5 },
+    heatto: { label: 'Heat its rooms to', conv: CONV.temp, get: (d) => d.heatTo, set: (d, v) => { d.heatTo = Math.min(v, d.coolTo - 0.5); }, min: 10, max: 30, sliderStep: 0.5 },
+    reheat: { label: 'Reheat coil', conv: CONV.heat, get: (d) => d.reheat || 0, set: (d, v) => { d.reheat = v; }, min: 0, max: 10000, bigMax: 30000, hard: 150000, sliderStep: 50 },
     setpoint: { label: 'Hold room at', conv: CONV.temp, get: (d) => d.setpoint, set: (d, v) => { d.setpoint = v; }, min: 5, max: 35, sliderStep: 0.5 },
     smoke: { label: 'Smoke', conv: () => plain('g/s', 0.05, 2), get: (d) => d.smoke, set: (d, v) => { d.smoke = v; }, min: 0, max: 2, sliderStep: 0.01 },
     co2: { label: 'CO₂ breathed out', conv: () => plain('L/s', 0.001, 4), get: (d) => d.co2, set: (d, v) => { d.co2 = v; }, min: 0, max: 0.05, sliderStep: 0.0005 },
@@ -1090,11 +1105,41 @@
       });
       if (key === 'oa') {
         // an air handler's outdoor air, and its economizer
-        checkField(body, 'Economizer: cool with outdoor air when it is cool enough', !!obj.econ, (v) => { if (v) obj.econ = true; else delete obj.econ; commit(); });
+        selectField(body, { label: 'Economizer', wide: true, value: obj.econ === 'enthalpy' ? 'enthalpy' : obj.econ ? 'temp' : 'none', options: [['none', 'None'], ['temp', 'Cools with outdoor air, going by its temperature'], ['enthalpy', 'Cools with outdoor air, going by its heat and moisture']],
+          onChange: (v) => { if (v === 'none') delete obj.econ; else obj.econ = v === 'enthalpy' ? 'enthalpy' : true; commit(); } });
+        checkField(body, 'Outdoor air by CO₂: less of it while few people are in', obj.dcv > 0, (v) => { if (v) obj.dcv = 1000; else delete obj.dcv; commit(); });
+        if (obj.dcv > 0) numField(body, { label: 'Hold CO₂ at', unit: 'ppm', step: 50, digits: 0, value: obj.dcv, min: 600, max: 2000, slider: true, sliderStep: 50, onChange: (v, final) => { obj.dcv = Math.round(v); if (final) commit(); else markDirty(); } });
         if ((obj.oa > 0 || obj.econ) && !unitSys(obj)) body.append(el('p', 'hintline warn', 'The outdoor air comes in once the unit has a duct: run one from its front to a room.'));
         else if (obj.oa > 0 || obj.econ) body.append(el('p', 'hintline', (obj.oa > 0 ? 'That share of the air the unit moves is let out at the unit and outdoor air taken in its place, so the pressure in the rooms does not change. ' : '')
-          + (obj.econ ? 'While it is cooling, the economizer opens to more outdoor air, up to all of it, as long as outdoors is at least ' + (us() ? '2 °F' : '1 °C') + ' cooler than the air coming back and no warmer than ' + (us() ? '75 °F' : '24 °C') + '. The compressor only does what is left.' : '')));
+          + (obj.econ ? 'While it is cooling, the economizer opens to more outdoor air, up to all of it, as long as outdoors is at least ' + (us() ? '2 °F' : '1 °C') + ' cooler than the air coming back and no warmer than ' + (us() ? '75 °F' : '24 °C')
+            + (obj.econ === 'enthalpy' ? ', and holds less heat in all, its moisture counted (cool, damp air can cost more to dry than it saves)' : '') + '. The compressor only does what is left. ' : '')
+          + (obj.dcv > 0 && obj.oa > 0 ? 'By CO₂: all of its outdoor air setting when the air coming back is at ' + commas(obj.dcv) + ' ppm or more, a quarter of it at ' + commas(obj.dcv - 200) + ' ppm or less.' : '')));
       }
+    }
+  }
+
+  // Settings that are a choice, not a number: what a heater burns, where a dust collector's air goes; and what an
+  // air curtain or a VAV box is on.
+  function choiceFields(body, obj, def) {
+    if (def.fuels) {
+      const mau = obj.as === 'makeupair';
+      selectField(body, { label: 'Its heat comes from', wide: true, value: obj.fuel === 'elec' ? 'elec' : 'gas', options: [['gas', mau ? 'Natural gas, burned in the air it brings in' : 'Natural gas'], ['elec', 'Electricity']], onChange: (v) => { if (v === 'elec') obj.fuel = 'elec'; else delete obj.fuel; commit(); } });
+      if (obj.fuel !== 'elec') body.append(el('p', 'hintline', mau ? 'The flame burns in the air stream (direct-fired): all its warmth stays in the air, and so do the steam and the CO₂ it makes. The CO₂ layer shows how much that is.' : 'Four fifths of the gas\'s heat reaches the room; the rest goes up the flue.'));
+    }
+    if (obj.kind === 'ahu') selectField(body, { label: 'Heats with', wide: true, value: obj.heatBy === 'gas' ? 'gas' : 'pump', options: [['pump', 'A heat pump'], ['gas', 'A gas furnace']], onChange: (v) => { if (v === 'gas') obj.heatBy = 'gas'; else delete obj.heatBy; commit(); } });
+    if (obj.as === 'dustcollector') {
+      selectField(body, { label: 'Its cleaned air goes', wide: true, value: obj.back === false ? 'out' : 'back', options: [['back', 'Back into the room'], ['out', 'Outdoors']], onChange: (v) => { obj.back = v !== 'out'; commit(); } });
+      body.append(el('p', 'hintline', obj.back === false ? 'It blows its air outdoors: as much outdoor air has to come in, and be heated in winter.' : 'It takes air in at its back and hands it back, cleaned, at its front. Turn it (R) to aim that air.'));
+    }
+    if (obj.as === 'aircurtain') {
+      const door = S.curtainDoor(state.scene, obj), share = door ? S.openShare(state.scene, door) : 1;
+      body.append(el('p', 'hintline' + (door ? '' : ' warn'), !door ? 'It is not over a door: drag it onto the wall over a door, a dock door or an opening.'
+        : 'Over a ' + S.openingLabel(door).toLowerCase() + ' ' + fmt.len(door.w) + ' wide' + (obj.h < door.w - 1e-6 ? ', of which it covers ' + fmt.len(obj.h) + ' (set its Width to the door\'s)' : '') + '. While that stands open, it passes ' + Math.round(100 * share) + '% of the air it would. The model does this by letting air through only the middle of the doorway.'));
+    }
+    if (obj.kind === 'vav') {
+      const n = ductNet(), b = n ? n.byDev.get(obj.id) : null;
+      if (!b || !b.box) body.append(el('p', 'hintline warn', obj.on ? 'It is not on a supply duct yet: put it on the duct that feeds its rooms\' registers, on the air handler\'s supply side.' : 'Switched off, it leaves its duct open.'));
+      else body.append(el('p', 'hintline', 'Its rooms are the ones the registers beyond it blow into. Between the two temperatures it passes its least air and adds no heat.' + (obj.reheat > 0 ? '' : ' With no reheat coil, a room that needs no cooling is still cooled by that least air.')));
     }
   }
 
@@ -1240,9 +1285,11 @@
     }
 
     if (type === 'opening') {
-      title.textContent = S.OPENING_LABEL[obj.kind] || 'Window';
-      body.append(el('p', 'hintline', (obj.kind === 'gap' ? 'A doorway, archway or pass-through with no door in it: air always flows through. Set its bottom above the floor for a pass-through or a serving hatch.' : obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
+      title.textContent = S.openingLabel(obj);
+      body.append(el('p', 'hintline', (obj.dock ? 'A dock door: an insulated door that rolls up overhead. Shut, it loses heat faster than the wall. Open, a lot of air passes: an air curtain over it stops part of that.' : obj.kind === 'gap' ? 'A doorway, archway or pass-through with no door in it: air always flows through. Set its bottom above the floor for a pass-through or a serving hatch.' : obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
       if (obj.kind !== 'gap') checkField(body, 'Open', obj.open, (v) => { obj.open = v; commit(); });
+      if (obj.kind === 'door') selectField(body, { label: 'Kind of door', wide: true, value: obj.dock ? 'dock' : 'door', options: [['door', 'A hinged door'], ['dock', 'A dock door, rolling up']], onChange: (v) => { if (v === 'dock') obj.dock = true; else delete obj.dock; commit(); renderSel(); } });
+      if ((obj.kind === 'door' || obj.kind === 'gap') && S.openShare(sc, obj) < 1) body.append(el('p', 'hintline', 'An air curtain hangs over it: while it stands open it passes ' + Math.round(100 * S.openShare(sc, obj)) + '% of the air it would.'));
       numField(body, {
         label: 'Width', conv: smallConv(sc.dx), value: obj.w, min: 3 * sc.dx, max: 20,
         onChange: (v) => {
@@ -1369,6 +1416,7 @@
     }
     checkField(body, 'Switched on', obj.on, (v) => { obj.on = v; commit(); });
     deviceFields(body, obj, def);
+    choiceFields(body, obj, def);
     if (obj.kind === 'heatpump' || obj.kind === 'ahu') heatPumpFields(body, obj);
     const sys0 = unitSys(obj);
     if (sys0) {
@@ -1377,6 +1425,11 @@
       numField(body, { label: f.label, conv: f.conv(), value: f.get(obj), min: f.min, max: f.max, slider: true, sliderStep: f.sliderStep, onChange: (v, final) => { f.set(obj, v); if (final) commit(); else markDirty(); } });
       selectField(body, { label: 'Filter', wide: true, value: obj.filter || 'm8', options: Object.entries(S.Ducts.FILTERS).map(([k, m]) => [k, m.label]), onChange: (v) => { obj.filter = v; commit(); } });
       selectField(body, { label: 'Thermostat reads', wide: true, value: obj.sense == null ? -1 : obj.sense, options: [[-1, 'The air coming back (return)']].concat(sensors().map((s) => [s.slot, 'Sensor ' + s.name])), onChange: (v) => { obj.sense = parseInt(v, 10); commit(); } });
+      if (sys0.boxes && sys0.boxes.length) {
+        const tc = CONV.temp();
+        numField(body, { label: 'Holds its supply air at', conv: tc, value: obj.sat == null ? S.SAT_USUAL : obj.sat, min: 7, max: 20, slider: true, sliderStep: 0.5, onChange: (v, final) => { obj.sat = v; if (final) commit(); else markDirty(); } });
+        body.append(el('p', 'hintline', 'It has VAV boxes on its ducts, so it works the way such a system does: its coil holds the supply air at this temperature (its own room setting is not used), each box takes what its rooms need, and the blower slows until the box that needs the most pressure has just enough.'));
+      }
       body.append(el('p', 'hintline', 'Rated airflow is what the blower moves against ' + fmt.press(125) + ' of duct pressure. Short, wide ducts let it move more; long, narrow ones, shut dampers or a clogged filter, less.'));
       body.append(el('p', 'hintline', '"Duct heat to rooms" is heat that leaves the ducts on the way and still ends up indoors; "Duct heat lost" leaves ducts marked as outside the heated space. "No way back" is supply air sent to a room whose door is shut and has no vent: it is pushed out through the walls.'));
       for (const wmsg of (ductNet() || { warnings: [] }).warnings) body.append(el('p', 'hintline warn', wmsg));
@@ -1397,8 +1450,21 @@
       };
       liveSel();
     }
+    if (obj.kind === 'vav') {
+      const set = liveBox(body, 'Right now', [['Doing', 'o'], ['Its rooms are at', 't'], ['Air it passes', 'q'], ['Air into its rooms', 'ts'], ['Reheat', 'rh']]);
+      liveSel = () => {
+        const g = getSelected(); if (!g) return;
+        const u = unitOf(g), tm = u && u.rt ? u.rt.supTerms.find((t) => t.box === u) : null;
+        set('o', !g.on ? 'Switched off' : !u ? 'Not on a supply duct' : u.reheat > 1 ? 'Reheating' : u.qNow > u.qMin * 1.03 ? 'Cooling its rooms' : 'Passing its least air');
+        set('t', u && u.sense === u.sense ? fmt.temp(u.sense) : '–');
+        set('q', u ? fmt.flow(u.qNow) + (u.short ? ', all the ducts give it' : ' of ' + fmt.flow(u.qMax) + ' at most') : '–');
+        set('ts', tm && tm.temp === tm.temp ? fmt.temp(tm.temp) : '–');
+        set('rh', u ? (u.reheat > 1 ? fmt.heat(u.reheat) : 'none') : '–');
+      };
+      liveSel();
+    }
     if ((def.through && S.throughOpenings(sc).some((o) => o.id === -obj.id)) || ((obj.kind === 'exhaust' || obj.kind === 'supply' || obj.kind === 'stove') && obj.flow)) {
-      const set = liveBox(body, 'Right now', [['Moving', 'mv'], ['Working against', 'pa']]), warn = el('p', 'hintline warn', 'It is moving next to nothing: the air has no way to follow it. A room that air is taken from needs a way for air to come in, and a room it is blown into a way out: an open Vent, window, door or Opening, or a building that leaks (Air leaks, under Conditions). Click a vent and tick Open, or double-click it.');
+      const set = liveBox(body, 'Right now', [['Moving', 'mv'], ['Working against', 'pa']].concat(S.burnsGas(obj) ? [['Gas burned, about', 'gs']] : [], obj.as === 'dustcollector' && obj.back !== false ? [['Catching now', 'ct']] : [])), warn = el('p', 'hintline warn', 'It is moving next to nothing: the air has no way to follow it. A room that air is taken from needs a way for air to come in, and a room it is blown into a way out: an open Vent, window, door or Opening, or a building that leaks (Air leaks, under Conditions). Click a vent and tick Open, or double-click it.');
       warn.hidden = true; body.append(warn);
       const also = liveSel;
       liveSel = () => {
@@ -1409,13 +1475,16 @@
         set('mv', !g.on ? 'Switched off' : share > 0.995 ? 'The ' + fmt.flow(fanRated(g)) + ' it is set to' : fmt.flow(q || 0) + ' of the ' + fmt.flow(fanRated(g)) + ' it is set to');
         set('pa', !g.on ? '–' : share > 0.995 ? 'next to nothing' : share <= 0 ? 'all it can make, ' + fmt.press(most) : fmt.press((1 - share) * most) + ' of the ' + fmt.press(most) + ' it can make');
         const bad = fanStarved(g); if (warn.hidden === bad) warn.hidden = !bad;
+        const X = state.sim3 || state.sim;
+        if (S.burnsGas(g)) set('gs', fmt.heat(S.gasUse(g, null, X)));
+        if (g.as === 'dustcollector') { const p = (X.portals || []).find((x) => x.id === g.id); set('ct', p && g.on ? (p.caught || 0).toFixed(3) + ' g/s of smoke' : '–'); }
       };
       liveSel();
     }
     if (USES_POWER[obj.kind]) {
       const thermo = def.thermostat || obj.tstat;
-      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr']].concat(obj.oa > 0 || obj.econ ? [['Outdoor air', 'oa'], ['Air into the coil', 'tm']] : [], [['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Most it can give now', 'm'], ['Heat moved per watt', 'c'], ['Electricity, about', 'e']])
-        : thermo ? [['Doing', 'o'], ['Room it senses', 't']].concat(obj.kind === 'heatpump' || obj.kind === 'ahu' ? [['Most it can give now', 'm'], ['Heat moved per watt', 'c']] : [], [['Electricity, about', 'e']]) : [['Electricity, about', 'e']]);
+      const set = liveBox(body, 'Right now', sys0 ? [['Doing', 'o'], ['Thermostat reads', 't'], ['Air flow', 'q'], ['Static pressure', 'p'], ['Supply ducts', 'ps'], ['Return ducts', 'pr'], ['Filter', 'pf'], ['Return air', 'tr']].concat(obj.oa > 0 || obj.econ ? [['Outdoor air', 'oa'], ['Air into the coil', 'tm']] : [], [['Supply air', 'ts'], ['Duct heat to rooms', 'li'], ['Duct heat to the attic', 'la'], ['Duct heat lost', 'lo'], ['No way back', 'nb'], ['Blower', 'fw'], ['Most it can give now', 'm'], ['Heat moved per watt', 'c'], ['Electricity, about', 'e']], obj.dcv > 0 ? [['CO₂ coming back', 'cb']] : [], S.burnsGas(obj) ? [['Gas burned, about', 'gs']] : [])
+        : thermo ? [['Doing', 'o'], ['Room it senses', 't']].concat(obj.kind === 'heatpump' || obj.kind === 'ahu' ? [['Most it can give now', 'm'], ['Heat moved per watt', 'c']] : [], [['Electricity, about', 'e']], S.burnsGas(obj) ? [['Gas burned, about', 'gs']] : []) : [['Electricity, about', 'e']].concat(S.burnsGas(obj) ? [['Gas burned, about', 'gs']] : []));
       const before = liveSel;      // (a fan through a wall has its own live line above)
       liveSel = () => {
         if (before) before();
@@ -1431,9 +1500,11 @@
           set('c', w > 1 && Math.abs(u.out) > 1 ? (Math.abs(u.out) / w).toFixed(1) : '–');
         } else { set('m', '–'); set('c', '–'); }
         set('e', fmt.power(electric(g)));
+        if (S.burnsGas(g)) set('gs', fmt.heat(S.gasUse(g, u, state.sim3 || state.sim)));
         const sys = unitSys(g);
         if (!sys) return;
         const rt = sys.rt;
+        if (g.dcv > 0) set('cb', rt && rt.co2Back > 0 ? commas(Math.round(rt.co2Back)) + ' ppm' : '–');
         set('q', fmt.flow(sys.Q) + ' · ' + Math.round(100 * sys.Q / sys.Qr) + '% of rated');
         set('p', fmt.press(sys.esp)); set('ps', fmt.press(sys.dpSupply)); set('pr', fmt.press(sys.dpReturn)); set('pf', fmt.press(sys.dpFilter));
         set('tr', rt && rt.tReturn === rt.tReturn ? fmt.temp(rt.tReturn) : '–');
@@ -1636,6 +1707,7 @@
     window: 'Click a wall to place a window, or drag along the wall to set its width.',
     door: 'Click a wall to place a door, or drag along the wall to set its width.',
     gap: 'Click a wall to make an opening with no door in it, or drag along the wall to set its width.',
+    dock: 'Click a wall to place a dock door, or drag along the wall to set its width.',
     vent: 'Click a wall or roof to place a vent, or drag along it to set its width. A new vent is open; double-click one to shut or open it.',
     erase: 'Click a wall, window, door, duct or device to remove it.',
     duct: 'Click the front of an air handler (supply) or its back (return), then click point to point. Double-click or Esc to finish: a loose end gets a register. Click on a duct to branch off it.',
@@ -1690,18 +1762,28 @@
     appliance: '<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',
     smoke: '<path d="M7 18a4 4 0 0 1 .5-8A5 5 0 0 1 17 9.5a4.3 4.3 0 0 1 0 8.5z"/>',
     sensor: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/>',
+    dock: '<path d="M2 20h20"/><rect x="5" y="5" width="14" height="15"/><path d="M5 9h14M5 13h14M5 17h14"/>',
+    process: '<circle cx="9" cy="13" r="4.5"/><circle cx="9" cy="13" r="1.3"/><path d="M9 6.5v2M9 17.5v2M2.5 13h2M13.5 13h2M4.4 8.4l1.4 1.4M12.2 16.2l1.4 1.4M4.4 17.6l1.4-1.4M12.2 9.8l1.4-1.4"/><path d="M17 20V9l4-2v13M17 13h4"/>',
+    processcool: '<rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M12 7v10M8 9.5l8 5M16 9.5l-8 5"/>',
+    fumehood: '<path d="M4 21V7l3-4h10l3 4v14"/><path d="M4 21h16M7 12h10v9M7 8h10"/>',
+    dustcollector: '<path d="M7 3h10v9l-3 6h-4l-3-6z"/><path d="M10 18v3h4v-3M7 8h10M2 6h5M2 6l2-2M2 6l2 2"/>',
+    aircurtain: '<rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M7 10v9M12 10v10M17 10v9M5.5 17.5L7 19l1.5-1.5M10.5 18.5L12 20l1.5-1.5M15.5 17.5L17 19l1.5-1.5"/>',
+    vav: '<path d="M2 9h5M2 15h5M17 9h5M17 15h5"/><rect x="7" y="6" width="10" height="12" rx="1.5"/><path d="M9.5 15.5l5-7"/><circle cx="12" cy="12" r="1"/>',
   };
   const THINGS = [
     ['Heating', ['radiator', 'spaceheater', 'baseboard', 'hwbaseboard', 'radiant', 'stove', 'fireplace']],
     ['Cooling', ['heatpump', 'windowac', 'cooler']],
-    ['Ducted system', ['ahu', 'duct', 'register']],
-    ['Shops and warehouses', ['rtu', 'makeupair', 'unitheater', 'roofexhaust', 'bigfan']],
+    ['Ducted system', ['ahu', 'duct', 'register', 'vav']],
+    ['Shops and warehouses', ['rtu', 'makeupair', 'unitheater', 'roofexhaust', 'bigfan', 'dock', 'aircurtain']],
+    ['Plants and laboratories', ['process', 'processcool', 'fumehood', 'dustcollector']],
     ['Fans and vents', ['ceilfan', 'fan', 'windowfan', 'wallfan', 'bathfan', 'hood', 'housefan', 'exhaust', 'supply']],
     ['Moisture', ['shower', 'humid', 'dehum']],
     ['In the room', ['person', 'range', 'fridge', 'dishwasher', 'washer', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
     ['Measure', ['sensor']],
   ];
   const DUCT_TIP = 'Duct (J)|Click the front of an air handler (supply) or its back (return), then click point to point to a room. Double-click to finish: the run ends in a register.';
+  // tools in the list of things that are not things: their name and tip
+  const TOOL_ITEMS = { duct: ['Duct', DUCT_TIP], dock: ['Dock door', 'Dock door|A wide insulated door that rolls up, 9 ft by 10 ft to begin with, for a loading dock. Click a wall, or drag along it to size it. Double-click one later to open or close it.'] };
   function buildPalette() {
     const nav = $('tools');
     for (const [cap, ids] of THINGS) {
@@ -1710,9 +1792,9 @@
       nav.append(head);
       for (const id of ids) {
         const def = S.DEVICES[id], b = el('button', 'item'); b.type = 'button'; b.dataset.tool = id; b.dataset.group = cap;
-        b.dataset.tip = id === 'duct' ? DUCT_TIP : def.label + (def.key ? ' (' + def.key + ')' : '') + '|' + def.what;
+        b.dataset.tip = TOOL_ITEMS[id] ? TOOL_ITEMS[id][1] : def.label + (def.key ? ' (' + def.key + ')' : '') + '|' + def.what;
         b.innerHTML = '<svg viewBox="0 0 24 24">' + (ICON[id] || ICON.appliance) + '</svg>';
-        b.append(el('span', null, id === 'duct' ? 'Duct' : def.short || def.label));
+        b.append(el('span', null, TOOL_ITEMS[id] ? TOOL_ITEMS[id][0] : def.short || def.label));
         b.hidden = !!state.folded[cap];
         nav.append(b);
       }
@@ -1730,6 +1812,7 @@
   // ---- the tool card: what the picked tool makes and how to use it, written over the picture ----
   const ON_WALL = ['Click a wall', 'or drag along the wall to set its width'];
   const MOUNT_STEPS = {
+    over: ['Point at a door, a dock door or an opening: it clicks on over it', 'Click to place it, then set its Width to the door\'s'],
     on: ['Point at a wall: it clicks on, facing the room', 'Click to place it'],
     in: ['Point at a wall: it sets into the wall, facing the room', 'Click to place it'],
     by: ['Click where it goes. Near a wall, it stands against it'],
@@ -1741,6 +1824,7 @@
     window: { title: 'Window', what: 'Glass in a wall. It lets the sun in, and heat out faster than the wall does.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
     door: { title: 'Door', what: 'A door in a wall. Open, it lets air through.', steps: ON_WALL, then: 'Double-click one later to open or close it.' },
     gap: { title: 'Opening', what: 'A way through a wall with no door in it: a doorway, an archway, a pass-through. Air always flows through.', steps: ON_WALL, then: 'Click one later to set its width and its height above the floor.' },
+    dock: { title: 'Dock door', what: 'A wide insulated door that rolls up overhead, for a loading dock: 9 ft wide and 10 ft high to begin with. Open, it lets a lot of air through.', steps: ON_WALL, then: 'Double-click one later to open or close it. An Air curtain over it stops part of the air.' },
     vent: { title: 'Vent', what: 'A louvred hole in a wall or roof that lets air through by itself. It is not a fan: for a fan, use Exhaust or Supply.', steps: ON_WALL, then: 'A new vent is open. Double-click one later to shut or open it.' },
     erase: { title: 'Erase', what: 'Removes walls, windows, doors, ducts and things.', steps: ['Click the thing to remove'], keys: 'Ctrl+Z brings it back · Esc cancels' },
     measure: { title: 'Measure', what: 'A tape measure. It changes nothing.', steps: ['Drag from one point to another'], keys: 'It clicks to wall ends · Esc clears it' },
@@ -1763,6 +1847,11 @@
     makeupair: { then: 'Pair it with the exhaust fans: about as much air in as they take out.' },
     roofexhaust: { then: 'It needs as much outdoor air coming in: a Make-up air unit, an open door, or a leaky building.' },
     unitheater: { then: 'Turn it (R) to aim its air down the length of the space.' },
+    vav: { then: 'Put one on the duct to each room or zone. The air handler then holds its supply air at a set temperature.', warn: () => ((state.scene.ducts || []).length ? '' : 'It goes on a supply duct: draw an Air handler and its ducts first.') },
+    fumehood: { then: 'It takes a lot of air out of the building: give it a Make-up air unit, or see how the rooms\' pressure falls.' },
+    dustcollector: { then: 'Add a Smoke source to stand for the dust, and switch to the Smoke layer.' },
+    process: { then: 'Set its heat to the electricity the machines draw: nearly all of it ends up as heat.' },
+    aircurtain: { then: 'Open the door under it and watch the air through it fall.' },
     bigfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions.') },
     bathfan: { then: 'Add a Shower to see the steam it clears.' },
     ceilfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions (or use the button in its settings once it is placed).') },
@@ -2032,7 +2121,7 @@
         return rows;
       }
       if (h.type === 'opening') {
-        const door = o.kind === 'door', vent = o.kind === 'vent', gap = o.kind === 'gap', rows = [['tip-title', (S.OPENING_LABEL[o.kind] || 'Window') + (gap ? ', no door' : o.open ? ', open' : vent ? ', shut' : ', closed')]];
+        const door = o.kind === 'door', vent = o.kind === 'vent', gap = o.kind === 'gap', rows = [['tip-title', S.openingLabel(o) + (gap ? ', no door' : o.open ? ', open' : vent ? ', shut' : ', closed')]];
         if (o.open) { const a = openingAir(o); rows.push(['tip-line', a ? a.a[0] + ' ' + fmt.flow(a.a[1]) + ' · ' + a.b[0].toLowerCase() + ' ' + fmt.flow(a.b[1]) : 'Air flows through it.']); }
         else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + ').']);
         rows.push(['tip-hint', erase ? 'Click to remove it' : gap ? 'Click to change its size' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
@@ -2147,6 +2236,7 @@
     body.append(p0);
     const dy = el('div', 'loads-design'); body.append(dy);
     numField(dy, { label: 'Electricity, for each kWh', unit: '$', step: 0.01, digits: 3, value: D.price, min: 0, max: 10, onChange: (v, final) => { if (final) { const d = Loads.cleanDesign(sc.design); d.price = v; sc.design = d; commit(); } } }).querySelector('input').dataset.k = 'price';
+    if (r.plant.gas > 0) numField(dy, { label: 'Gas, for each therm', unit: '$', step: 0.05, digits: 2, value: D.gasPrice, min: 0, max: 50, onChange: (v, final) => { if (final) { const d = Loads.cleanDesign(sc.design); d.gasPrice = v; sc.design = d; commit(); } } }).querySelector('input').dataset.k = 'gasPrice';
     selectField(dy, { label: 'On a mild day', wide: true, value: D.mild, options: [['open', 'Windows are opened: no cooling counted'], ['shut', 'Everything stays shut: the cooling runs']],
       onChange: (v) => { const d = Loads.cleanDesign(sc.design); d.mild = v; sc.design = d; commit(); } }).querySelector('select').dataset.k = 'mild';
     const table = (id, heads, rows) => {
@@ -2164,21 +2254,22 @@
     const H = r.heat, C = r.cool, coolNeed = C.need + C.needWet, coolGiven = C.given + C.wet;
     const heads = ['', 'Needed, ' + eu, 'Given, ' + eu, 'Electricity, kWh', 'Heat for each unit of electricity', 'Cost', 'Hours it falls short']; heads.main = 3;
     table('yearTable', heads, [
-      { cells: ['Heating', E(H.need), E(H.given), commas(H.elec), per(H.given, H.elec), money(r.cost.heat), hours(H.short)], warn: H.short >= 0.5 ? 6 : -1 },
+      { cells: ['Heating', E(H.need), E(H.given), commas(H.elec), per(H.given - H.gas, H.elec), money(r.cost.heat), hours(H.short)], warn: H.short >= 0.5 ? 6 : -1 },
       { cells: ['Cooling', E(coolNeed), E(coolGiven), commas(C.elec), per(coolGiven, C.elec), money(r.cost.cool), hours(C.short)], warn: C.short >= 0.5 ? 6 : -1 },
       { cells: ['Both', '', '', commas(H.elec + C.elec), '', money(r.cost.both), ''], all: true },
     ]);
     {
       const p = el('p', 'sum'); p.id = 'yearSum';
-      let t = 'Over the year the heating and cooling draw ' + commas(H.elec + C.elec) + ' kWh: ' + money(r.cost.both) + ' at ' + money(r.price) + ' a kWh, about ' + money(r.cost.both / 12) + ' a month.';
-      if (H.elec > 0.05) t += ' The heating gives ' + per(H.given, H.elec) + ' units of heat for each unit of electricity over the year' + (H.backup > 0.05 * H.given && H.pumps > 0 ? ' (the heat pumps ' + per(H.pumps, H.elecPumps) + ', with electric heat making up ' + Math.round(100 * H.backup / H.given) + '% of it one for one)' : '') + '.';
+      let t = H.therms > 0.5 ? 'Over the year the heating and cooling draw ' + commas(H.elec + C.elec) + ' kWh of electricity and burn ' + commas(H.therms) + ' therms of gas: ' + money(r.cost.both) + ' in all (' + money(r.price) + ' a kWh, ' + money(r.gasPrice) + ' a therm), about ' + money(r.cost.both / 12) + ' a month. The gas gives ' + Math.round(100 * H.gas / Math.max(H.given, 1e-9)) + '% of the heat, four fifths of what it burns.'
+        : 'Over the year the heating and cooling draw ' + commas(H.elec + C.elec) + ' kWh: ' + money(r.cost.both) + ' at ' + money(r.price) + ' a kWh, about ' + money(r.cost.both / 12) + ' a month.';
+      if (H.elec > 0.05) t += ' The ' + (H.therms > 0.5 ? 'rest of the ' : '') + 'heating gives ' + per(H.given - H.gas, H.elec) + ' units of heat for each unit of electricity over the year' + (H.backup > 0.05 * H.given && H.pumps > 0 ? ' (the heat pumps ' + per(H.pumps, H.elecPumps) + ', with electric heat making up ' + Math.round(100 * H.backup / H.given) + '% of it one for one)' : '') + '.';
       if (H.peak > 0) t += ' The most heat it needed in any hour was ' + fmt.heat(H.peak) + ', with ' + fmt.temp(H.peakAt, 0) + ' outdoors.';
       if (C.peak > 0) t += ' The most cooling, ' + fmt.heat(C.peak) + ', with ' + fmt.temp(C.peakAt, 0) + ' outdoors.';
       p.textContent = t; body.append(p);
     }
     const notes = [], P = r.plant, plural = (n, one, many) => (n === 1 ? one : many);
     if (r.mild && r.aired >= 0.5) notes.push('On ' + commas(r.aired) + ' hours of the year the rooms would get warmer than ' + fmt.temp(r.coolTo, 0) + ' while it is under ' + fmt.temp(r.airingBelow, 0) + ' outdoors. The windows are taken to be opened then, so no cooling is counted for those hours.');
-    if (!P.canHeat && H.need > 0.5) notes.push('No heat pump or electric heat in the layout heats it, so no heating is counted: the rooms would be under ' + fmt.temp(r.heatTo, 0) + ' for ' + commas(H.short) + ' hours of the year and fall as low as ' + fmt.temp(H.lowest, 0) + '.');
+    if (!P.canHeat && H.need > 0.5) notes.push('No heat pump, gas heat or electric heat in the layout heats it, so no heating is counted: the rooms would be under ' + fmt.temp(r.heatTo, 0) + ' for ' + commas(H.short) + ' hours of the year and fall as low as ' + fmt.temp(H.lowest, 0) + '.');
     else if (H.short >= 0.5) notes.push('The heating cannot keep up for ' + commas(H.short) + ' ' + plural(Math.round(H.short), 'hour', 'hours') + ' of the year: the rooms slip as low as ' + fmt.temp(H.lowest, 0) + '.');
     if (!P.canCool && coolNeed > 0.5) notes.push('No heat pump or air conditioner in the layout cools it, so no cooling is counted: the rooms would be over ' + fmt.temp(r.coolTo, 0) + ' for ' + commas(C.short) + ' hours of the year and reach ' + fmt.temp(C.highest, 0) + '.');
     else if (C.short >= 0.5) notes.push('The cooling cannot keep up for ' + commas(C.short) + ' ' + plural(Math.round(C.short), 'hour', 'hours') + ' of the year: the rooms reach ' + fmt.temp(C.highest, 0) + '.');
@@ -2189,7 +2280,7 @@
     // month by month
     body.append(el('h2', null, 'The year, month by month'));
     const mh = ['Month', 'Outdoors, mean', 'Heating needed, ' + eu, 'Heating, kWh', 'Cooling needed, ' + eu, 'Cooling, kWh', 'Cost']; mh.main = 6;
-    table('yearMonths', mh, r.months.map((m, i) => ({ cells: [WxFile.MONTHS[i], m.tout == null ? '–' : fmt.temp(m.tout, 0), E(m.needHeat), commas(m.elecHeat), E(m.needCool), commas(m.elecCool), money((m.elecHeat + m.elecCool) * r.price)] })));
+    table('yearMonths', mh, r.months.map((m, i) => ({ cells: [WxFile.MONTHS[i], m.tout == null ? '–' : fmt.temp(m.tout, 0), E(m.needHeat), commas(m.elecHeat), E(m.needCool), commas(m.elecCool), money((m.elecHeat + m.elecCool) * r.price + m.gas * 3.6e6 / S.GAS.therm * r.gasPrice)] })));
     // by outdoor temperature
     body.append(el('h2', null, 'The year, by outdoor temperature'));
     const band = (b) => (usu ? Math.round(b.lo * 1.8 + 32) + ' to ' + Math.round(b.hi * 1.8 + 32) + ' °F' : +b.lo.toFixed(1) + ' to ' + +b.hi.toFixed(1) + ' °C');
@@ -2197,7 +2288,7 @@
     table('yearBands', bh, r.bands.map((b) => ({ cells: [band(b), commas(b.hours), E(b.needHeat), commas(b.elecHeat), per(b.heat, b.elecHeat), E(b.needCool), commas(b.elecCool), per(b.cool, b.elecCool)] })));
     body.append(el('p', 'small', 'How the year is worked out: the building is the same shell as in the tables above, with the sun where it stands each hour and the heat of the people and equipment that are switched on. Indoors is one temperature that holds the heat of the rooms\' air and of what is in them'
       + (r.holds > 0 ? ' (this building holds its heat for about ' + (r.holds < 10 ? r.holds.toFixed(1) : Math.round(r.holds)) + ' hours)' : '') + ': it drifts between the two settings and is held at them, so a sunny afternoon carries into the evening. '
-      + 'A heat pump counts for heating and for cooling, whichever it is set to now. The heat pumps give what is needed first and electric heat makes up the rest; a heat pump\'s electricity is what its data sheet says for what it is asked to give that hour at that outdoor temperature, with its turndown and its turns on and off. '
+      + 'A heat pump counts for heating and for cooling, whichever it is set to now. The heat pumps give what is needed first, then gas heat (four fifths of the gas burned reaches the rooms), and electric heat makes up the rest; a heat pump\'s electricity is what its data sheet says for what it is asked to give that hour at that outdoor temperature, with its turndown and its turns on and off. '
       + 'Left out: defrosting, fans, shade, sun on the roof, rooms at different temperatures, and people coming and going (what is switched on in the layout is on all year). Set it beside a real bill before trusting the dollars.'));
   }
 
@@ -2325,8 +2416,83 @@
       + 'Ventilation air is taken as coming to every room, with as much going out again, so it adds to the air leaks rather than taking their place. '
       + 'Left out: the heat the building itself stores (a real summer peak is lower for it), sun on the roof, shade, and duct losses.'));
     body.lastChild.append(screen(' Press Play to see the same building as moving air.'));
+    renderChoose(body, rep);
     renderYear(body, D);
     return rep;
+  }
+
+  // --- choosing the equipment: the loads set against what heats and cools the layout (sizing.js) ---
+  const Sizing = window.AirSizing;
+  function renderChoose(body, rep) {
+    const sc = state.scene, usu = us(), C = Sizing.choose(sc, state.sim, rep.design, rep, { us: usu }), L = C.line;
+    const pct = (a, b) => Math.round(100 * a / Math.max(b, 1e-9)) + '%';
+    const sizeText = (z) => (z.tons > 0 ? z.tons + (z.tons === 1 ? ' ton' : ' tons') + ' (' + fmt.heat(z.w) + ')' : '–');
+    const how = (x) => (x.verdict === 'none' ? '–' : !(x.have > 0) ? 'None in the layout' : x.verdict === 'short' ? 'Short by ' + fmt.heat(x.load - x.have) + ': ' + pct(x.have, x.load) + ' of the load'
+      : x.verdict === 'over' ? 'Much more than it needs: ' + pct(x.have, x.load) + ' of the load' : 'About right: ' + pct(x.have, x.load) + ' of the load');
+    const table = (id, heads, rows) => {
+      const wrap = el('div', 'loads-wrap'), t = el('table', 'loads-table'), hr = el('tr'), tb = el('tbody');
+      t.id = id;
+      heads.forEach((h, i) => hr.append(el('th', i === 0 ? 'rp-left' : null, h)));
+      t.append(el('thead')); t.tHead.append(hr); t.append(tb);
+      for (const row of rows) { const tr = el('tr'); row.cells.forEach((v, i) => tr.append(el('td', (v === '–' ? 'zero' : '') + (row.warn === i ? ' short' : ''), v))); tb.append(tr); }
+      wrap.append(t); body.append(wrap);
+    };
+    const head = el('h2', null, 'Choosing the equipment'); head.id = 'chooseHead';
+    body.append(head);
+    body.append(el('p', 'small', 'What these loads ask for, set against what is in the layout. Sizes are the ones equipment comes in, in tons (12,000 BTU/h each).'));
+    table('chooseSize', ['', 'Load on the design day', 'Nearest size at or above it', 'In the layout, in that weather', 'How it compares'], [
+      { cells: ['Heating', fmt.heat(C.heat.load), sizeText(C.heat.size), C.heat.have > 0 ? fmt.heat(C.heat.have) : '–', how(C.heat)], warn: C.heat.verdict === 'short' ? 4 : -1 },
+      { cells: ['Cooling, with the moisture', fmt.heat(C.cool.load), sizeText(C.cool.size), C.cool.have > 0 ? fmt.heat(C.cool.have) : '–', how(C.cool)], warn: C.cool.verdict === 'short' ? 4 : -1 },
+    ]);
+    if (C.cool.verdict === 'over') body.append(el('p', 'small', '• Cooling equipment much bigger than its load reaches the setting in short turns, and between them it dries the air poorly: the room ends up cool and clammy. A unit that turns itself down (a heat pump at varying speed) has more room for this than one that only runs on and off.'));
+    // the heat pumps against the building's load line
+    if (L.pumps > 0 && C.heat.load > 0) {
+      const h2 = el('h2', null, 'The heat pumps against the cold'); h2.id = 'chooseLineHead';
+      body.append(h2);
+      const W = 640, H = 250, ml = 62, mr = 14, mt = 12, mb = 36, pts = L.points, t0 = pts[0].t, t1 = L.tin;
+      const top = 1.08 * Math.max(...pts.map((p) => Math.max(p.need, p.all)), 1);
+      const X = (t) => ml + (W - ml - mr) * (t - t0) / (t1 - t0), Y = (q) => H - mb - (H - mt - mb) * q / top, n1 = (v) => v.toFixed(1);
+      const path = (key) => pts.map((p, i) => (i ? 'L' : 'M') + n1(X(p.t)) + ' ' + n1(Y(p[key]))).join(' ');
+      const hc = CONV.heat(), tc = CONV.temp();
+      // round steps for the two scales, in the units on screen
+      const niceStep = (span, n) => { const raw = span / n, k = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / k; return (m > 5 ? 10 : m > 2 ? 5 : m > 1 ? 2 : 1) * k; };
+      let g = '';
+      const qs = niceStep(hc.to(top), 4);
+      for (let v = 0; v <= hc.to(top) + 1e-9; v += qs) { const y = n1(Y(hc.from(v))); g += `<line x1="${ml}" y1="${y}" x2="${W - mr}" y2="${y}" class="cc-grid"/><text x="${ml - 6}" y="${y}" dy="3.5" text-anchor="end" class="cc-t">${commas(v)}</text>`; }
+      const ts = niceStep(tc.to(t1) - tc.to(t0), 7), tFirst = Math.ceil(tc.to(t0) / ts - 1e-9) * ts;
+      for (let v = tFirst; v <= tc.to(t1) + 1e-9; v += ts) { const x = n1(X(tc.from(v))); g += `<line x1="${x}" y1="${H - mb}" x2="${x}" y2="${H - mb + 4}" class="cc-axis"/><text x="${x}" y="${H - mb + 16}" text-anchor="middle" class="cc-t">${Math.round(v)}</text>`; }
+      g += `<line x1="${ml}" y1="${H - mb}" x2="${W - mr}" y2="${H - mb}" class="cc-axis"/><line x1="${ml}" y1="${mt}" x2="${ml}" y2="${H - mb}" class="cc-axis"/>`;
+      g += `<text x="${(ml + W - mr) / 2}" y="${H - 4}" text-anchor="middle" class="cc-t">Outdoors, ${tc.unit}</text><text x="12" y="${(mt + H - mb) / 2}" text-anchor="middle" transform="rotate(-90 12 ${(mt + H - mb) / 2})" class="cc-t">${hc.unit}</text>`;
+      const xd = n1(X(L.tdesign));
+      g += `<line x1="${xd}" y1="${mt}" x2="${xd}" y2="${H - mb}" class="cc-mark"/><text x="${xd}" y="${mt + 9}" dx="4" class="cc-t">design day</text>`;
+      if (L.other > 0) g += `<path d="${path('all')}" class="cc-all"/>`;
+      g += `<path d="${path('need')}" class="cc-need"/><path d="${path('pumps')}" class="cc-pumps"/>`;
+      if (L.balance != null) { const p = pts.reduce((m, q) => (Math.abs(q.t - L.balance) < Math.abs(m.t - L.balance) ? q : m)), nb = Sizing.loadLine(sc, state.sim, rep.design).need(L.balance); g += `<circle cx="${n1(X(L.balance))}" cy="${n1(Y(nb))}" r="4" class="cc-dot"/><text x="${n1(X(L.balance))}" y="${n1(Y(nb))}" dx="7" dy="-6" class="cc-t">balance point, ${fmt.temp(L.balance, 0)}</text>`; void p; }
+      const fig = el('div', 'choose-chart'); fig.id = 'chooseChart';
+      fig.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="What the building needs and what the heat pumps give, by outdoor temperature">${g}</svg>`
+        + '<div class="cc-key"><span class="k need"></span>The building needs <span class="k pumps"></span>The heat pumps can give' + (L.other > 0 ? ' <span class="k all"></span>With the other heat' : '') + '</div>';
+      body.append(fig);
+      const p = el('p', 'sum'); p.id = 'chooseSum';
+      let t = L.balance == null ? 'The heat pumps give all the building needs down to the winter design temperature of ' + fmt.temp(L.tdesign, 0) + ' and below: at that temperature they can give ' + fmt.heat(L.pumpsAtDesign) + ' for the ' + fmt.heat(C.heat.load) + ' it needs.'
+        : 'Down to ' + fmt.temp(L.balance, 0) + ' outdoors (the balance point) the heat pumps give all the building needs. Colder than that they fall short: at the design temperature of ' + fmt.temp(L.tdesign, 0) + ' they give ' + fmt.heat(L.pumpsAtDesign) + ' of the ' + fmt.heat(C.heat.load)
+          + ' needed (' + pct(L.pumpsAtDesign, C.heat.load) + '), and ' + fmt.heat(L.backup) + ' has to come from other heat' + (L.other > 0 ? ': the layout has ' + fmt.heat(L.other) + ' of gas and electric heat, ' + (L.other >= L.backup * 0.98 ? 'which covers it.' : 'which leaves ' + fmt.heat(L.backup - L.other) + ' short.') : ', and the layout has none.');
+      if (L.sheets < L.pumps) t += ' ' + (L.pumps === 1 ? 'The heat pump has' : L.pumps - L.sheets + ' of the ' + L.pumps + ' heat pumps have') + ' no data sheet, so it is taken to give its size in any weather, which no real one does in the cold: fill in its data sheet (click the unit) for its own line.';
+      if (L.gains > 0) t += ' The line counts nothing for the people and equipment, as the winter design day does: with what is switched on in the layout (' + fmt.heat(L.gains) + '), the building needs no heating above ' + fmt.temp(L.tfree, 0) + '.';
+      p.textContent = t; body.append(p);
+      const rows = pts.filter((q) => q.t < L.tin - 1e-9).map((q) => { const short = q.need - q.all; return { cells: [fmt.temp(q.t, 0) + (Math.abs(q.t - L.tdesign) < 1e-9 ? ' (design day)' : ''), fmt.heat(q.need), fmt.heat(q.pumps), L.other > 0 ? fmt.heat(Math.min(L.other, Math.max(0, q.need - q.pumps))) : '–', short > 0.02 * q.need ? fmt.heat(short) : '–'], warn: short > 0.02 * q.need ? 4 : -1 }; });
+      table('chooseLine', ['Outdoors', 'The building needs', 'The heat pumps can give', 'Other heat used', 'Short by'], rows);
+    }
+    // the air for each room
+    if (C.airIn > 0 || C.rooms.some((r) => r.verdict === 'nothing')) {
+      const h2 = el('h2', null, 'The air for each room'); h2.id = 'chooseAirHead';
+      body.append(h2);
+      const say = { right: 'About right', none: '–', own: 'Has a heater or cooler of its own', nothing: 'No supply air and nothing of its own' };
+      table('chooseAir', ['Room', 'Air to carry its heating', 'Air to carry its cooling', 'Its registers and units move now', 'How it compares'],
+        C.rooms.map((r) => ({ cells: [r.name, r.airHeat > 0 ? fmt.flow(r.airHeat) : '–', r.airCool > 0 ? fmt.flow(r.airCool) : '–', r.gets > 0 ? fmt.flow(r.gets) : '–',
+          r.verdict === 'short' ? 'Short: ' + pct(r.gets, r.air) + ' of what it needs' : r.verdict === 'over' ? 'More than it needs: ' + pct(r.gets, r.air) : say[r.verdict]], warn: r.verdict === 'short' || r.verdict === 'nothing' ? 4 : -1 })));
+      body.append(el('p', 'small', 'A room that gets much less air than its load needs runs warm in summer or cool in winter however big the unit is: open its damper, give it a bigger duct, or add a register. One that gets far more is drafty and takes air the others need. The air needed is at the usual supply temperatures ('
+        + (usu ? '30 °F' : '17 °C') + ' above the room for heating, ' + (usu ? '20 °F' : '11 °C') + ' below it for cooling); what the registers move is what the ducts give them now, with every box and damper as it stands.'));
+    }
   }
 
   // --- the report to print: the drawing to scale, the equipment, the loads, and what the building is made of (report.js) ---
@@ -2738,8 +2904,10 @@
   }
 
   // --- main loop -------------------------------------------------------------
+  let nextFrame = 0;
   function frame(now) {
-    requestAnimationFrame(frame);
+    // (one loop only: a turn made by hand through Lab.frame takes over the request that was waiting, it does not add a second)
+    cancelAnimationFrame(nextFrame); nextFrame = requestAnimationFrame(frame);
     const dtFrame = Math.min(0.1, Math.max(0.001, (now - lastFrame) / 1000));
     lastFrame = now;
     const sim = state.sim;
@@ -2804,6 +2972,7 @@
         if (acc > 2 * DT) acc = 2 * DT;   // cannot keep up: run as fast as the budget allows
         if (n) stepMsEma += ((performance.now() - t0) / n - stepMsEma) * 0.1;
       }
+      if ((state.sim3 || sim).redo) state.dirty = true;      // a VAV box has asked for a different amount of air: the ducts are solved again
       simmed = sim.time - tStart;
       energyJ += elecW * simmed;
       if (simmed > 0) chartRefresh(false);
@@ -3021,5 +3190,5 @@
   let seenGuide = false;
   try { seenGuide = localStorage.getItem(GUIDE_KEY) === '1'; } catch (e) { /* ignore */ }
   if (!seenGuide) showGuide(true);
-  requestAnimationFrame((t) => { lastFrame = t; requestAnimationFrame(frame); });
+  requestAnimationFrame((t) => { lastFrame = t; nextFrame = requestAnimationFrame(frame); });
 })();

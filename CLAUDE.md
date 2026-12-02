@@ -170,6 +170,39 @@ known limit. This file is what to keep in mind when changing or publishing it.
   ceiling (`S.deviceSpan`, which the solvers use): keep the two apart. A make-up air unit hands in outdoor air
   warmed to its setting; its cells are in `sim.warmed`, set again by `updateLeak` as the weather changes. A unit
   heater is a `rack` on a thermostat: the loads report and the year count it as heating, not as a heat gain.
+- The industrial things. `process` (a `smoke`), `processcool` (a `cooler`), `fumehood` and `dustcollector` (each an
+  `exhaust`) and `aircurtain` (an `appliance`) are in `NAMED`. A fume hood's air is the speed at its open front x
+  `S.hoodArea(d)` (the page's `facev` and `sash` fields keep `d.flow` in step). A dust collector with `d.back`
+  moves no air in or out of the building: both rasterizers give it a portal from its back half to its front half
+  with `keep`, the share of the smoke its filters let through (`updatePortals`, which 3D air now runs too).
+- Gas: `S.burnsGas(d)` (a thing with `fuels` in its definition burns gas unless `d.fuel === 'elec'`; an air handler
+  does when `d.heatBy === 'gas'`), `S.gasUse(d, unit, sim)` in W of gas, `S.GAS` (0.8 of the gas reaches the air
+  from a vented burner, 0.92 direct-fired). A unit with `u.gas` gives its size in any weather (`S.heatMost`) and
+  draws no compressor electricity while heating (`heatPumpDraw`). A direct-fired make-up air unit adds the flame's
+  steam and CO2 to the air it hands in (`updateLeak`, `sim.warmed[].gas`). The year's sum counts gas heat after the
+  heat pumps and before electric heat (`Season.plant().gas`, `design.gasPrice` for a therm).
+- A dock door is an opening of kind `door` with `dock: true` (`S.DOCK`, `S.openingLabel`, the tool `dock` through
+  `S.OPENING_TOOLS`): anything that asks a door's heat loss or height must look at `o.dock`. An air curtain over an
+  open doorway narrows it: `S.openShare(scene, o)` is the share of the doorway that still passes air, and both
+  rasterizers open only that much of its middle (the rest is the door shut). It goes on by `MOUNT` `'over'`, which
+  clicks to a door and gives the thing the door's width and a height just above it.
+- The economizer is `d.econ` (`true`: by temperature, `'enthalpy'`: also by `AirSim.enthalpy`), outdoor air by CO2 is
+  `d.dcv` (ppm; `AirSim.DCV`): both in `sim.updateDucts`, as `s.econ` and `s.dcv`.
+- VAV. A `vav` is a plain kind with no cells of its own: `Ducts.build` puts each on the supply run nearest to it
+  (`sys.boxes`), and `Ducts.solve` throttles that run until it passes the box's `target` (`e.Rbox`) and slows the
+  blower until the neediest box has just enough (never under 30%). In `scene.js`, `boxTargets` and `boxUnits`
+  (shared with `scene3.js`) make each box a unit for `S.control` with `u.box`: its output above nothing is reheat,
+  below nothing the extra cooling of more air than its least (`boxLimits`, `boxFlow`). When the air a box asks for
+  has moved by a twentieth of its range it sets `sim.redo`, and the layout is rasterized again with everything
+  else as it is: `S.redo(scene, sim)` after `S.control` in any loop that steps the solver (the page does it through
+  `state.dirty`; `ffBegin` and `ffBegin3` do it themselves). An air handler with boxes holds its supply air
+  (`u.sat`, `d.sat`, 55 F): its coil is set in `updateDucts`, and `control` leaves it alone. A box's reheat warms
+  the air of the terminals behind it there (`t.box`). Checks: groups D15 and D16.
+- `js/sizing.js` is the Loads window's "Choosing the equipment" (`renderChoose` in `app.js`): `pickSize`, the
+  heating load line (`loadLine`: `Loads.shell` and `shellLoss` at each outdoor temperature, so it is the report's
+  winter loss there), `heatPlant` (what the heat pumps give by temperature, from `Season.plant`), `balancePoint`,
+  and for each room the air its load needs against what its registers move (found by where each register is on
+  the plan, not by its cells: with 3D air those are the 3D grid's). No DOM. Checks: group L15.
 - A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
   middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
   `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each

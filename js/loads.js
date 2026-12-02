@@ -37,6 +37,7 @@
     cool: { tout: 35, tin: 23.889, rhOut: 50, rhIn: 50, wind: 3.35, sun: 850, sunFrom: 'W', sunHeight: 45 },
     supplyHeat: 16.667, supplyCool: 11.111,      // K between supply air and room air (30 F heating, 20 F cooling)
     price: 0.17,                                 // of a kWh of electricity (about what a US home paid in 2025)
+    gasPrice: 1.2,                               // of a therm of natural gas (100,000 BTU; about what a US business paid in 2025)
   };
   // Outdoor air brought in on purpose, for the people (ventilation). How much, by what the building is used for:
   // so much a person plus so much for each bit of floor, the two figures of ASHRAE 62.2 (homes) and of the
@@ -75,6 +76,7 @@
       vent: { kind: VENT[v.kind] ? v.kind : 'none', people: num(v.people, null, 0, 2000), flow: num(v.flow, 0, 0, 50), via: VENT_VIA[v.via] ? v.via : 'straight', keep: num(v.keep, 0.7, 0, 0.95) },
       place: typeof d.place === 'string' ? d.place.slice(0, 80) : '',      // where the design days were taken from, when a weather file gave them
       price: num(d.price, DEFAULTS.price, 0, 10),                            // of electricity, for each kWh (the season's sum)
+      gasPrice: num(d.gasPrice, DEFAULTS.gasPrice, 0, 50),                   // of gas, for each therm
       mild: d.mild === 'shut' ? 'shut' : 'open',                             // on a mild day: windows opened (no cooling counted), or everything shut
     };
   }
@@ -114,14 +116,14 @@
         let r, ox, oy;      // the room, and which way is out
         if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; } else continue;
         let p = found.get(r);
-        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, ox, oy, length: 0, wallArea: 0, windows: {}, doorArea: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
+        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, ox, oy, length: 0, wallArea: 0, windows: {}, doorArea: 0, doorC: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
         p.length += ds; rooms[r].outside += ds;
         const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
         if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * H; continue; }
         const z = S.openingSpan(o, H), tall = Math.max(0, Math.min(H, z[1]) - Math.max(0, z[0]));
         p.wallArea += ds * (H - tall);
         if (o.kind === 'window') { const g = S.GLAZING[o.glazing] ? o.glazing : 'double'; p.windows[g] = (p.windows[g] || 0) + ds * tall; if (o.open) rooms[r].openOut += ds * tall; }
-        else if (o.kind === 'door') { p.doorArea += ds * tall; if (o.open) rooms[r].openOut += ds * tall; }
+        else if (o.kind === 'door') { p.doorArea += ds * tall; p.doorC += ds * tall * (o.dock ? S.DOCK.c : S.DOOR.c); if (o.open) rooms[r].openOut += ds * tall; }
         else rooms[r].openOut += ds * tall;      // a vent standing open, or an opening with no door, to outdoors: a hole
       }
     }
@@ -131,7 +133,7 @@
       const c = sim.cellAt(d.x, d.y), r = c >= 0 ? roomOf[c] : -1;
       if (!(r >= 0)) continue;
       const rm = rooms[r], def = S.DEVICES[d.kind] || {};
-      if (def.thermostat || d.kind === 'heater' || d.kind === 'baseboard' || d.kind === 'cooler' || d.kind === 'stove' || (d.kind === 'rack' && d.tstat)) { rm.units.push(d); continue; }      // (a rack on a thermostat: a unit heater)
+      if (def.thermostat || d.kind === 'heater' || d.kind === 'baseboard' || d.kind === 'cooler' || d.kind === 'stove' || (d.kind === 'rack' && d.tstat) || (d.kind === 'vav' && d.reheat > 0)) { rm.units.push(d); continue; }      // (a rack on a thermostat: a unit heater)
       if (!d.on) continue;
       if (d.kind === 'person') { rm.people += d.power || 0; rm.peopleWater += d.moist || 0; }
       else if ((d.kind === 'appliance' || d.kind === 'rack' || d.kind === 'smoke') && d.power > 0) rm.equipment += d.power;
@@ -145,10 +147,11 @@
     if (!d.on) return [0, 0];
     if (d.kind === 'heatpump' || d.kind === 'ahu') {
       const hp = S.heatPumpSpec(d);
-      return [d.mode === 'cool' ? 0 : S.heatPumpMost(hp, true, D.heat.tout), d.mode === 'heat' ? 0 : S.heatPumpMost(hp, false, D.cool.tout)];
+      return [d.mode === 'cool' ? 0 : S.heatMost(hp, S.burnsGas(d), D.heat.tout), d.mode === 'heat' ? 0 : S.heatPumpMost(hp, false, D.cool.tout)];
     }
     if (def.thermostat) return [d.capacity || 0, 0];                    // a heated floor
     if (d.kind === 'cooler') return [0, Math.abs(d.power || 0)];
+    if (d.kind === 'vav') return [Math.max(0, d.reheat || 0), 0];      // (a box's reheat coil)
     return [Math.max(0, d.power || 0), 0];
   }
 
@@ -176,7 +179,7 @@
       return rooms.map((rm) => {
         const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
-          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(1 / S.DOOR.c);
+          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
           L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
           L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + ud * p.doorArea * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
           for (const g of Object.keys(p.windows)) { L.windows += U(1 / S.GLAZING[g].c) * p.windows[g] * dT; L.sunGlass += S.GLAZING[g].sun * p.windows[g] * sun; }
@@ -237,7 +240,7 @@
       for (const p of rm.pieces) {
         const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
         if (p.wallArea > 0) faces.push({ r: S.wallRsi(p.mat, p.t), area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
-        if (p.doorArea > 0) faces.push({ r: 1 / S.DOOR.c, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
+        if (p.doorArea > 0) faces.push({ r: p.doorArea / p.doorC, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
         for (const g of Object.keys(p.windows)) faces.push({ r: 1 / S.GLAZING[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: S.GLAZING[g].sun, takes: 0 });
       }
       people += rm.people; peopleWater += rm.peopleWater; equipment += rm.equipment;

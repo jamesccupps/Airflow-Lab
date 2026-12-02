@@ -69,13 +69,13 @@
   // --- what is drawn, and what gets a tag ------------------------------------------------
   // People and the things that only give off heat are part of the loads, not equipment: they are drawn faintly
   // and listed by room. A sensor belongs to the model, not to the building. Everything else is equipment.
-  const isGain = (d) => d.kind === 'person' || d.kind === 'appliance' || d.kind === 'smoke' || (d.kind === 'rack' && !d.tstat);
+  const isGain = (d) => d.kind === 'person' || (d.kind === 'appliance' && d.as !== 'aircurtain') || d.kind === 'smoke' || (d.kind === 'rack' && !d.tstat);
   const isEquipment = (d) => d.kind !== 'sensor' && !isGain(d);
   // The letters a tag starts with, by what the thing is; the schedule lists them in ORDER.
   const PREFIX = { rtu: 'RTU', ahu: 'AHU', heatpump: 'HP', makeupair: 'MAU', unitheater: 'UH', rack: 'UH', heater: 'H', radiator: 'RAD', baseboard: 'BB', hwbaseboard: 'BB', spaceheater: 'SH', radiant: 'RF',
     stove: 'WS', fireplace: 'FP', cooler: 'AC', windowac: 'AC', supply: 'SA', exhaust: 'EF', bathfan: 'EF', roofexhaust: 'EF', hood: 'KH', housefan: 'WHF', dryer: 'DR', fan: 'F', windowfan: 'F', wallfan: 'TF',
-    ceilfan: 'CF', bigfan: 'CF', dehum: 'DH', humid: 'HUM' };
-  const ORDER = ['RTU', 'AHU', 'HP', 'MAU', 'UH', 'H', 'RAD', 'BB', 'SH', 'RF', 'WS', 'FP', 'AC', 'SA', 'EF', 'KH', 'WHF', 'DR', 'F', 'TF', 'CF', 'DH', 'HUM', 'SR', 'RG', 'R'];
+    ceilfan: 'CF', bigfan: 'CF', dehum: 'DH', humid: 'HUM', vav: 'VAV', processcool: 'PCU', fumehood: 'FH', dustcollector: 'DC', aircurtain: 'CUR' };
+  const ORDER = ['RTU', 'AHU', 'VAV', 'HP', 'PCU', 'MAU', 'UH', 'H', 'RAD', 'BB', 'SH', 'RF', 'WS', 'FP', 'AC', 'SA', 'EF', 'FH', 'DC', 'KH', 'WHF', 'DR', 'F', 'TF', 'CF', 'CUR', 'DH', 'HUM', 'SR', 'RG', 'R'];
   const orderOf = (p) => { const i = ORDER.indexOf(p); return i < 0 ? ORDER.length : i; };
 
   // The room a thing is in: where it stands, or (set in a wall) the room it faces, or one right beside it. -1: none.
@@ -122,7 +122,9 @@
           if (d.mode === 'heat') notes.push('heating only'); else if (d.mode === 'cool') notes.push('cooling only');
           if (d.sheet) notes.push('sized from its data sheet');
           if (d.run === 'cycle') notes.push('runs on and off');
-          if (d.kind === 'ahu') { if (!ducted) notes.push('no ducts'); else if (d.oa > 0) notes.push('outdoor air ' + Math.round(d.oa) + '% of its air' + (d.econ ? ', with an economizer' : '')); }
+          if (S.burnsGas(d)) notes.push('heats with a gas furnace');
+          if (sys && sys.boxes && sys.boxes.length) { set = 'supply air ' + F.temp(S.supplySetting(sys)); notes.push('feeds ' + sys.boxes.length + (sys.boxes.length === 1 ? ' VAV box' : ' VAV boxes')); }
+          if (d.kind === 'ahu') { if (!ducted) notes.push('no ducts'); else if (d.oa > 0) notes.push('outdoor air ' + Math.round(d.oa) + '% of its air' + (d.dcv > 0 ? ', less by CO₂' : '') + (d.econ ? ', with an economizer' + (d.econ === 'enthalpy' ? ' (by enthalpy)' : '') : '')); }
           break;
         }
         case 'heater': case 'baseboard': case 'stove':
@@ -130,11 +132,17 @@
           if (d.kind === 'stove' && d.flow) { flow = Math.abs(d.flow); notes.push('that air goes outdoors'); }
           break;
         case 'radiant': heat = d.capacity || 0; stat(); break;
-        case 'rack': heat = Math.max(0, d.power || 0); flow = face(d); if (d.tstat) stat(); break;
+        case 'rack': heat = Math.max(0, d.power || 0); flow = face(d); if (d.tstat) stat(); if (def.fuels) notes.push(S.burnsGas(d) ? 'gas' : 'electric'); break;
+        case 'vav': { const b = net ? net.byDev.get(d.id) : null; heat = Math.max(0, d.reheat || 0); flow = d.qmax || 0; set = F.temp(d.heatTo) + ' to ' + F.temp(d.coolTo); notes.push('least air ' + Math.round(d.qmin) + '% of its most'); if (!(d.reheat > 0)) notes.push('no reheat'); if (!b || !b.box) notes.push('not on a supply duct'); break; }
+        case 'appliance': heat = Math.max(0, d.power || 0); { const o = S.curtainDoor(scene, d); notes.push(o ? 'over a ' + S.openingLabel(o).toLowerCase() + ', stops ' + Math.round(d.stops == null ? 70 : d.stops) + '% of the air through it' : 'not over a door'); } break;
         case 'cooler': cool = Math.abs(d.power || 0); if (d.tstat) stat(); break;
         case 'fan': flow = def.through ? d.thru || 0 : face(d); break;
-        case 'supply': flow = d.flow || 0; notes.push(S.lookOf(d) === 'makeupair' ? 'outdoor air, warmed to ' + F.temp(d.temp) : 'air at ' + F.temp(d.temp)); break;
-        case 'exhaust': flow = Math.abs(d.flow || 0); notes.push('to outdoors'); break;
+        case 'supply': flow = d.flow || 0; notes.push(S.lookOf(d) === 'makeupair' ? 'outdoor air, warmed to ' + F.temp(d.temp) + (S.burnsGas(d) ? ' with gas' : ' with electricity') : 'air at ' + F.temp(d.temp)); break;
+        case 'exhaust': flow = Math.abs(d.flow || 0);
+          if (d.as === 'dustcollector') notes.push((d.back === false ? 'its air goes outdoors' : 'its cleaned air goes back to the room') + '; catches ' + Math.round(d.catch == null ? 99 : d.catch) + '%');
+          else if (d.as === 'fumehood') notes.push('to outdoors; ' + F.speed(flow / S.hoodArea(d)) + ' at its front, sash ' + Math.round(d.sash == null ? 100 : d.sash) + '% open');
+          else notes.push('to outdoors');
+          break;
         case 'ceilfan': notes.push('moves air at ' + F.speed(d.speed || 0)); break;
         case 'register': { const t = ductEnd(sim, d); if (t) flow = t.Q > 0 ? t.Q : t.design || 0; break; }
         case 'dehum': case 'humid': set = Math.round(d.hset) + '% humidity'; notes.push((d.kind === 'dehum' ? 'takes out ' : 'adds ') + F.water(d.water || 0)); break;
@@ -182,10 +190,10 @@
     const openings = new Map();
     for (const o of scene.openings) {
       const z = S.openingSpan(o, H), glazing = o.kind === 'window' ? (S.GLAZING[o.glazing] ? o.glazing : 'double') : '';
-      const k = [o.kind, Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing].join('|');
+      const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing].join('|');
       if (!openings.has(k)) {
-        openings.set(k, { kind: o.kind, what: (S.OPENING_LABEL[o.kind] || o.kind) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : ''), w: o.w, h: z[1] - z[0], sill: z[0],
-          u: o.kind === 'window' ? U(1 / S.GLAZING[glazing].c) : o.kind === 'door' ? U(1 / S.DOOR.c) : null, count: 0 });
+        openings.set(k, { kind: o.kind, what: S.openingLabel(o) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : ''), w: o.w, h: z[1] - z[0], sill: z[0],
+          u: o.kind === 'window' ? U(1 / S.GLAZING[glazing].c) : o.kind === 'door' ? U(1 / (o.dock ? S.DOCK.c : S.DOOR.c)) : null, count: 0 });
       }
       openings.get(k).count++;
     }
@@ -348,7 +356,7 @@
       if (op.kind === 'window') {
         g.push(line(a, -half, b, -half), line(a, half, b, half));
         if (op.glazing === 'single' || half < 0.5) g.push(line(a, 0, b, 0)); else g.push(line(a, -half * 0.3, b, -half * 0.3), line(a, half * 0.3, b, half * 0.3));
-      } else if (op.kind === 'door' && op.w <= 1.6) {
+      } else if (op.kind === 'door' && !op.dock && op.w <= 1.6) {
         // a door on hinges: the leaf standing open and the arc it swings through, into the room (indoors, for an outside door)
         const mx = w.x1 + ux * op.pos, my = w.y1 + uy * op.pos, off = w.t / 2 + 1.6 * sim.dx;
         const plus = side(mx - uy * off, my + ux * off) >= 0, minus = side(mx + uy * off, my - ux * off) >= 0, s = minus && !plus ? -1 : 1;

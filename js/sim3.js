@@ -588,7 +588,7 @@
       if (!(nsub >= 1)) nsub = 1; else if (nsub > 60) nsub = 60;
       const dts = dt / nsub;
       this.stats.nsub = nsub; this.stats.maxSpeed = maxSpd;
-      this.updateDucts(); this.spreadAtticHeat();
+      this.updatePortals(); this.updateDucts(); this.spreadAtticHeat();
       let tsum = 0;
       for (let c = 0; c < n; c++) tsum += T[c];
       this.advectScalar(T, this.tout, tsum / n, this.srcT, dts, nsub);
@@ -663,7 +663,7 @@
       }
       const L = this.lin, old = L.old;
       old.set(T);
-      this.updateDucts(); this.spreadAtticHeat();
+      this.updatePortals(); this.updateDucts(); this.spreadAtticHeat();
       this.assemble('heat', T, Dt, U, V, W, tsum / n, this.tout, this.srcT, null);
       let sweeps = this.sweep(T, 2e-6, 200);
       if (this.ducts.length) {
@@ -671,7 +671,7 @@
         for (let pass = 0; pass < 4; pass++) {
           const before = [];
           for (const s of this.ducts) for (const t of s.supTerms) before.push(t.temp);
-          this.updateDucts(); this.spreadAtticHeat();
+          this.updatePortals(); this.updateDucts(); this.spreadAtticHeat();
           let worst = 0, i = 0;
           for (const s of this.ducts) for (const t of s.supTerms) { const d = Math.abs(t.temp - before[i++]); if (d > worst) worst = d; }
           if (!(worst > 1e-3)) break;
@@ -906,7 +906,7 @@
   }
   // heat carried by ducts: the flat solver's routine works on any arrays of cells
   Sim3.prototype.updateDucts = AirSim.Sim.prototype.updateDucts;
-  Sim3.prototype.updatePortals = function () {};
+  Sim3.prototype.updatePortals = AirSim.Sim.prototype.updatePortals;      // (a dust collector that hands its air back: the layout's portals)
 
   return { Sim3, BLOCKED, FREE, FIXED };
 });

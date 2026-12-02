@@ -35,6 +35,7 @@
 
   function rasterize3(scene, sim2, s3) {
     // (nz: the levels from floor to ceiling. nzAll: with the levels above the ceiling, when an attic is part of this air)
+    s3.redo = false;
     const { nx, ny, h, sz } = s3, nzAll = s3.nz, nz = s3.nzR, f = s3.f, depth = nz * h, cellVol = h * h * h;
     const b2 = sim2.bc;
     s3.bc = { xm: b2.l, xp: b2.r, ym: b2.t, yp: b2.b, uxm: b2.ul, uxp: b2.ur, vym: b2.vt, vyp: b2.vb };
@@ -177,6 +178,8 @@
         }
       });
     }
+    // an air curtain over an open doorway: only the middle part of it passes air (S.openShare), at least one face
+    const partOf = new Map(), part = (o) => { let p = partOf.get(o); if (p == null) { p = o.open && !o.through ? S.openShare(scene, o) : 1; partOf.set(o, p); } return p; };
     const addFaces = (isU, idx2, wi, s, a2, b2c) => {
       const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
@@ -193,10 +196,11 @@
         }
         // glass, and anything standing open, lets the sun in (see sun3)
         if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
-        if (op && op.open) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
+        const curtained = op && op.open && part(op) < 1 && Math.abs(s - op.pos) >= Math.max(part(op) * op.w / 2, 0.51 * h);
+        if (op && op.open && !curtained) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
         if (op) {
-          r = 1 / (op.kind === 'door' ? S.DOOR.c : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
+          r = 1 / (op.kind === 'door' ? (op.dock ? S.DOCK.c : S.DOOR.c) : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
           cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
         }
         const g = (op ? A * share : A) / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
@@ -505,7 +509,7 @@
     for (const d of scene.devices) {
       const def = S.DEVICES[d.kind];
       if (!d.on || !def || def.passive) continue;
-      if (d.kind === 'register' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;
+      if (d.kind === 'register' || d.kind === 'vav' || (d.kind === 'ahu' && net.byDev.has(d.id))) continue;
       const cells = cellsOf(d);
       if (!cells.length) continue;
       if (d.kind === 'ceilfan') {
@@ -532,7 +536,19 @@
         continue;
       }
       const vol = cells.length * cellVol, a = d.angle * Math.PI / 180;
-      const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
+      // a dust collector that hands its cleaned air back to the room: in at its back half, out at its front (see the flat rasterizer)
+      let recirc = null;
+      if (d.back && d.flow < 0 && S.lookOf(d) === 'dustcollector') {
+        const ca = Math.cos(a), sa = Math.sin(a), front = [], rear = [];
+        for (const c of cells) { const i = c % nx, j = ((c % sz) / nx) | 0; (((i + 0.5) * h - d.x) * ca + ((j + 0.5) * h - d.y) * sa >= 0 ? front : rear).push(c); }
+        if (!front.length || !rear.length) {
+          rear.length = 0; front.length = 0;
+          for (const q of cells) { const k = (q / sz) | 0, c = s3.cellAt(d.x + ca * (d.w / 2 + h), d.y + sa * (d.w / 2 + h), (k + 0.5) * h); if (c >= 0 && !cells.includes(c) && !front.includes(c)) front.push(c); }
+          if (front.length) for (const q of cells) rear.push(q);
+        }
+        if (front.length && rear.length) recirc = { from: rear, to: front, q: -d.flow };
+      }
+      const flow = recirc ? 0 : d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
       // a unit given by its air flow and outlet speed blows at the speed that carries the same push through the face it has here
       const [t0, t1] = S.deviceSpan(d, depth), face = (coarse ? Math.max(d.h, h) : d.h) * Math.max(h, Math.min(t1, depth) - t0);      // (on the big cells, no narrower than a cell)
       // (a fan through a wall moves its rated air through the hole it has on this grid)
@@ -540,11 +556,12 @@
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const hp = S.heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
-        const cap = hp ? Math.max(S.heatPumpMost(hp, true, s3.tout), S.heatPumpMost(hp, false, s3.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
+        const gas = S.burnsGas(d);
+        const cap = hp ? Math.max(S.heatMost(hp, gas, s3.tout), S.heatPumpMost(hp, false, s3.tout), 1e-3) : def.thermostat ? d.capacity : Math.abs(d.power), mode = def.thermostat ? d.mode : (d.power < 0 ? 'cool' : 'heat');
         const old = prevOut.get(d.id);
         power = Math.max(-cap, Math.min(cap, old ? old.out : 0));
         const sense = senseOf(d.x, d.y);
-        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN, hp,
+        units.push({ id: d.id, cells: Int32Array.from(cells), vol, out: power, cap, mode, setpoint: d.setpoint, x: d.x, y: d.y, room: sense.room, senseCells: sense.cells, sense: NaN, hp, gas,
           heatCap: AIR.rhoCp * (sense.room >= 0 ? s3.rooms[sense.room].length : cells.length) * cellVol });
       }
       totalPower += power;
@@ -559,7 +576,12 @@
         if (co2) s3.co2Src[c] += co2 * 1000 / vol;
       }
       if (flow) airFlows.push({ id: d.id, q: flow, cells, per: flow / vol, pmax: S.fanPmax(d), outlet: null, perOut: 0 });
-      if (flow > 0 && S.lookOf(d) === 'makeupair') s3.warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp });      // (see S.updateLeak)
+      if (flow > 0 && S.lookOf(d) === 'makeupair') { const gas = S.burnsGas(d); s3.warmed.push({ cells: Int32Array.from(cells), temp: d.temp == null ? scene.env.tinit : d.temp, gas }); if (gas) s3.hasCo2Src = true; }      // (see S.updateLeak)
+      if (recirc) {
+        for (const c of recirc.from) s3.src[c] -= recirc.q / (recirc.from.length * cellVol);
+        for (const c of recirc.to) { s3.src[c] += recirc.q / (recirc.to.length * cellVol); s3.srcT[c] = scene.env.tinit; s3.srcW[c] = s3.humOut; }
+        s3.portals.push({ id: d.id, from: Int32Array.from(recirc.from), to: Int32Array.from(recirc.to), keep: 1 - Math.max(0, Math.min(100, d.catch == null ? 99 : d.catch)) / 100, q: recirc.q });
+      }
       if (speed) {
         // a heat pump or air handler that may heat throws its air down at about 35 degrees, as its vane does
         const tilt = def.thermostat && d.mode !== 'cool' ? 35 * Math.PI / 180 : 0;
@@ -592,6 +614,7 @@
           else { const c = s3.cellAt(t.node.x, t.node.y, depth - 0.5 * h); t.cells = c >= 0 ? [c] : []; }
           if (!t.cells.length) t.open = false;
         }
+        S.boxTargets(sys, s3.units);
         Ducts.solve(sys);
         const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
         const run = (e) => {
@@ -603,6 +626,7 @@
         const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
         const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
         const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        const boxes = S.boxUnits(sys, s3.units, roomOf, s3.rooms, cellVol);
         for (const t of sys.sup.terms) {
           if (!(t.Q > 0)) continue;
           const vol = t.cells.length * cellVol;
@@ -624,10 +648,10 @@
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) s3.src[c] -= t.Q / vol;
         }
-        const hp = S.heatPumpSpec(d), mostH = S.heatPumpMost(hp, true, s3.tout), mostC = S.heatPumpMost(hp, false, s3.tout);
+        const hp = S.heatPumpSpec(d), gas = S.burnsGas(d), mostH = S.heatMost(hp, gas, s3.tout), mostC = S.heatPumpMost(hp, false, s3.tout);
         const capH = Math.min(mostH, sys.capH), capC = Math.min(mostC, sys.capC), old = prevOut.get(d.id);
         const out = Math.max(-capC, Math.min(capH, old ? old.out : 0));
-        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
+        const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, gas, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
         const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
         const sc = sensor ? s3.cellAt(sensor.x, sensor.y, 0.5 * (S.deviceSpan(sensor, depth)[0] + S.deviceSpan(sensor, depth)[1])) : -1;
         if (sc >= 0) u.senseCells = Int32Array.of(sc);
@@ -638,6 +662,7 @@
         for (const r of served) cellsServed += s3.rooms[r].length;
         u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
         u.served = Array.from(served);
+        u.sat = S.supplySetting(sys);
         units.push(u);
         totalPower += out + sys.fanW;
         runtime.push({
@@ -645,9 +670,10 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
-          oa: S.outdoorShare(d), econ: !!d.econ, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
+          oa: S.outdoorShare(d), econ: S.econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
         });
         sys.rt = runtime[runtime.length - 1];
+        for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
       }
       s3.ducts = runtime; s3.ductNet = net;
     }
@@ -769,7 +795,7 @@
   // thermostats for the stretch ahead, run the air briefly while its mean flow is gathered, then
   // one long step. Returns the length to use for the next long step.
   const FF_SPIN3 = 10;
-  function ffBegin3(scene, sim2, s3, Dt) { sim2.time = s3.time; S.applyWeather(scene, sim2); weather3(sim2, s3); S.control(s3, Dt + FF_SPIN3 * DT3, true); s3.beginMean(); }
+  function ffBegin3(scene, sim2, s3, Dt) { sim2.time = s3.time; S.applyWeather(scene, sim2); weather3(sim2, s3); S.control(s3, Dt + FF_SPIN3 * DT3, true); if (s3.redo) refresh3(scene, sim2, s3); s3.beginMean(); }
   function ffEnd3(s3, Dt) {
     s3.longStep(Dt);
     const ch = s3.stats.longChange, k = ch > 1e-9 ? Math.max(0.5, Math.min(1.5, 0.2 / ch)) : 1.5;

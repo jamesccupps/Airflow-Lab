@@ -852,5 +852,85 @@ console.log('L14. the report to print: the drawing to scale, the equipment by it
   check('every example makes a drawing that fits its sheet, with each thing in one list or the other and no tag on another', bad.length === 0 && n >= 14, `${n} examples` + (bad.length ? ' | ' + bad.join('; ') : ''));
 }
 
+console.log('L15. choosing the equipment: sizes, the heat pumps against the load line, the air for each room, gas in the year');
+{
+  const Z = require(path.join(__dirname, '..', 'js', 'sizing.js')), Season = require(path.join(__dirname, '..', 'js', 'season.js')), Ducts = require(path.join(__dirname, '..', 'js', 'ducts.js'));
+  const TON = 3516.85, B = 0.29307107;
+  check('the size to pick is the nearest standard one at or above the load: 3.2 tons of load takes 3.5, 5 tons takes 5, 5.1 takes 6, 55 takes 60, nothing takes nothing',
+    Z.pickSize(3.2 * TON).tons === 3.5 && Z.pickSize(5 * TON).tons === 5 && Z.pickSize(5.1 * TON).tons === 6 && Z.pickSize(55 * TON).tons === 60 && Z.pickSize(0).tons === 0 && near(Z.pickSize(3.2 * TON).w, 3.5 * TON, 1e-9) && Z.TON === TON);
+  check('what is there against the load: short under 98% of it; much more than it needs past 150% for heating, 125% for cooling', Z.verdict(970, 1000, 1.5) === 'short' && Z.verdict(990, 1000, 1.5) === 'right' && Z.verdict(1499, 1000, 1.5) === 'right'
+    && Z.verdict(1501, 1000, 1.5) === 'over' && Z.verdict(1260, 1000, Z.OVER.cool) === 'over' && Z.verdict(0, 1000, 1.5) === 'short' && Z.verdict(500, 0, 1.5) === 'none');
+
+  // the two rooms of these checks with a heat pump from the example data sheet in room B and a baseboard in room A, in a cold place
+  const cold = { heat: { tout: -25, tin: 21.111, wind: 4 }, cool: { tout: 35, tin: 24 } };
+  const mk = (more) => { const scene = build({}, (s, a, b) => { openings(s, a, b); more(s); }); return { scene, sim: S.createSim(scene) }; };
+  const one = mk((s) => { S.addDevice(s, 'heatpump', 10.6, 4, 180, { mode: 'auto', sheet: S.SHEET_EXAMPLE() }); S.addDevice(s, 'baseboard', 2.4, 4, 0, { power: 1500 }); S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'appliance', 5, 5, 0, { power: 400 }); });
+  const rep = Loads.report(one.scene, one.sim, cold), C = Z.choose(one.scene, one.sim, cold, rep), L = C.line, line = Z.loadLine(one.scene, one.sim, cold);
+  const hp = S.heatPumpSpec(one.scene.devices.find((d) => d.kind === 'heatpump'));
+  // the load line against the loads report worked out for another outdoor temperature
+  const at = (t) => Loads.report(one.scene, one.sim, { heat: { tout: t, tin: 21.111, wind: 4 }, cool: cold.cool }).heat.total;
+  check('the load line is the loads report\'s winter loss at each outdoor temperature (the same shell, wind and indoor temperature), down to nothing at the indoor temperature',
+    near(line.need(-25), rep.heat.total, 1e-6) && near(line.need(-10), at(-10), 1e-6) && near(line.need(5), at(5), 1e-6) && line.need(21.111) === 0 && line.need(30) === 0 && near(C.heat.load, rep.heat.total, 1e-12),
+    `${rep.heat.total.toFixed(0)} W at -25 C, ${line.need(-10).toFixed(0)} W at -10 C, ${line.need(5).toFixed(0)} W at 5 C`);
+  // the balance point, found here on its own
+  let lo = -25, hi = 21.111;
+  for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (S.heatPumpMost(hp, true, m) >= line.need(m)) hi = m; else lo = m; }
+  const bal = (lo + hi) / 2, pumpsAt = S.heatPumpMost(hp, true, -25);
+  check('the balance point is where what the heat pump\'s data sheet gives crosses what the building needs: warmer than that the heat pump covers it, colder it falls short',
+    L.balance != null && Math.abs(L.balance - bal) < 1e-6 && near(S.heatPumpMost(hp, true, L.balance), line.need(L.balance), 1e-6) && L.balance > -25 && L.balance < 10 && S.heatPumpMost(hp, true, L.balance + 3) > line.need(L.balance + 3) && S.heatPumpMost(hp, true, L.balance - 3) < line.need(L.balance - 3),
+    `${L.balance.toFixed(1)} C (${(L.balance * 1.8 + 32).toFixed(0)} F): the sheet gives ${(S.heatPumpMost(hp, true, L.balance) / B).toFixed(0)} BTU/h there`);
+  check('on the design day the heat pump gives what its sheet says for that cold, the rest has to come from other heat, and the baseboard in the layout is counted as that', near(L.pumpsAtDesign, pumpsAt, 1e-9) && near(L.backup, rep.heat.total - pumpsAt, 1e-9) && L.other === 1500 && L.pumps === 1 && L.sheets === 1
+    && near(L.share, pumpsAt / rep.heat.total, 1e-9) && near(C.heat.have, pumpsAt + 1500, 1e-9) && C.heat.verdict === (pumpsAt + 1500 < 0.98 * rep.heat.total ? 'short' : 'right') && C.heat.size.tons === Z.pickSize(rep.heat.total).tons,
+    `${(pumpsAt / B).toFixed(0)} BTU/h from the heat pump at -13 F for the ${(rep.heat.total / B).toFixed(0)} needed; ${(L.backup / B).toFixed(0)} from other heat (${C.heat.verdict})`);
+  check('the people and equipment switched on would hold the indoor temperature alone down to where the building loses just their heat', near(L.gains, 75 + 400, 1e-9) && near(line.need(L.tfree), 475, 1e-6) && L.tfree < 21.111 && L.tfree > 10, `${L.tfree.toFixed(1)} C`);
+  check('the points of the line stand at round temperatures, with the design day among them, coldest first; in US units every 5 F', L.points.some((p) => Math.abs(p.t + 25) < 1e-9) && L.points.every((p, i) => !i || p.t > L.points[i - 1].t) && L.points[0].t <= -30 && Math.abs(L.points[L.points.length - 1].t - 21.111) < 1e-9
+    && Z.choose(one.scene, one.sim, cold, rep, { us: true }).line.points.filter((p) => Math.abs(p.t + 25) > 1e-6 && Math.abs(p.t - 21.111) > 1e-6).every((p) => Math.abs((p.t * 1.8 + 32) / 5 - Math.round((p.t * 1.8 + 32) / 5)) < 1e-6));
+  // mild weather: the same heat pump covers the design day, and there is no balance point
+  const mild = { heat: { tout: 2, tin: 21.111, wind: 0 }, cool: cold.cool }, Cm = Z.choose(one.scene, one.sim, mild);
+  check('where the design day is mild the heat pump covers all of it: no balance point, nothing asked of other heat', Cm.line.balance === null && Cm.line.backup === 0 && Cm.line.share === 1 && Cm.heat.verdict !== 'short');
+  // a unit set to cool only heats nothing
+  const coolOnly = mk((s) => S.addDevice(s, 'heatpump', 10.6, 4, 180, { mode: 'cool', capacity: 5000 })), Cc = Z.choose(coolOnly.scene, coolOnly.sim, cold);
+  check('a heat pump set to cool only is no heating: none in the layout, and the cooling is set against the summer load with its moisture', Cc.line.pumps === 0 && Cc.heat.have === 0 && Cc.heat.verdict === 'short' && Cc.cool.have === 5000
+    && near(Cc.cool.load, Loads.report(coolOnly.scene, coolOnly.sim, cold).cool.total + Loads.report(coolOnly.scene, coolOnly.sim, cold).cool.latent, 1e-12) && Cc.cool.verdict === Z.verdict(5000, Cc.cool.load, 1.25));
+
+  // the air for each room: an air handler in room A with a register in each room
+  const duct = mk((s) => {
+    const u = S.addDevice(s, 'ahu', 3, 4, 0, { capacity: 8000, thru: 0.25, mode: 'auto' }), sp = Ducts.portPoint(u, 'S');
+    S.addRun(s, [[sp.x, sp.y], [5, 4], [9, 4]]);
+    S.addRun(s, [[5, 4], [5, 5]]);
+    S.addDevice(s, 'register', 5, 5, 90);
+    S.addDevice(s, 'register', 9, 4, 0);
+  });
+  const rd = Loads.report(duct.scene, duct.sim, cold), Cd = Z.choose(duct.scene, duct.sim, cold, rd), sys = duct.sim.ductNet.systems[0];
+  const regs = sys.sup.terms.map((t) => ({ room: duct.sim.roomOf[t.cells[0]], q: t.Q }));
+  const want = (r) => Math.max(rd.rooms[r].heat.total / (AIR.rhoCp * 16.667), rd.rooms[r].cool.total / (AIR.rhoCp * 11.111));
+  check('the air a room needs is its load over rho cp and the usual supply temperature (30 F above the room heating, 20 F below it cooling), whichever is more', Cd.rooms.length === 2 && Cd.rooms.every((r, i) => near(r.air, want(i), 1e-4) && near(r.airHeat, rd.rooms[i].heat.total / (AIR.rhoCp * 16.667), 1e-4)),
+    Cd.rooms.map((r) => `${r.name}: ${(r.air * 2118.88).toFixed(0)} CFM`).join(', '));
+  check('what it gets is what its registers move now, as the ducts are solved; under 90% of the need is short, over 150% is more than it needs', Cd.rooms.every((r) => near(r.gets, regs.filter((g) => g.room === r.index).reduce((a, g) => a + g.q, 0), 1e-9))
+    && near(Cd.airIn, sys.Q, 1e-9) && Cd.rooms.every((r) => r.verdict === (r.gets < 0.9 * r.air ? 'short' : r.gets > 1.5 * r.air ? 'over' : 'right')),
+    Cd.rooms.map((r) => `${r.name} gets ${(r.gets * 2118.88).toFixed(0)} CFM (${r.verdict})`).join(', '));
+  const none = mk((s) => S.addDevice(s, 'baseboard', 2.4, 4, 0, { power: 1500 })), Cn = Z.choose(none.scene, none.sim, cold);
+  check('a room with a heater of its own needs no supply air; one with nothing is marked', Cn.rooms[0].verdict === 'own' && Cn.rooms[1].verdict === 'nothing' && Cn.airIn === 0);
+  // a heat pump head with no ducts moves its own air in its own room
+  check('a ductless head counts with the air it moves through itself', near(C.rooms[1].gets, one.scene.devices.find((d) => d.kind === 'heatpump').thru, 1e-12) && C.rooms[0].gets === 0);
+
+  // gas in the year: the same cold hour all year, heated by a gas unit heater
+  {
+    const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+    for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { wx.t.push(-8.333); wx.dew.push(-30); wx.wind.push(6.7); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h); wx.n++; }
+    const design = { price: 0.2, gasPrice: 1.5 };
+    const gas = mk((s) => S.addDevice(s, 'unitheater', 4, 4, 0, { power: 9000 })), elec = mk((s) => S.addDevice(s, 'unitheater', 4, 4, 0, { power: 9000, fuel: 'elec' }));
+    const rg = Season.season(gas.scene, gas.sim, design, wx, {}), re = Season.season(elec.scene, elec.sim, design, wx, {}), load = Loads.report(gas.scene, gas.sim, design).heat.total, kWh = load * 8760 / 1000;
+    const therms = kWh / 0.8 * 3.6e6 / 105.5056e6;
+    check('a gas unit heater through a year of the same cold hour: the gas burned is the heat over 0.8, counted in therms (105.5 MJ each) at the price of a therm, with no electricity for heat',
+      near(rg.heat.given, kWh, 1e-6) && near(rg.heat.gas, kWh, 1e-6) && near(rg.heat.gasBurned, kWh / 0.8, 1e-6) && near(rg.heat.therms, therms, 1e-6) && rg.heat.elec === 0 && near(rg.cost.heat, 1.5 * therms, 1e-6) && near(rg.cost.both, 1.5 * therms, 1e-6)
+      && rg.plant.gas === 9000 && rg.gasPrice === 1.5 && near(rg.months[0].gas, kWh / 0.8 * 744 / 8760, 1e-6), `${kWh.toFixed(0)} kWh of heat from ${therms.toFixed(0)} therms: ${(1.5 * therms).toFixed(0)} at 1.50 a therm`);
+    check('the same heater set to electricity draws one for one and burns nothing', near(re.heat.elec, kWh, 1e-6) && re.heat.therms === 0 && re.heat.gas === 0 && near(re.cost.heat, 0.2 * kWh, 1e-6) && re.plant.gas === 0);
+    const P = Season.plant([{ kind: 'ahu', on: true, capacity: 10000, heatBy: 'gas', mode: 'auto' }, { kind: 'ahu', on: true, capacity: 7000, mode: 'auto' }]);
+    check('an air handler with a gas furnace heats with gas and cools with its compressor; one without is a heat pump both ways', P.gas === 10000 && P.pumps.length === 2 && P.pumps[0].heat === false && P.pumps[0].cool === true && P.pumps[1].heat === true
+      && Loads.cleanDesign({}).gasPrice === 1.2 && Loads.cleanDesign({ gasPrice: 2 }).gasPrice === 2);
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

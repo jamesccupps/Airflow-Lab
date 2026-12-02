@@ -673,7 +673,7 @@
     // the things that go on a wall, the wall it is pointing at.
     editPoint(e) {
       const app = this.app, tool = app.state.tool, ed = app.editor;
-      const opening = tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap';
+      const opening = !!S.OPENING_TOOLS[tool];
       if (opening && ed.opDrag) return this.onWall(e, ed.opDrag.wall);
       // a thing for the ceiling goes where the pointer is on the ceiling
       if (S.ON_CEILING[tool]) { const pc = this.planeAt(e, this.depth); if (pc) return pc; }
@@ -740,7 +740,7 @@
       if (S.DEVICES[tool]) { this.orbitFrom(e, false).place = true; return; }        // a click places it; a drag turns the view
       const p = this.editPoint(e);
       if (p) ed.scaleOverride = p.sc;
-      if (!p || ((tool === 'window' || tool === 'door' || tool === 'vent' || tool === 'gap') && !ed.nearestWall(p))) { this.orbitFrom(e, false); return; }
+      if (!p || (S.OPENING_TOOLS[tool] && !ed.nearestWall(p))) { this.orbitFrom(e, false); return; }
       this.fwd = true; this.lastP = p; ed.onDown(e, p);
     }
     // Raising or lowering a thing: the pointer's way up the screen, in the thing's own steps.
@@ -981,7 +981,7 @@
         const ball = new T.Mesh(new T.SphereGeometry(Math.max(0.09, D / 2 + 0.03), 16, 12), see(col, 0.8));
         ball.position.copy(this.P(g.x2, g.y2, up)); misc.add(ball);
       } else if (g.type === 'opening') {
-        const w = g.wall, L = S.wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, [z0, z1] = S.openingSpan(g.kind, dp);
+        const w = g.wall, L = S.wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, [z0, z1] = S.openingSpan(g.dock ? { kind: 'door', dock: true } : g.kind, dp);
         const col = !g.valid ? BAD : g.kind === 'door' || g.kind === 'gap' ? 0xe0a35e : g.kind === 'vent' ? 0xb6c0cc : 0x8fd3ff;
         this.box(w.x1 + ux * g.pos, w.y1 + uy * g.pos, Math.atan2(uy, ux) * 180 / Math.PI, g.w, 2 * S.rasterHalf(w.t, scene.dx) + 0.08, z0, z1, see(col, 0.62), null, misc);
       } else if (g.type === 'measure') {

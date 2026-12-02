@@ -80,19 +80,24 @@
   }
 
   // What heats and cools the building: the heat pumps (each counts for heating and for cooling, whichever it is
-  // set to at the moment), the electric heat (W, one for one), room air conditioners.
+  // set to at the moment), gas heat (unit heaters, the gas furnaces of air handlers and rooftop units: W of heat,
+  // for S.GAS.eff of the gas burned), the electric heat (W, one for one), room air conditioners.
   function plant(units) {
-    const pumps = [], out = { pumps, electric: 0, coolers: 0, wood: 0, sheets: 0 };
+    const pumps = [], out = { pumps, electric: 0, gas: 0, coolers: 0, wood: 0, sheets: 0 };
     for (const d of units) {
       if (!d.on) continue;
       const def = S.DEVICES[d.kind] || {};
       if (d.kind === 'heatpump' || d.kind === 'ahu') {
         const hp = S.heatPumpSpec(d);
         if (!hp || !(hp.size > 0)) continue;
-        pumps.push({ hp, heat: true, cool: true, label: S.defOf(d).label });      // (whichever it is set to now: over a year it does both)
+        const gas = S.burnsGas(d);
+        if (gas) out.gas += hp.size;      // (a gas furnace heats; its compressor only cools)
+        pumps.push({ hp, heat: !gas, cool: true, label: S.defOf(d).label });      // (whichever it is set to now: over a year it does both)
         if (hp.heat || hp.cool) out.sheets++;
       } else if (d.kind === 'cooler') out.coolers += Math.abs(d.power || 0);
       else if (d.kind === 'stove') out.wood++;
+      else if (d.kind === 'vav') out.electric += Math.max(0, d.reheat || 0);
+      else if (S.burnsGas(d)) out.gas += Math.max(0, d.power || 0);
       else out.electric += def.thermostat ? d.capacity || 0 : Math.max(0, d.power || 0);
     }
     return out;
@@ -110,9 +115,9 @@
     const usualWind = wn ? ws / wn : 3;
     const mild = D.mild !== 'shut';
     const us = !!opts.us, bandOf = (t) => Math.floor(us ? (t * 1.8 + 32) / 5 : t / 2.5), bandEdge = (b) => (us ? (b * 5 - 32) / 1.8 : b * 2.5);
-    const blank = () => ({ hours: 0, tout: 0, needHeat: 0, needCool: 0, heat: 0, cool: 0, elecHeat: 0, elecCool: 0 });
+    const blank = () => ({ hours: 0, tout: 0, needHeat: 0, needCool: 0, heat: 0, cool: 0, elecHeat: 0, elecCool: 0, gas: 0 });
     const months = Array.from({ length: 12 }, blank), bands = new Map();
-    const sum = { needHeat: 0, needCool: 0, needWet: 0, heat: 0, pumpHeat: 0, backHeat: 0, elecPumpHeat: 0, cool: 0, wet: 0, pumpCool: 0, elecPumpCool: 0, elecRoomCool: 0, low: 0, high: 0, tout: 0, aired: 0 };
+    const sum = { needHeat: 0, needCool: 0, needWet: 0, heat: 0, pumpHeat: 0, gasHeat: 0, backHeat: 0, elecPumpHeat: 0, cool: 0, wet: 0, pumpCool: 0, elecPumpCool: 0, elecRoomCool: 0, low: 0, high: 0, tout: 0, aired: 0 };
     const peak = { heat: 0, heatAt: null, cool: 0, coolAt: null }, far = { low: Th, high: Tc };
     let Ti = (Th + Tc) / 2, Ta = Ti;      // the indoor temperature: with all the heating and cooling it could want, and with what the layout has
 
@@ -133,10 +138,10 @@
       const La = Loads.shellLoss(sh, Ta - tout, wind), moist = wet(La);
       const most = P.pumps.map((p) => [p.heat ? S.heatPumpMost(p.hp, true, tout) : 0, p.cool ? S.heatPumpMost(p.hp, false, tout) : 0]);
       const capHp = most.reduce((a, m) => a + m[0], 0), capCp = most.reduce((a, m) => a + m[1], 0);
-      const ra = hourStep(Ta, tout, La.total, G, sh.store, Th, Tc, capHp + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
+      const ra = hourStep(Ta, tout, La.total, G, sh.store, Th, Tc, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
       Ta = ra.T;
       if (!count) return;
-      const qh = ra.heat / 3600, fromPumps = Math.min(qh, capHp), back = qh - fromPumps;                     // W, over the hour
+      const qh = ra.heat / 3600, fromPumps = Math.min(qh, capHp), fromGas = Math.min(qh - fromPumps, P.gas), back = qh - fromPumps - fromGas;      // W, over the hour: the heat pumps first, then gas, then electric heat
       const wetOut = moist * ra.onC / 3600, qc = ra.cool / 3600 + wetOut, coolPumps = Math.min(qc, capCp), coolRoom = qc - coolPumps;
       let eh = 0, ec = 0;
       P.pumps.forEach((p, k) => {
@@ -146,7 +151,7 @@
       const er = coolRoom > 0 ? coolRoom / S.heatPumpCop(false, Tc, tout) : 0;
       const needH = ri.heat / 3600, needC = ri.cool / 3600, needWet = wet(Li) * ri.onC / 3600;
       sum.needHeat += needH; sum.needCool += needC; sum.needWet += needWet;
-      sum.heat += qh; sum.pumpHeat += fromPumps; sum.backHeat += back; sum.elecPumpHeat += eh;
+      sum.heat += qh; sum.pumpHeat += fromPumps; sum.gasHeat += fromGas; sum.backHeat += back; sum.elecPumpHeat += eh;
       sum.cool += ra.cool / 3600; sum.wet += wetOut; sum.pumpCool += coolPumps; sum.elecPumpCool += ec; sum.elecRoomCool += er;
       sum.low += ra.low / 3600; sum.high += ra.high / 3600; sum.tout += tout; sum.aired += ri.aired / 3600;
       if (needH > peak.heat) { peak.heat = needH; peak.heatAt = tout; }
@@ -155,30 +160,32 @@
       const day = wx.doy[i], m = Wx.MONTH_START.reduce((a, s, k) => (day > s ? k : a), 0), b = bandOf(tout);
       if (!bands.has(b)) bands.set(b, Object.assign(blank(), { lo: bandEdge(b), hi: bandEdge(b + 1) }));
       for (const o of [months[m], bands.get(b)]) {
-        o.hours++; o.tout += tout; o.needHeat += needH; o.needCool += needC + needWet; o.heat += qh; o.cool += qc; o.elecHeat += eh + back; o.elecCool += ec + er;
+        o.hours++; o.tout += tout; o.needHeat += needH; o.needCool += needC + needWet; o.heat += qh; o.cool += qc; o.elecHeat += eh + back; o.elecCool += ec + er; o.gas += fromGas / S.GAS.eff;
       }
     };
     for (let i = Math.max(0, n - 72); i < n; i++) hour(i, false);      // three days to settle in, before the count starts
     for (let i = 0; i < n; i++) hour(i, true);
 
-    const k = 1 / 1000, perK = (o) => { for (const key of ['needHeat', 'needCool', 'heat', 'cool', 'elecHeat', 'elecCool']) o[key] *= k; o.tout = o.hours ? o.tout / o.hours : null; return o; };
+    const k = 1 / 1000, perK = (o) => { for (const key of ['needHeat', 'needCool', 'heat', 'cool', 'elecHeat', 'elecCool', 'gas']) o[key] *= k; o.tout = o.hours ? o.tout / o.hours : null; return o; };
     months.forEach(perK);
     const bandList = Array.from(bands.values()).sort((a, b) => a.lo - b.lo).map(perK);
     const elecHeat = (sum.elecPumpHeat + sum.backHeat) * k, elecCool = (sum.elecPumpCool + sum.elecRoomCool) * k, equipment = sh.equipment * n * k;
+    // gas: the heat it gave, the gas burned for it (kWh of gas, and therms), and its cost at the price of a therm
+    const gasHeat = sum.gasHeat * k, gasBurned = gasHeat / S.GAS.eff, therms = gasBurned * 3.6e6 / S.GAS.therm, gasPrice = D.gasPrice > 0 ? D.gasPrice : 0;
     const lossK = Loads.shellLoss(sh, Th - D.heat.tout, D.heat.wind).total;
     return {
       place: wx.place || '', hours: n, price, heatTo: Th, coolTo: Tc, meanOut: sum.tout / n, mild, aired: sum.aired, airingBelow: Tc - AIRING,
       heat: {
-        need: sum.needHeat * k, given: sum.heat * k, pumps: sum.pumpHeat * k, backup: sum.backHeat * k, elec: elecHeat, elecPumps: sum.elecPumpHeat * k,
+        need: sum.needHeat * k, given: sum.heat * k, pumps: sum.pumpHeat * k, gas: gasHeat, gasBurned, therms, backup: sum.backHeat * k, elec: elecHeat, elecPumps: sum.elecPumpHeat * k,
         cop: sum.elecPumpHeat > 0 ? sum.pumpHeat / sum.elecPumpHeat : null, short: sum.low, lowest: far.low, peak: peak.heat, peakAt: peak.heatAt,
       },
       cool: {
         need: sum.needCool * k, needWet: sum.needWet * k, given: sum.cool * k, wet: sum.wet * k, elec: elecCool,
         cop: sum.elecPumpCool > 0 ? sum.pumpCool / sum.elecPumpCool : null, short: sum.high, highest: far.high, peak: peak.cool, peakAt: peak.coolAt,
       },
-      equipment, cost: { heat: elecHeat * price, cool: elecCool * price, equipment: equipment * price, both: (elecHeat + elecCool) * price },
+      equipment, gasPrice, cost: { heat: elecHeat * price + therms * gasPrice, gas: therms * gasPrice, cool: elecCool * price, equipment: equipment * price, both: (elecHeat + elecCool) * price + therms * gasPrice },
       months, bands: bandList, store: sh.store, loss: lossK, holds: lossK > 0 ? sh.store / lossK / 3600 : null, area: sh.area,
-      plant: { pumps: P.pumps.length, sheets: P.sheets, canHeat: P.pumps.some((p) => p.heat) || P.electric > 0, canCool: P.pumps.some((p) => p.cool) || P.coolers > 0, electric: P.electric, coolers: P.coolers, wood: P.wood },
+      plant: { pumps: P.pumps.length, sheets: P.sheets, canHeat: P.pumps.some((p) => p.heat) || P.electric > 0 || P.gas > 0, gas: P.gas, canCool: P.pumps.some((p) => p.cool) || P.coolers > 0, electric: P.electric, coolers: P.coolers, wood: P.wood },
     };
   }
 

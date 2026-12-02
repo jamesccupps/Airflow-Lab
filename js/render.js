@@ -73,6 +73,70 @@
   const pulse = (t, speed) => 0.5 + 0.5 * Math.sin(t * speed);
 
   const ART = {
+    // ---- shops, plants and laboratories ----
+    // a make-up air unit set in a wall: louvres where the outdoor air comes in, its burner, the way into the room
+    makeupair(ctx, w, h, d) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#6d7a88', '#c5d0da'), 2);
+      ctx.save(); ctx.translate(-w * 0.22, 0); slats(ctx, w * 0.5, h, 4, 'rgba(20,26,34,0.7)', 2); ctx.restore();
+      ctx.fillStyle = d.on && S.burnsGas(d) ? '#ff8a3d' : '#39a6ff'; ctx.fillRect(w * 0.08, -h / 2 + 1.5, Math.max(1.5, w * 0.12), h - 3);
+      outlet(ctx, w, h, 'rgba(20,26,34,0.85)');
+    },
+    // a unit heater hung under the roof: a casing, its fan behind, louvres in front that glow while it heats
+    unitheater(ctx, w, h, d, t, mode) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#7a4a2e', '#d98a55'), 2);
+      const r = Math.max(1.5, Math.min(w * 0.3, h * 0.32));
+      ctx.fillStyle = '#20242a'; ctx.beginPath(); ctx.arc(-w / 2 + r + 1, 0, r, 0, 7); ctx.fill();
+      ctx.save(); ctx.translate(w * 0.2, 0); slats(ctx, w * 0.5, h, 3.5, 'rgba(30,20,14,0.75)', 1.5); ctx.restore();
+      if (mode === 'heat') glow(ctx, w, h, '255,110,40', 0.3 + 0.2 * pulse(t, 3), 2);
+      outlet(ctx, w, h, 'rgba(255,240,225,0.9)');
+    },
+    // a machine: its bed, its motor, a wheel that turns while it runs
+    process(ctx, w, h, d, t) {
+      body(ctx, w, h, lin(ctx, 0, -h / 2, 0, h / 2, '#8a8f97', '#5f666f'), 2);
+      ctx.fillStyle = '#c9a36b'; ctx.fillRect(-w / 2 + 2, -h / 2 + 2, w - 4, Math.max(2, h * 0.22));
+      const r = Math.max(2, Math.min(w, h) * 0.24), cy = h * 0.14, a = d.on ? t * 2 : 0;
+      ctx.strokeStyle = 'rgba(20,24,30,0.85)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, cy, r, 0, 7); ctx.stroke();
+      ctx.beginPath(); for (let i = 0; i < 3; i++) { const q = a + i * 2.094; ctx.moveTo(0, cy); ctx.lineTo(r * Math.cos(q), cy + r * Math.sin(q)); } ctx.stroke();
+      if (d.on && d.power > 0) glow(ctx, w, h, '255,120,50', 0.1, 2);
+    },
+    // a process cooling unit: a tall cabinet, cold air out of its front
+    processcool(ctx, w, h, d, t, mode) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#9fb3c4', '#e8f0f6'), 2);
+      ctx.save(); ctx.translate(w * 0.18, 0); slats(ctx, w * 0.5, h, 4, 'rgba(40,60,80,0.6)', 2); ctx.restore();
+      ctx.fillStyle = '#58b0e6'; ctx.fillRect(-w / 2 + 2, -h / 2 + 2, Math.max(1.5, w * 0.12), h - 4);
+      if (mode === 'cool') glow(ctx, w, h, '60,160,255', 0.25 + 0.15 * pulse(t, 3), 2);
+      outlet(ctx, w, h, 'rgba(20,40,60,0.85)');
+    },
+    // a fume hood: the cabinet, its work space open to the room at the front, the sash as far as it is down
+    fumehood(ctx, w, h, d) {
+      body(ctx, w, h, '#c3ccd4', 2);
+      const m = Math.max(1.5, Math.min(w, h) * 0.1), sash = Math.max(10, Math.min(100, d.sash == null ? 100 : d.sash)) / 100;
+      ctx.fillStyle = '#39424c'; ctx.fillRect(-w / 2 + m, -h / 2 + m, w - m, h - 2 * m);
+      ctx.fillStyle = '#8fa0ae'; ctx.fillRect(-w / 2 + m, -h / 2 + m, Math.max(1.5, w * 0.14), h - 2 * m);
+      ctx.strokeStyle = 'rgba(190,225,255,0.95)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(w / 2 - 1.5, -h / 2 + m); ctx.lineTo(w / 2 - 1.5, -h / 2 + m + (h - 2 * m) * (1 - sash)); ctx.stroke();
+    },
+    // a dust collector: the housing with its round filter house, air in at the back and out at the front
+    dustcollector(ctx, w, h, d, t) {
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#6f7a86', '#a9b4bf'), 2);
+      const r = Math.min(w, h) * 0.34, a = d.on ? t * 0.6 : 0;
+      ctx.fillStyle = '#d9dee3'; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(30,36,44,0.8)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.stroke();
+      ctx.beginPath(); for (let i = 0; i < 8; i++) { const q = i * Math.PI / 4 + a; ctx.moveTo(r * 0.35 * Math.cos(q), r * 0.35 * Math.sin(q)); ctx.lineTo(r * Math.cos(q), r * Math.sin(q)); } ctx.stroke();
+      outlet(ctx, w, h, 'rgba(240,246,250,0.9)');
+    },
+    // an air curtain over a doorway: a long narrow casing, and behind it the sheet of air it blows down across the door
+    aircurtain(ctx, w, h, d, t) {
+      if (d.on) { ctx.fillStyle = 'rgba(120,205,240,' + (0.22 + 0.1 * pulse(t, 4)) + ')'; ctx.fillRect(-w / 2 - Math.max(4, 1.2 * w), -h / 2, Math.max(4, 1.2 * w), h); }
+      body(ctx, w, h, lin(ctx, -w / 2, 0, w / 2, 0, '#9fb0bd', '#e6edf2'), 1.5);
+      ctx.strokeStyle = 'rgba(30,60,80,0.8)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, -h / 2 + 2); ctx.lineTo(0, h / 2 - 2); ctx.stroke();
+    },
+    // a VAV box on a duct: its casing, its damper blade; warm while its coil reheats
+    vav(ctx, w, h, d, t, mode) {
+      body(ctx, w, h, lin(ctx, 0, -h / 2, 0, h / 2, '#a9c3d6', '#6f93ad'), 2);
+      ctx.strokeStyle = 'rgba(14,26,36,0.85)'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-w * 0.28, h * 0.28); ctx.lineTo(w * 0.28, -h * 0.28); ctx.stroke();
+      ctx.fillStyle = '#20303c'; ctx.beginPath(); ctx.arc(0, 0, Math.max(1.2, Math.min(w, h) * 0.08), 0, 7); ctx.fill();
+      if (mode === 'heat') glow(ctx, w, h, '255,110,40', 0.3, 2);
+    },
     // ---- everyday things by name (the rest take the picture of their plain kind) ----
     bathfan(ctx, w, h) {
       body(ctx, w, h, '#eef1f4', 2);
@@ -657,8 +721,8 @@
         ctx.save();
         ctx.translate(X(w.x1), Y(w.y1)); ctx.rotate(Math.atan2(w.y2 - w.y1, w.x2 - w.x1));
         ctx.lineCap = 'round';
-        if (scene.mode === 'section' || o.kind === 'vent' || o.kind === 'gap') {
-          // seen from the side an open opening is just a gap (as is an open vent, and an opening with no door): mark it with a dashed line
+        if (scene.mode === 'section' || o.kind === 'vent' || o.kind === 'gap' || o.dock) {
+          // seen from the side an open opening is just a gap (as is an open vent, an opening with no door, and a dock door rolled up): mark it with a dashed line
           ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = o.kind === 'door' || o.kind === 'gap' ? '#e0b98c' : '#bfe3ff';
           ctx.beginPath(); ctx.moveTo(a, 0); ctx.lineTo(a + len, 0); ctx.stroke();
         } else if (o.kind === 'door') {
@@ -1283,7 +1347,7 @@
         const L = S.wallLen(w); if (!(L > 0)) continue;
         const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux;
         const mx = X(w.x1 + ux * o.pos), my = Y(w.y1 + uy * o.pos), half = S.rasterHalf(w.t, scene.dx) * sc;
-        const text = (S.OPENING_LABEL[o.kind] || 'Window') + (o.kind === 'gap' ? '' : o.open ? ' (open)' : o.kind === 'vent' ? ' (shut)' : '');
+        const text = S.openingLabel(o) + (o.kind === 'gap' ? '' : o.open ? ' (open)' : o.kind === 'vent' ? ' (shut)' : '');
         place(text, (tw) => {
           const off = half + 7 + Math.abs(nx) * tw / 2 + Math.abs(ny) * 10;
           return [[mx + nx * off, my + ny * off], [mx - nx * off, my - ny * off]];
