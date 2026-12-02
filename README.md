@@ -171,6 +171,13 @@ reading; the **Guide** button explains the rest.
   the heat pumps can give there (from their data sheets), with the balance
   point where they stop keeping up and the other heat that takes; and for each
   room the air its load needs against what its registers move now.
+- **Two versions side by side.** At the end of the same window, keep the
+  layout as it is, then change something: the insulation, the windows, a
+  unit, the place. The two are set side by side: both design days part by
+  part, the year's energy and cost, the change in each, and what is different
+  between the two in words. Type what the change costs and it works out the
+  years of savings that pay it back. One button switches between the two, and
+  the kept version is saved with the file.
 - **Shops and warehouses.** A group of things for commercial buildings: a
   **rooftop unit** that brings in outdoor air and has an economizer (while it
   is cool enough outdoors it cools with outdoor air, and the compressor only
@@ -225,7 +232,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-493 checks run on every change (`npm test`), among them the energy books of a
+510 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

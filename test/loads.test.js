@@ -932,5 +932,128 @@ console.log('L15. choosing the equipment: sizes, the heat pumps against the load
   }
 }
 
+console.log('L16. two versions side by side: the figures of each, the change, what is different, payback');
+{
+  const Cmp = require(path.join(__dirname, '..', 'js', 'compare.js')), Season = require(path.join(__dirname, '..', 'js', 'season.js')), Wx = require(path.join(__dirname, '..', 'js', 'weatherfile.js'));
+  // (the winter design day of these checks, with no wind: the walls then go by the still-air films of the hand sums above)
+  const mk = (env, more) => { const scene = build(env, (s, a, b) => { openings(s, a, b); if (more) more(s, a, b); }); scene.design = { heat: WINTER }; return { scene, sim: S.createSim(scene) }; };
+  const base = mk({}), A = Cmp.figures(base.scene, base.sim, null), rep = Loads.report(base.scene, base.sim, { heat: WINTER });
+  const rowOf = (list, key, label) => list.find((s) => s.key === key).rows.find((r) => r.label === label);
+
+  // one version's figures are the loads report's, carried over part by part
+  {
+    const H = rep.heat, C = rep.cool;
+    check('a version\'s figures are the loads report\'s own, part by part; the summer parts add up to the report\'s gain with its moisture',
+      A.heat.walls === H.walls && A.heat.windows === H.windows && A.heat.doors === H.doors && A.heat.ceiling === H.ceiling && A.heat.floor === H.floor && A.heat.leaks === H.leaks && A.heat.vent === H.vent && A.heat.total === H.total
+      && A.heat.can === rep.canHeat && A.cool.can === rep.canCool && near(A.cool.shell + A.cool.air + A.cool.sun + A.cool.inside, C.total, 1e-12) && A.cool.total === C.total + C.latent && A.cool.latent === C.latent
+      && A.year === null && A.area === rep.area && A.rooms === 2 && A.price === Loads.DEFAULTS.price,
+      `${H.total.toFixed(0)} W lost, ${(C.total + C.latent).toFixed(0)} W gained`);
+  }
+  // against itself
+  {
+    const rows = Cmp.rows(A, Cmp.figures(base.scene, base.sim, null)), all = rows.flatMap((s) => s.rows), V = Cmp.verdict(A, A, 0);
+    check('a layout set against itself: two parts (no year of weather), sixteen rows, every difference nothing, nothing listed as different',
+      rows.map((s) => s.key).join() === 'heat,cool' && all.length === 16 && all.every((r) => r.diff === 0 && (r.pct === 0 || r.pct === null) && r.a === r.b) && Cmp.differences(base.scene, JSON.parse(JSON.stringify(base.scene))).length === 0
+      && V.fair && V.heat.diff === 0 && V.year === null && V.payback === null && V.lacks === 'both',
+      `${all.length} rows`);
+    const c = Cmp.change(200, 150), up = Cmp.change(0, 40), down = Cmp.change(-50, -25);
+    check('the change is the second less the first, and it in percent of the first; from nothing there is no percent',
+      c.diff === -50 && c.pct === -25 && up.diff === 40 && up.pct === null && down.diff === 25 && down.pct === 50);
+  }
+  // better walls: only the walls row moves, by the ratio of the two walls' U-values
+  {
+    const better = mk({}, (s) => { for (const w of s.walls) w.mat = 'insulated'; }), B = Cmp.figures(better.scene, better.sim, null), rows = Cmp.rows(A, B);
+    const walls = rowOf(rows, 'heat', 'Walls'), all = rowOf(rows, 'heat', 'Loss in all'), U6 = 1 / (film2 + 2.8), others = rows[0].rows.filter((r) => !['Walls', 'Loss in all'].includes(r.label));
+    check('the same rooms with 2x6 walls for 2x4: the walls row falls in the ratio of the two U-values, the loss in all by the same watts, and no other row moves',
+      near(walls.b / walls.a, U6 / Uwall, 1e-9) && near(all.diff, walls.diff, 1e-9) && walls.diff < 0 && near(walls.pct, 100 * (U6 / Uwall - 1), 1e-9) && near(all.pct, 100 * walls.diff / A.heat.total, 1e-9) && others.every((r) => r.diff === 0)
+      && all.all === true && rowOf(rows, 'heat', 'The heating in the layout can give').have === true,
+      `walls ${walls.a.toFixed(0)} -> ${walls.b.toFixed(0)} W (${walls.pct.toFixed(1)}%; by hand ${(100 * (U6 / Uwall - 1)).toFixed(1)}%); in all ${all.pct.toFixed(1)}%`);
+    const d = Cmp.differences(base.scene, better.scene);
+    check('and what is different is said in words: how many walls, from what to what', d.length === 1 && d[0].what === 'walls' && d[0].text === '8 walls: 2×4 studs, R-13 batts → 2×6 studs, R-19 batts', d.map((x) => x.text).join(' | '));
+  }
+  // a year: the same cold hour all year, electric baseboards
+  const year = (fn, place) => {
+    const wx = { place: place || 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+    for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { const x = fn(d, h); wx.t.push(x.t); wx.dew.push(x.dew == null ? x.t - 30 : x.dew); wx.wind.push(x.wind == null ? 3 : x.wind); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+    return wx;
+  };
+  {
+    const cold = year(() => ({ t: -8.333, wind: 6.7 })), design = { price: 0.2, place: 'Made up' };
+    const run = (env) => { const m = mk(Object.assign({ mass: 'medium' }, env), (s) => { S.addDevice(s, 'baseboard', 4, 4, 0, { power: 9000 }); }); m.scene.design = design; return m; };
+    const a = run({ ceiling: 'bare' }), b = run({ ceiling: 'r38' }), FA = Cmp.figures(a.scene, a.sim, cold), FB = Cmp.figures(b.scene, b.sim, cold), rows = Cmp.rows(FA, FB), V = Cmp.verdict(FA, FB, 1500);
+    const loadA = Loads.report(a.scene, a.sim, design).heat.total, loadB = Loads.report(b.scene, b.sim, design).heat.total, saving = (loadA - loadB) * 8760 / 1000 * 0.2;
+    const cost = rowOf(rows, 'year', 'Cost of heating and cooling'), elec = rowOf(rows, 'year', 'Electricity for heating');
+    check('a year, the same cold hour throughout, electric heat: an insulated ceiling saves (the loss it spares) x 8,760 h x the price, and the cost row shows it',
+      rows.map((s) => s.key).join() === 'heat,cool,year' && near(V.year.saving, saving, 1e-6) && near(-cost.diff, saving, 1e-6) && near(-elec.diff, (loadA - loadB) * 8.76, 1e-6) && cost.kind === 'money' && elec.kind === 'kwh' && cost.all === true
+      && !rows[2].rows.some((r) => /Gas|falls short/.test(r.label)) && V.fair && V.lacks === '',
+      `${(loadA - loadB).toFixed(0)} W spared: ${(saving).toFixed(0)} a year at 0.20 a kWh`);
+    check('payback is what the change costs over a year\'s saving; none without a cost, and none when it costs more to run',
+      near(V.payback, 1500 / saving, 1e-6) && Cmp.verdict(FA, FB, 0).payback === null && Cmp.verdict(FB, FA, 1500).payback === null && Cmp.verdict(FB, FA, 1500).year.saving < 0 && Cmp.verdict(FA, FB, -5).cost === 0,
+      `${(1500 / saving).toFixed(2)} years for 1,500`);
+    // the rows that are only there when they have something to say
+    const weak = mk({ mass: 'medium', ceiling: 'bare' }, (s) => { S.addDevice(s, 'baseboard', 4, 4, 0, { power: 500 }); S.addDevice(s, 'unitheater', 9, 4, 0, { power: 600 }); }); weak.scene.design = design;
+    const FW = Cmp.figures(weak.scene, weak.sim, cold), rw = Cmp.rows(FA, FW).find((s) => s.key === 'year').rows, gas = rw.find((r) => r.label === 'Gas burned'), short = rw.find((r) => r.label === 'Hours the heating falls short');
+    check('gas burned and the hours the heating falls short get a row only where there are some', !!gas && gas.a === 0 && gas.b > 1 && gas.kind === 'therms' && !!short && short.a === 0 && near(short.b, 8760, 1e-9) && short.kind === 'hours',
+      `${gas ? gas.b.toFixed(0) : '-'} therms, ${short ? short.b.toFixed(0) : '-'} h short`);
+    // the same through the sheet of a report and a year worked out apart
+    const viaSheet = Cmp.sheet(Loads.report(b.scene, b.sim, Loads.cleanDesign(design)), Season.season(b.scene, b.sim, Loads.cleanDesign(design), cold, {}));
+    check('the figures of a layout are those of its report and its year, however they are put together', JSON.stringify(viaSheet) === JSON.stringify(FB) && FB.year.hours === 8760 && FB.year.place === 'Made up');
+    // here or there, and what makes a comparison uneven
+    const there = run({ ceiling: 'bare' }); there.scene.design = { price: 0.2, place: 'Elsewhere', heat: { tout: -20 } };
+    const FT = Cmp.figures(there.scene, there.sim, year(() => ({ t: -20, wind: 6.7 }), 'Elsewhere')), VT = Cmp.verdict(FA, FT, 0);
+    const days = run({ ceiling: 'bare' }); days.scene.design = { price: 0.2, place: 'Made up', heat: { tout: -20 } };
+    const dear = run({ ceiling: 'bare' }); dear.scene.design = { price: 0.3, place: 'Made up' };
+    const FD = Cmp.figures(days.scene, days.sim, cold), FP = Cmp.figures(dear.scene, dear.sim, cold);
+    check('here or there: each version is worked out with its own design days and year, and the comparison says the two differ in place, in design days or in prices',
+      !VT.fair && VT.unlike.join() === 'place' && FT.heat.total > FA.heat.total && FT.year.heatNeed > FA.year.heatNeed && FT.place === 'Elsewhere' && Cmp.verdict(FA, FD, 0).unlike.join() === 'days' && Cmp.verdict(FA, FP, 0).unlike.join() === 'prices'
+      && near(Cmp.verdict(FA, FP, 0).year.cost.pct, 50, 1e-6),
+      `${FA.heat.total.toFixed(0)} W here, ${FT.heat.total.toFixed(0)} W there`);
+    const none = Cmp.figures(a.scene, a.sim, null);
+    check('with a year of weather for one version only there is no year part, and it says which one lacks it', Cmp.rows(none, FB).length === 2 && Cmp.verdict(none, FB, 1500).lacks === 'a' && Cmp.verdict(FB, none, 1500).lacks === 'b' && Cmp.verdict(none, FB, 1500).payback === null);
+  }
+  // what is different, in words
+  {
+    const a = mk({}, (s) => { S.addDevice(s, 'baseboard', 4, 4, 0, { power: 1500, setpoint: 20 }); S.addDevice(s, 'person', 9, 4, 0); S.addDevice(s, 'sensor', 5, 5, 0); }).scene, b = JSON.parse(JSON.stringify(a));
+    b.env.ceiling = 'r38'; b.env.leak = 'tight'; b.env.floor = 'crawl19'; b.depth = 3;
+    b.openings.find((o) => o.glazing === 'single').glazing = 'lowe';
+    const heater = b.devices.find((d) => d.as === 'baseboard' || d.kind === 'baseboard'); heater.power = 2500; heater.setpoint = 21;
+    b.devices.splice(b.devices.findIndex((d) => d.kind === 'person'), 1);
+    S.addDevice(b, 'heatpump', 9, 4, 0); S.addDevice(b, 'heatpump', 9, 5, 0);
+    b.devices.find((d) => d.kind === 'sensor').x += 0.5;
+    S.addOpening(b, b.walls[0], 0.8, 0.9, 'door', false).dock = true;
+    b.design = { place: 'Coldtown', heat: { tout: -25, tin: 21.111, wind: 0 }, price: 0.25 };      // (a's: the winter day of these checks, -8.333 C, no wind)
+    // (none of these is a difference the sums go by)
+    b.env.tout = 3; b.env.wind = 5; b.openings[0].open = true; b.roomTags = [{ x: 4, y: 4, name: 'Den' }]; b.name = 'Another name';
+    const d = Cmp.differences(a, b).map((x) => x.text), has = (t) => d.includes(t);
+    check('what is different is listed in words: the place and the design day, ceiling, leaks, floor and ceiling height, glass, equipment changed, added and taken out',
+      has('The place: design days set by hand → Coldtown') && has('Winter design day: -8.3 °C → -25 °C outdoors') && has('Electricity: $0.16 → $0.25 a kWh'.replace('0.16', Loads.DEFAULTS.price.toFixed(2)))
+      && has('Ceiling: R-19 insulation → R-38 insulation') && has('Air leaks: ' + S.LEAKS.leaky.label + ' → ' + S.LEAKS.tight.label) && has('Under the floor: ' + S.FLOORS.crawl.label + ' → ' + S.FLOORS.crawl19.label) && has('Ceiling height: 2.5 m → 3 m')
+      && has('1 window: single pane → double pane, low-e') && has('Electric baseboard: heat 1500 W → 2500 W, setting 20 °C → 21 °C') && has('Added: 2 × Heat pump') && has('Taken out: Person') && has('Added: a dock door')
+      && has('1 thing moved, turned or resized'),
+      d.join(' | '));
+    check('and what the sums do not go by is not: the weather of the moment, a window standing open, room names, the layout\'s name', d.length === 13 && !d.some((t) => /wall|roof|field|duct/i.test(t)), `${d.length} lines`);
+    // in feet against in metres: the same layout has nothing different
+    const ft = JSON.parse(JSON.stringify(a)); S.convertGrid(ft, 'ft');
+    check('a layout kept on the grid in metres, set against the same layout moved to the grid in feet (the units switched): nothing is different', S.gridOf(a) !== S.gridOf(ft) && Math.abs(ft.walls[0].x1 - a.walls[0].x1) > 0.01 && Cmp.differences(a, ft).length === 0);
+    // numbers go by the units they are written in
+    const us = { temp: (c) => Math.round(c * 1.8 + 32) + ' °F', heat: (w) => Math.round(w * 3.412142 / 10) * 10 + ' BTU/h' };
+    const c = JSON.parse(JSON.stringify(a)); c.design = { heat: { tout: -8.3, tin: 21.111, wind: 0 } };      // (a twentieth of a degree F from a's)
+    const du = Cmp.differences(a, b, { fmt: us }).map((x) => x.text), dc = Cmp.differences(a, c, { fmt: us }).map((x) => x.text);
+    check('numbers are written in the units handed in, and a change too small to show in them is not written as "17 -> 17"',
+      du.includes('Winter design day: 17 °F → -13 °F outdoors') && du.includes('Electric baseboard: heat 5120 BTU/h → 8530 BTU/h, setting 68 °F → 70 °F') && dc.length === 1 && dc[0] === 'The design days, by a little', dc.join(' | '));
+  }
+  // a kept version as it is stored
+  {
+    const k = Cmp.cleanKept({ name: '  Before the new windows  ', now: 'x'.repeat(90), at: 1700000000000, scene: base.scene, year: Wx.packYear(year(() => ({ t: 5 }))), cost: '2500', junk: 1 });
+    const back = Cmp.cleanKept(JSON.parse(JSON.stringify(k)));
+    check('a kept version: its names trimmed and cut to 60 letters, its cost a number, its layout and its year carried through storage as they are',
+      k.name === 'Before the new windows' && k.now.length === 60 && k.cost === 2500 && k.at === 1700000000000 && k.junk === undefined && JSON.stringify(back) === JSON.stringify(k) && Wx.unpackYear(back.year).n === 8760
+      && JSON.stringify(S.normalize(back.scene)) === JSON.stringify(S.normalize(JSON.parse(JSON.stringify(base.scene)))) && back.scene.walls.length === 8);
+    check('anything that is not a kept version is turned down; a missing name, cost or year is nothing',
+      Cmp.cleanKept(null) === null && Cmp.cleanKept('x') === null && Cmp.cleanKept({ name: 'a' }) === null && Cmp.cleanKept({ scene: { walls: 3 } }) === null
+      && Cmp.cleanKept({ scene: { walls: [] } }).name === '' && Cmp.cleanKept({ scene: { walls: [] }, cost: -4 }).cost === 0 && Cmp.cleanKept({ scene: { walls: [] }, cost: 'a lot' }).cost === 0 && Cmp.cleanKept({ scene: { walls: [] }, year: 'x' }).year === null);
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

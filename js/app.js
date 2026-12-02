@@ -313,6 +313,7 @@
     const picture = scene && typeof scene.blueprintImage === 'string' && /^data:image\//.test(scene.blueprintImage) ? scene.blueprintImage : '';
     const year = scene && scene.weatherYear ? WxFile.unpackYear(scene.weatherYear) : null;      // (a saved file carries its year of weather)
     if (year) keepWeather(year);
+    { const k = scene && scene.keptVersion ? Compare.cleanKept(scene.keptVersion) : null; if (k) { kept.v = k; kept.looked = true; storeKept(true); } }      // (and the version kept with it)
     state.scene = S.normalize(scene);
     S.convertGrid(state.scene, wantGrid());
     adoptBlueprint(picture);
@@ -2292,6 +2293,172 @@
       + 'Left out: defrosting, fans, shade, sun on the roof, rooms at different temperatures, and people coming and going (what is switched on in the layout is on all year). Set it beside a real bill before trusting the dollars.'));
   }
 
+  // --- two versions side by side: a layout that was kept, set against the layout as it is (compare.js) ---
+  // The kept version is not part of the layout (every undo step would copy it, and it would nest): it lives here,
+  // in the browser's storage under its own key, and in a saved file beside the layout as `keptVersion`. It carries
+  // the year of weather that counted for it, so a version kept for one place can be set against another place.
+  const Compare = window.AirCompare, KEPT_KEY = 'airflowlab.kept.v1';
+  const kept = { v: null, looked: false, rev: 0, memo: { key: '', A: null, scene: null } };
+  function keptNow() {
+    if (!kept.looked) { kept.looked = true; try { kept.v = Compare.cleanKept(JSON.parse(localStorage.getItem(KEPT_KEY) || 'null')); } catch (e) { kept.v = null; } }
+    return kept.v;
+  }
+  // sums: its layout or its weather changed, so its figures are worked out again (a new name or cost leaves them)
+  function storeKept(sums) {
+    if (sums) kept.rev++;
+    try { if (kept.v) localStorage.setItem(KEPT_KEY, JSON.stringify(kept.v)); else localStorage.removeItem(KEPT_KEY); }
+    catch (e) { try { localStorage.removeItem(KEPT_KEY); } catch (e2) { /* storage is off */ } }      // (no room for it: it is still kept while this page stays open)
+  }
+  // the layout as it stands, as a version to keep, with the year of weather that counts for it
+  function versionNow(name, other, cost) {
+    const wx = yearFor(Loads.cleanDesign(state.scene.design).place);
+    return Compare.cleanKept({ name, now: other || '', at: Date.now(), scene: JSON.parse(lastCommitted), year: wx ? WxFile.packYear(wx) : null, cost: cost || 0 });
+  }
+  function keepVersion() {
+    const old = keptNow();
+    kept.v = versionNow(old ? old.name : '', old ? old.now : '', old ? old.cost : 0);
+    storeKept(true); renderLoads();
+    toast('Kept. Change the layout: the two are set side by side at the end of the Loads window.', 4500);
+  }
+  function forgetVersion() { kept.v = null; kept.looked = true; storeKept(true); renderLoads(); }
+  // The two trade places: the kept version becomes the layout, and the layout as it was is kept in its stead, with
+  // its own year of weather. Switching again comes back, so nothing is lost; Undo starts afresh, as after opening a
+  // file (a step back into the other version's history would leave two copies of one and none of the other).
+  function swapVersions() {
+    const k = keptNow();
+    if (!k) return;
+    const mine = versionNow(k.now, k.name, k.cost);      // (their names go with them)
+    const year = k.year ? WxFile.unpackYear(k.year) : null;
+    kept.v = mine; storeKept(true);
+    if (year) keepWeather(year);
+    undoStack.length = 0; redoStack.length = 0;
+    restore(JSON.stringify(S.normalize(JSON.parse(JSON.stringify(k.scene)))));
+    toast('This is now ' + (k.name || 'the version that was kept') + '. The layout as it was is kept' + (mine.name ? ' as ' + mine.name : '') + '.', 4500);
+  }
+  // the kept version's figures: its own solver object is made for it once, and the sums are held until it changes
+  function keptFigures() {
+    const k = keptNow();
+    if (!k) return null;
+    const key = kept.rev + '|' + (us() ? 'us' : 'm');
+    if (kept.memo.key !== key) {
+      let A = null, sc = null;
+      try {
+        sc = S.normalize(JSON.parse(JSON.stringify(k.scene)));
+        const sim = S.createSim(sc), wx = k.year ? WxFile.unpackYear(k.year) : null;
+        A = Compare.figures(sc, sim, wx && wx.place === Loads.cleanDesign(sc.design).place ? wx : null, { us: us() });
+      } catch (e) { A = null; }
+      kept.memo = { key, A, scene: sc };
+    }
+    return kept.memo.A ? kept.memo : null;
+  }
+  function renderCompare(body, rep, D) {
+    const sc = state.scene, usu = us(), k = keptNow();
+    body.append(el('h2', null, 'Two versions side by side'));
+    const none = (text) => { const p = el('p', 'small', text); p.id = 'cmpNone'; body.append(p); };
+    const btn = (id, text, title, fn) => { const b = el('button', 'btn', text); b.type = 'button'; b.id = id; b.title = title; b.addEventListener('click', fn); return b; };
+    if (sc.mode !== 'plan' || !state.sim.rooms.length) { none(sc.mode !== 'plan' ? 'Two versions are set side by side for a building drawn from above, not for a side view.' : 'Once there is a closed room, a version of the layout can be kept here and set against a changed one.'); return; }
+    if (!k) {
+      none('Keep the layout as it is now, then change something: the insulation, the windows, a unit, the place. The two are then set side by side here: the two design days, part by part, the year\'s energy and what it costs.');
+      const row = el('div', 'loads-from');
+      row.append(btn('cmpKeep', 'Keep this layout to compare with', 'Keeps a copy of the layout as it is now, with its design days and its year of weather. Nothing in the layout changes.', keepVersion));
+      body.append(row);
+      return;
+    }
+    const K = keptFigures();
+    if (!K) {
+      none('The kept version could not be worked out.');
+      const row = el('div', 'loads-from'); row.append(btn('cmpForget', 'Forget it', 'Drops the kept version.', forgetVersion)); body.append(row);
+      return;
+    }
+    const A = K.A, B = Compare.sheet(rep, seasonNow(D)), nameA = k.name || 'The kept version', calledA = k.name || 'the kept version', nameB = k.now || 'This layout', called = k.now || 'this layout';
+    // their names, what the change costs, and the buttons
+    {
+      const top = el('div', 'loads-design');
+      const name = (label, value, hint, key, set) => {
+        const id = 'f' + (++fieldSeq), row = el('div', 'field wide'), lab = el('label', null, label), inp = el('input');
+        lab.htmlFor = id; inp.type = 'text'; inp.id = id; inp.value = value; inp.maxLength = 60; inp.placeholder = hint; inp.dataset.k = key;
+        inp.addEventListener('change', () => { set(inp.value.trim()); storeKept(false); renderLoads(); });
+        row.append(lab, inp); top.append(row);
+      };
+      name('The kept version is called', k.name, 'The kept version', 'cmpName', (v) => { k.name = v; });
+      name('This layout is called', k.now, 'This layout', 'cmpNow', (v) => { k.now = v; });
+      numField(top, { label: 'What the change costs', unit: '$', step: 100, digits: 0, value: k.cost, min: 0, max: 1e9, onChange: (v, final) => { if (final) { k.cost = v; storeKept(false); renderLoads(); } } }).querySelector('input').dataset.k = 'cmpCost';
+      body.append(top);
+      const row = el('div', 'loads-from cmp-acts');
+      row.append(
+        btn('cmpSwap', 'Switch to ' + calledA, 'The two trade places: ' + calledA + ' becomes the layout on the drawing, and the layout as it is now is kept. Switch again to come back.', swapVersions),
+        btn('cmpKeep', 'Keep this layout instead', 'Keeps the layout as it is now in place of ' + calledA + '.', keepVersion),
+        btn('cmpForget', 'Forget ' + calledA, 'Drops the kept version. The layout on the drawing stays as it is.', forgetVersion),
+        el('span', 'small', k.at ? 'Kept ' + new Date(k.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.' : ''));
+      body.append(row);
+    }
+    // what is different between the two
+    {
+      const money3 = (v) => '$' + v.toFixed(v < 1 ? 3 : 2);
+      const diffs = Compare.differences(K.scene, sc, { fmt: { temp: (c) => fmt.temp(c, 0), heat: fmt.heat, flow: fmt.flow, len: fmt.len, wind: fmt.wind, money: money3 } }), box = el('div', 'cmp-diff');
+      box.id = 'cmpDiff';
+      box.append(el('p', 'small', diffs.length ? 'What is different in ' + called + ', set against ' + calledA + ':' : 'Nothing these sums go by is different yet. Change the insulation, the windows, a unit or the place, and it shows here.'));
+      if (diffs.length) {
+        const ul = el('ul'), most = 14;
+        for (const d of diffs.slice(0, most)) ul.append(el('li', null, d.text));
+        if (diffs.length > most) ul.append(el('li', null, 'and ' + (diffs.length - most) + ' more'));
+        box.append(ul);
+      }
+      body.append(box);
+    }
+    // the table: every figure in both, and the change
+    const eu = usu ? 'million BTU' : 'kWh', money = (v) => '$' + (Math.abs(v) < 99.995 ? v.toFixed(2) : commas(v));
+    const show = (kind, v) => (kind === 'power' ? fmt.heat(v) : kind === 'energy' ? (usu ? (v * 0.003412142).toFixed(v * 0.003412142 < 99.95 ? 1 : 0) : commas(v)) + ' ' + eu
+      : kind === 'kwh' ? commas(v) + ' kWh' : kind === 'therms' ? commas(v) + ' therms' : kind === 'money' ? money(v) : commas(v) + ' h');
+    const same = (kind, d) => show(kind, Math.abs(d)) === show(kind, 0);
+    const pct = (p) => (p == null || Math.abs(p) < 0.5 ? '' : ' (' + (p < 0 ? '−' : '+') + Math.round(Math.abs(p)) + '%)');
+    {
+      const wrap = el('div', 'loads-wrap'), t = el('table', 'loads-table cmp-table'), hr = el('tr'), tb = el('tbody');
+      t.id = 'cmpTable';
+      for (const h of ['', nameA, nameB, 'Change']) hr.append(el('th', h === nameB ? 'main' : null, h));
+      t.append(el('thead')); t.tHead.append(hr); t.append(tb);
+      for (const sec of Compare.rows(A, B)) {
+        const head = el('tr', 'cmp-head'), td = el('td', null, sec.title); td.colSpan = 4; head.append(td); head.dataset.sec = sec.key; tb.append(head);
+        for (const r of sec.rows) {
+          const tr = el('tr', r.all ? 'all' : null), zero = (v) => (show(r.kind, v) === show(r.kind, 0) ? ' zero' : '');
+          tr.append(el('td', null, r.label), el('td', zero(r.a).trim() || null, show(r.kind, r.a)), el('td', 'main' + zero(r.b), show(r.kind, r.b)),
+            el('td', same(r.kind, r.diff) ? 'zero' : null, same(r.kind, r.diff) ? 'the same' : (r.diff < 0 ? '−' : '+') + show(r.kind, Math.abs(r.diff)) + pct(r.pct)));
+          tb.append(tr);
+        }
+      }
+      wrap.append(t); body.append(wrap);
+    }
+    // what it comes to
+    const V = Compare.verdict(A, B, k.cost), hand = 'design days set by hand';
+    {
+      const p = el('p', 'sum'); p.id = 'cmpSum';
+      const by = (c, verb) => (same('power', c.diff) ? verb + ' the same' : verb + ' ' + show('power', Math.abs(c.diff)) + (c.diff < 0 ? ' less' : ' more') + (c.pct != null && Math.abs(c.pct) >= 0.5 ? ' (' + Math.round(Math.abs(c.pct)) + '%)' : ''));
+      let t = 'Set against ' + calledA + ', ' + called + ' ' + by(V.heat, 'loses') + ' on the winter design day and ' + by(V.cool, 'gains') + ' on the summer one.';
+      if (V.year) {
+        const s = V.year.saving;
+        t += Math.abs(s) < 0.005 ? ' Over the year the heating and cooling cost the same: ' + money(B.year.cost) + '.'
+          : ' Over the year its heating and cooling cost ' + money(Math.abs(s)) + (s > 0 ? ' less' : ' more') + ': ' + money(B.year.cost) + ' against ' + money(A.year.cost) + '.';
+      } else if (V.lacks === 'both') t += ' With a weather file in (the button at the top), the year\'s energy and cost of the two are set side by side as well.';
+      else if (V.lacks === 'a') t += ' ' + nameA + ' was kept without a year of weather for its place, so only the design days are compared.';
+      else t += ' There is no year of weather for the place of ' + called + ', so only the design days are compared.';
+      if (V.unlike.includes('place')) t += ' The two are worked out for different places (' + (A.place || hand) + ', and ' + (B.place || hand) + '): each with its own design days' + (V.year ? ' and its own year of weather.' : '.');
+      else if (V.unlike.includes('days')) t += ' The two have different design days, so part of the difference is the weather they are sized for.';
+      if (V.unlike.includes('prices')) t += ' The two use different prices for electricity or gas.';
+      p.textContent = t; body.append(p);
+    }
+    {
+      const p = el('p', 'small'); p.id = 'cmpPay';
+      if (!(k.cost > 0)) p.append(el('span', 'screen', 'Type what the change costs, and the years of savings it takes to pay it back are worked out here.'));
+      else if (!V.year) p.textContent = 'The change costs ' + money(k.cost) + '. With a year of weather for both versions, the years of savings it takes to pay that back are worked out here.';
+      else if (V.payback == null) p.textContent = 'The change costs ' + money(k.cost) + ', and ' + called + ' costs no less to run: its savings never pay that back.';
+      else {
+        const y = V.payback, years = y < 1 ? Math.max(1, Math.round(y * 12)) + (Math.round(y * 12) <= 1 ? ' month' : ' months') : (y < 10 ? y.toFixed(1) : Math.round(y)) + ' years';
+        p.textContent = 'The change costs ' + money(k.cost) + ' and saves ' + money(V.year.saving) + ' a year: paid back in about ' + years + '. (The cost divided by a year\'s saving: no interest, and prices as they are now.)';
+      }
+      if (p.childNodes.length) body.append(p);
+    }
+  }
+
   // --- the loads report: what each room loses and gains on the design days (loads.js) ---
   let loadsRep = null;
   function renderLoads() {
@@ -2418,6 +2585,7 @@
     body.lastChild.append(screen(' Press Play to see the same building as moving air.'));
     renderChoose(body, rep);
     renderYear(body, D);
+    renderCompare(body, rep, D);
     return rep;
   }
 
@@ -2506,9 +2674,10 @@
   // The Loads window's parts as plain words: each box becomes "name: value", buttons and screen-only sentences go.
   function plainReport(root, D) {
     for (const e of root.querySelectorAll('.screen, .linkish, .loads-from, input[type=range]')) e.remove();
-    for (const e of root.querySelectorAll('#yearNone')) { const h = e.previousElementSibling; if (h && h.tagName === 'H2') h.remove(); e.remove(); }      // (no year of weather: no section for it)
+    for (const e of root.querySelectorAll('#yearNone, #cmpNone')) { const h = e.previousElementSibling; if (h && h.tagName === 'H2') h.remove(); e.remove(); }      // (no year of weather: no section for it)
     for (const f of root.querySelectorAll('.field')) {
       const lab = f.querySelector('label'), sel = f.querySelector('select'), inp = f.querySelector('input'), unit = f.querySelector('.unit'), u = unit ? unit.textContent : '';
+      if (!sel && inp && inp.type === 'text' && !inp.value) { f.remove(); continue; }      // (a name box left empty says nothing on paper)
       const v = sel ? (sel.options[sel.selectedIndex] || {}).text || '' : inp ? (u === '$' ? '$' + inp.value : inp.value + (u ? (u === '%' || u === '°' ? '' : ' ') + u : '')) : '';
       const row = el('div', 'rp-kv'); row.append(el('span', null, lab ? lab.textContent : ''), el('b', null, v));
       f.replaceWith(row);
@@ -2889,6 +3058,8 @@
     let text = JSON.stringify(out, null, 1);
     const year = yearFor(Loads.cleanDesign(state.scene.design).place);
     if (year) text = text.slice(0, text.lastIndexOf('}')).replace(/\s+$/, '') + ',\n "weatherYear": ' + JSON.stringify(WxFile.packYear(year)) + '\n}';
+    // (and the version kept to set it against, if there is one: also one line)
+    if (keptNow()) text = text.slice(0, text.lastIndexOf('}')).replace(/\s+$/, '') + ',\n "keptVersion": ' + JSON.stringify(keptNow()) + '\n}';
     download(text, 'application/json', fileBase() + '.airflow.json');
   }
   function openFile(file) {

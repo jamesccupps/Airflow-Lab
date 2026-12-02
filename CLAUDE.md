@@ -203,6 +203,17 @@ known limit. This file is what to keep in mind when changing or publishing it.
   winter loss there), `heatPlant` (what the heat pumps give by temperature, from `Season.plant`), `balancePoint`,
   and for each room the air its load needs against what its registers move (found by where each register is on
   the plan, not by its cells: with 3D air those are the 3D grid's). No DOM. Checks: group L15.
+- `js/compare.js` is the Loads window's "Two versions side by side" (`renderCompare` in `app.js`): a version's
+  figures (`sheet` of a loads report and a year's sum; `figures` from a layout and a solver object made for it),
+  the two set against each other (`rows`, `change`, `verdict` with simple payback) and what differs between two
+  layouts in words (`differences`: only what the sums go by, on the same grid, and nothing that reads the same in
+  the units on screen). No DOM. The kept version is not in the scene (undo would copy it): it is `kept` in
+  `app.js` (`keptNow`, `storeKept`, `keepVersion`, `swapVersions`), in the browser's storage under its own key and
+  in a saved file as `keptVersion` beside the layout, with the year of weather that counted for it, so each
+  version is worked out with its own design days, prices and year. Its figures are worked out once (its own
+  `S.createSim`) and held until it changes (`kept.rev`). Switching the two clears Undo, as opening a file does.
+  A new figure the report or the year gains that should be compared goes into `sheet` and `rows`; a new setting
+  the sums go by goes into `differences`. Checks: group L16.
 - A blueprint is a picture under the drawing (the Blueprint tool). `scene.blueprint` holds only where it lies: its
   middle, metres per pixel, pixel size, quarter turns, strength and look (`S.placeBlueprint`, `S.scaleBlueprint`,
   `S.inBlueprint`); it is undone, saved and converted with the layout (`convertGrid`, `setField`, `normalize` each

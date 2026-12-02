@@ -323,6 +323,13 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 }
 
 /* choosing the equipment: the chart of the heat pumps against the building's load line */
+/* two versions side by side */
+.cmp-acts { flex-wrap: wrap; gap: 8px 10px; }
+.cmp-diff ul { margin: 2px 0 10px; padding-left: 20px; font-size: 12.5px; line-height: 1.55; }
+.cmp-table { max-width: 860px; }
+.cmp-table tr.cmp-head td { text-align: left; color: var(--dim); font-size: 11.5px; font-weight: 600; padding-top: 12px; border-bottom-color: #3a4654; }
+.paper .cmp-diff ul { font-size: 8.5pt; margin: 1pt 0 5pt; padding-left: 14pt; }
+.paper .cmp-table tr.cmp-head td { color: #333; font-size: 7.5pt; padding-top: 5pt; border-bottom: 0.6pt solid #555; }
 .choose-chart { max-width: 680px; margin: 8px 0 4px; }
 .choose-chart svg { width: 100%; height: auto; display: block; }
 .choose-chart .cc-t { font-size: 11px; fill: currentColor; opacity: 0.8; }
