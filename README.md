@@ -176,6 +176,12 @@ reading; the **Guide** button explains the rest.
 - **Name the rooms** by clicking inside them.
 - **A bigger field.** Under Conditions, the field can be 85 ft 4 in by
   53 ft 4 in: a whole house or a shop.
+- **A field for a big building.** Three more fields work the air out in
+  bigger cells: 8 in, 1 ft or 2 ft, for up to 512 ft by 320 ft. Everything
+  drawn keeps its real size. The grid takes each thing as the whole cells
+  nearest to it, so a wall is one cell there and a room comes out a little
+  narrower than drawn (4 in each way on 1 ft cells, 16 in on 2 ft cells).
+  The example "A warehouse, 200 ft long" is on 2 ft cells.
 - **A heat pump from its data sheet** (above), counted in the report at what
   it really has at the design temperature.
 
@@ -189,7 +195,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-400 checks run on every change (`npm test`), among them the energy books of a
+425 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

@@ -526,27 +526,28 @@
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       ctx.clearRect(0, 0, this.cssW, this.cssH);
       ctx.lineCap = 'round';
-      for (const w of scene.walls) {
-        const half = S.rasterHalf(w.t, dx);
-        ctx.strokeStyle = (S.MATERIALS[w.mat] || S.MATERIALS.insulated).color;
+      // (a wall is drawn where the grid has it and as thick: S.rasterLine, S.rasterHalf)
+      for (const w0 of scene.walls) {
+        const w = S.rasterLine(w0, dx), half = S.rasterHalf(w.t, dx);
+        ctx.strokeStyle = (S.MATERIALS[w0.mat] || S.MATERIALS.insulated).color;
         ctx.lineWidth = 2 * half * sc;
         ctx.beginPath(); ctx.moveTo((w.x1 - v.x) * sc, (w.y1 - v.y) * sc); ctx.lineTo((w.x2 - v.x) * sc, (w.y2 - v.y) * sc); ctx.stroke();
       }
       // what each wall is built from, once it is wide enough on screen to show it
-      for (const w of scene.walls) {
-        const half = S.rasterHalf(w.t, dx) * sc, len = S.wallLen(w) * sc;
+      for (const w0 of scene.walls) {
+        const w = S.rasterLine(w0, dx), half = S.rasterHalf(w.t, dx) * sc, len = S.wallLen(w) * sc;
         if (half < 2.6 || len < 4) continue;
         ctx.save();
         ctx.translate((w.x1 - v.x) * sc, (w.y1 - v.y) * sc);
         ctx.rotate(Math.atan2(w.y2 - w.y1, w.x2 - w.x1));
         ctx.lineCap = 'butt';
-        wallDetail(ctx, WALL_LOOK[w.mat] || 'plain', len, half, sc);
+        wallDetail(ctx, WALL_LOOK[w0.mat] || 'plain', len, half, sc);
         ctx.restore();
       }
       for (const o of scene.openings) {
-        const w = S.wallById(scene, o.wall);
-        if (!w) continue;
-        const half = S.rasterHalf(w.t, dx) * sc, a = (o.pos - o.w / 2) * sc, len = o.w * sc;
+        const w0 = S.wallById(scene, o.wall);
+        if (!w0) continue;
+        const w = S.rasterLine(w0, dx), half = S.rasterHalf(w.t, dx) * sc, a = (o.pos - o.w / 2) * sc, len = o.w * sc;
         ctx.save();
         ctx.translate((w.x1 - v.x) * sc, (w.y1 - v.y) * sc);
         ctx.rotate(Math.atan2(w.y2 - w.y1, w.x2 - w.x1));
@@ -619,11 +620,14 @@
 
       // drawing grid while a drawing tool is active
       if (state.tool !== 'select' && state.tool !== 'erase') {
-        const g = S.snapSteps(scene).coarse;
+        // (the lines things snap to; where they would be closer than 7 px, every 2nd, 5th or 10th of them)
+        const st = S.snapSteps(scene), off = st.off || 0;
+        let g = st.coarse;
+        for (const k of [2, 5, 10, 20, 50]) { if (g * sc >= 7) break; g = st.coarse * k; }
         ctx.lineWidth = 1;
         ctx.beginPath();
-        for (let x = 0; x <= W + 1e-6; x += g) { ctx.moveTo(Math.round(X(x)) + 0.5, Y(0)); ctx.lineTo(Math.round(X(x)) + 0.5, Y(H)); }
-        for (let y = 0; y <= H + 1e-6; y += g) { ctx.moveTo(X(0), Math.round(Y(y)) + 0.5); ctx.lineTo(X(W), Math.round(Y(y)) + 0.5); }
+        for (let x = off; x <= W + 1e-6; x += g) { ctx.moveTo(Math.round(X(x)) + 0.5, Y(0)); ctx.lineTo(Math.round(X(x)) + 0.5, Y(H)); }
+        for (let y = off; y <= H + 1e-6; y += g) { ctx.moveTo(X(0), Math.round(Y(y)) + 0.5); ctx.lineTo(X(W), Math.round(Y(y)) + 0.5); }
         ctx.strokeStyle = state.layer === 'smoke' ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.08)';
         ctx.stroke();
       }

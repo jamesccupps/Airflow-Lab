@@ -173,6 +173,17 @@ known limit. This file is what to keep in mind when changing or publishing it.
 - The field is 128 by 80 units, or large: 256 by 160 units on the same cells (`S.FIELD`, `S.isLarge`, `S.setField`).
   "Fine" is half-size cells on the normal field (`S.isFine` goes by the cell size, not the cell count). Nothing may
   assume 128 by 80: use `S.sceneW` / `S.sceneH`.
+- The big cells (`S.FIELDS`: `x2`, `x3`, `x6`; `S.isCoarse`, `S.fieldOf`): 256 by 160 cells of 2, 3 or 6 drawing
+  units (8 in, 1 ft, 2 ft), floor plans only. **A size is a real length, never a count of cells.** The layout
+  keeps what was drawn; the grid takes each thing as the whole cells nearest to it and never as none:
+  `S.rasterHalf` (a wall is one cell there), `S.rasterLine` (a wall square to the grid is put where its cells sit
+  evenly about it; the plan, the 3D view and the Side view draw it there), `S.openingCells` (an opening takes the
+  cells nearest its width, and shut it passes the heat and sun of its real width: `share`), and in `rasterize` a
+  thing smaller than a cell has the cell it stands in. Anything that asks "which cell is this wall or opening"
+  must go through those, not through its drawn line. In the editor a size or a place goes by `S.editStep` (4 in
+  or 10 cm at most), not by `scene.dx`; only wall ends snap to cell middles (`S.snapSteps().off`, `editor.snapAt`).
+  3D air there runs on cells twice the size (`grid3`), with the same rule for openings (`pick` in `rasterize3`).
+  A room comes out narrower than drawn by a cell less the wall's thickness; that is the known limit. Checks: L13.
 - `js/ducts.js`: the duct network, built and solved inside `rasterize`. `js/roof.js`: the roof, attic, snow, ice
   and meltwater of a building drawn from above. The air solvers hand the roof joules and get temperatures back, so
   the books balance.

@@ -85,6 +85,8 @@
       return (m < 0 && tot ? '-' : '') + (ft ? ft + '′' : '') + (inch || !ft ? (ft ? ' ' : '') + inch + '″' : '');
     },
     thick(m) { return us() ? Math.round(m / 0.0254) + ' in' : Math.round(m * 100) + ' cm'; },
+    // the size of a cell: whole feet where it is that (1 ft, 2 ft), else inches; or cm
+    cell(m) { const inch = Math.round(m / 0.0254); return us() ? (inch >= 12 && inch % 12 === 0 ? inch / 12 + ' ft' : inch + ' in') : Math.round(m * 100) + ' cm'; },
     time(s) {
       const m = Math.floor(s / 60), h = Math.floor(m / 60), ss = String(Math.floor(s % 60)).padStart(2, '0'), mm = String(m % 60).padStart(2, '0');
       if (h >= 24) return Math.floor(h / 24) + 'd ' + String(h % 24).padStart(2, '0') + ':' + mm + ':' + ss;
@@ -1226,7 +1228,7 @@
         const got = v > 0 ? S.setWallLength(sc, obj, v) : 0;
         if (!got) { toast('That length is too short, or it would push part of the building off the field.', 5000); renderSel(); return; }
         commit(); renderSel();
-        if (Math.abs(got - v) > 0.004) toast('Walls sit on the ' + fmt.thick(sc.dx) + ' grid: it is ' + fmt.len(got) + ' long.', 4500);
+        if (Math.abs(got - v) > 0.004) toast('Walls sit on the ' + fmt.thick(S.editStep(sc)) + ' grid: it is ' + fmt.len(got) + ' long.', 4500);
       });
       dl.append(el('dt', null, 'Insulation value'), el('dd', null, fmt.rvalue(rsi)));
       body.append(dl);
@@ -1530,7 +1532,7 @@
       const u3 = S.unitOf(sc);
       selectField(body, {
         label: 'Air moves', wide: true, value: !sc.air3d ? 'flat' : sc.air3dFine ? 'fine' : '3d',
-        options: [['flat', 'Flat: one layer, floor to ceiling (fast)'], ['3d', 'In 3D: up and down too, ' + fmt.thick(2 * u3) + ' cells']].concat(S.isLarge(sc) ? [] : [['fine', 'In 3D, fine: ' + fmt.thick(u3) + ' cells (graphics card)']]),
+        options: [['flat', 'Flat: one layer, floor to ceiling (fast)'], ['3d', 'In 3D: up and down too, ' + fmt.cell(2 * Math.max(u3, sc.dx)) + ' cells']].concat(S.isLarge(sc) ? [] : [['fine', 'In 3D, fine: ' + fmt.thick(u3) + ' cells (graphics card)']]),
         onChange: (v) => {
           const was = sc.air3d;
           sc.air3d = v !== 'flat'; sc.air3dFine = v === 'fine';
@@ -1543,7 +1545,7 @@
       if (sc.air3d) {
         const g = S3.grid3(sc, state.sim), s3 = state.sim3, onCard = !!(s3 && s3.gpu && !s3.gpu.lost);
         selectField(body, { label: '3D air runs on', wide: true, value: state.gpu3 ? 'gpu' : 'cpu', options: [['gpu', 'The graphics card (fast)'], ['cpu', 'The processor']], onChange: (v) => { state.gpu3 = v === 'gpu'; savePrefs(); makeSim(); state.dirty = false; refreshAll(); } });
-        body.append(el('p', 'hintline', '3D air uses ' + fmt.thick(g.h) + ' cells, ' + g.nzR + ' layers from floor to ceiling (' + fmt.len(g.nzR * g.h) + ')' + (g.nzA ? ' and ' + g.nzA + ' more above it for the attic and the air over the roof' : '') + ': ' + commas(g.nx * g.ny * g.nz) + ' cells. Windows, doors and devices sit at their real heights.'
+        body.append(el('p', 'hintline', '3D air uses ' + fmt.cell(g.h) + ' cells, ' + g.nzR + ' layers from floor to ceiling (' + fmt.len(g.nzR * g.h) + ')' + (g.nzA ? ' and ' + g.nzA + ' more above it for the attic and the air over the roof' : '') + ': ' + commas(g.nx * g.ny * g.nz) + ' cells. Windows, doors and devices sit at their real heights.'
           + (state.gpu3 && !onCard ? ' This browser cannot run it on the graphics card, so the processor does the work.' : '')));
       }
       roofFields(body);
@@ -1600,21 +1602,30 @@
       numField(body, { label: 'Snowfall', conv: CONV.snowRate(), value: env.snowfall || 0, min: 0, max: 0.3, onChange: (v) => { env.snowfall = v; commit(); } });
       numField(body, { label: 'Rain', conv: CONV.rainRate(), value: env.rain || 0, min: 0, max: 200, onChange: (v) => { env.rain = v; commit(); } });
     }
-    selectField(body, {
+    if (!S.isCoarse(sc)) selectField(body, {
       label: 'Detail', wide: true, value: S.isFine(sc) ? 'fine' : 'normal', options: [['normal', 'Normal (' + fmt.thick(S.unitOf(sc)) + ' cells)']].concat(S.isLarge(sc) ? [] : [['fine', 'Fine (' + fmt.thick(S.unitOf(sc) / 2) + ', slow)']]),
       onChange: (v) => { S.setDetail(sc, v === 'fine'); commit(); makeSim(); state.dirty = false; },
     });
     {
-      // how much room there is to draw in
-      const u = S.unitOf(sc), size = (k) => fmt.len(S.FIELD[k][0] * u) + ' × ' + fmt.len(S.FIELD[k][1] * u);
+      // how much room there is to draw in: the normal field, the large one, and (floor plans) the fields on bigger cells
+      const u = S.unitOf(sc), size = (k) => { const z = S.fieldSize(sc, k); return fmt.len(z[0]) + ' × ' + fmt.len(z[1]); };
+      const cellOf = (f) => fmt.cell(f.k * u) + ' cells', here = S.fieldOf(sc);
+      const options = S.FIELDS.filter((f) => f.k === 1 || !section).map((f) => [f.key, size(f.key) + (f.key === 'normal' ? '' : f.k === 1 ? ' (slower)' : ', ' + cellOf(f))]);
       selectField(body, {
-        label: 'Field', wide: true, value: S.isLarge(sc) ? 'large' : 'normal', options: [['normal', size('normal')], ['large', size('large') + ' (slower)']],
+        label: 'Field', wide: true, value: here, options,
         onChange: (v) => {
-          if (!S.setField(sc, v === 'large')) { toast('The building is too big for the smaller field.', 4500); renderEnv(); return; }
+          const f = S.FIELDS.find((x) => x.key === v);
+          if (!S.setField(sc, v)) { toast('The building is too big for that field.', 4500); renderEnv(); return; }
           commit(); makeSim(); state.dirty = false; fitView(); refreshAll();
           if (v === 'large') toast('The field is now ' + size('large') + ': room for a whole house or a shop. It has four times the cells, so it runs slower.', 6000);
+          else if (f && f.k > 1) toast('The field is now ' + size(v) + ', on ' + cellOf(f) + ': room for a big building. Everything keeps its real size; the air is worked out in whole cells, so a wall is a cell thick there and small things are rougher.', 9000);
         },
       });
+      if (S.isCoarse(sc)) {
+        const f = S.FIELDS.find((x) => x.key === here), wallT = (sc.walls[0] && sc.walls[0].t) || 2 * u, lost = Math.max(0, f.k * u - wallT);
+        body.append(el('p', 'hintline', 'For a big building. The air is worked out in cells of ' + fmt.cell(f.k * u) + ': a wall is one cell there, so a room comes out '
+          + (lost > 1e-6 ? 'about ' + fmt.thick(lost) + ' narrower each way than drawn' : 'the size it is drawn') + ', and a door or a unit is the whole cells nearest its size. Walls are drawn through the middle of a cell; hold Alt for small steps.'));
+      }
     }
   }
 
@@ -2478,7 +2489,7 @@
       const b = state.scene.blueprint, sc = state.scene, bw = b.rot % 180 ? b.ph * b.mpp : b.pw * b.mpp, bh = b.rot % 180 ? b.pw * b.mpp : b.ph * b.mpp;
       const big = bw > S.sceneW(sc) + 1e-6 || bh > S.sceneH(sc) + 1e-6;
       toast('The picture is to scale now: ' + fmt.len(bw) + ' by ' + fmt.len(bh) + '. '
-        + (big ? (S.isLarge(sc) ? 'It is bigger than the field: only the part on the field can be traced.' : 'It is bigger than the field: set Field to the large one under Conditions.') + ' ' : '')
+        + (big ? (S.fieldOf(sc) === 'x6' || sc.mode === 'section' && S.isLarge(sc) ? 'It is bigger than the field: only the part on the field can be traced.' : 'It is bigger than the field: set Field to a bigger one under Conditions.') + ' ' : '')
         + 'Drag it so a corner of the building sits on a grid line, then pick Wall or Room and trace over it.', 10000);
     }, () => { if (app.editor.bpPts === q) { app.editor.bpPts = null; app.editor.ghost = null; } });      // (a click elsewhere has already started a new pair of points: leave those)
   }
@@ -2536,7 +2547,7 @@
       const got = app.editor.wallTyped(m);
       if (!got) return 'Too short, or it would leave the field.';
       // (said a moment later, and after anything the new wall itself gave rise to, such as "New room")
-      if (Math.abs(got - m) > 0.004) setTimeout(() => { const t = $('toast'), said = t.hidden ? '' : t.textContent + ' '; toast(said + 'Walls sit on the ' + fmt.thick(state.scene.dx) + ' grid: this one is ' + fmt.len(got) + ' long.', 6000); }, 350);
+      if (Math.abs(got - m) > 0.004) setTimeout(() => { const t = $('toast'), said = t.hidden ? '' : t.textContent + ' '; toast(said + 'Walls sit on the ' + fmt.thick(S.editStep(state.scene)) + ' grid: this one is ' + fmt.len(got) + ' long.', 6000); }, 350);
       return null;
     });
   }

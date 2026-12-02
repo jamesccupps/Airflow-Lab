@@ -547,5 +547,183 @@ console.log('L12. a year: energy and cost from the hours of a weather file');
   }
 }
 
+console.log('L13. cells of 8 in, 1 ft and 2 ft: fields for big buildings');
+{
+  const FT = 0.3048, IN = 0.0254, U = 4 * IN;
+  const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js'));
+  const plan = () => { const s = S.newScene('plan'); S.convertGrid(s, 'ft'); s.env = Object.assign(s.env, { tout: -8.333, tinit: 21.111, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'none' }); return s; };
+  const on = (key) => { const s = plan(); S.setField(s, key); return s; };
+  const mid = (s, ft) => (S.isCoarse(s) ? (Math.floor(ft * FT / s.dx) + 0.5) * s.dx : Math.round(ft * FT / s.dx) * s.dx);      // through the middle of a cell (on a line of the grid on the ordinary cells)
+  const BIG = ['x2', 'x3', 'x6'];
+
+  // ---- the fields
+  {
+    const got = BIG.map((key) => { const s = on(key); return { key, cell: s.dx / IN, w: s.nx * s.dx / FT, h: s.ny * s.dx / FT, n: s.nx + 'x' + s.ny, again: S.fieldOf(S.normalize(JSON.parse(JSON.stringify(s)))), big: S.isCoarse(s) && S.isLarge(s) && !S.isFine(s) }; });
+    const m = S.newScene('plan'); S.setField(m, 'x6');
+    check('three fields on bigger cells: 8 in, 1 ft and 2 ft (20, 30, 60 cm), 256 by 160 of them, up to 512 ft by 320 ft; a saved layout opens on the same field',
+      got.every((g, i) => near(g.cell, [8, 12, 24][i], 1e-9) && near(g.w, [170 + 2 / 3, 256, 512][i], 1e-9) && near(g.h, [106 + 2 / 3, 160, 320][i], 1e-9) && g.n === '256x160' && g.again === g.key && g.big) && near(m.dx, 0.6, 1e-9) && near(m.nx * m.dx, 153.6, 1e-9),
+      got.map((g) => `${g.cell.toFixed(0)} in: ${g.w.toFixed(1)} by ${g.h.toFixed(1)} ft`).join('; '));
+    const sec = S.newScene('section'), secFile = S.normalize(Object.assign(JSON.parse(JSON.stringify(sec)), { dx: 0.3, nx: 256, ny: 160 }));
+    check('they are for floor plans: a side view keeps the ordinary cells', S.setField(sec, 'x3') === false && !S.isCoarse(sec) && !S.isCoarse(secFile));
+  }
+  // ---- a layout keeps its sizes from field to field
+  {
+    const s = plan(), [top, right] = S.addRoom(s, 20 * U, 20 * U, 110 * U, 70 * U, 'insulated', 2 * U);
+    const o = S.addOpening(s, top, 30 * U, 9 * U, 'door', false), d = S.addDevice(s, 'rtu', 60 * U, 40 * U, 0);
+    const lens = () => s.walls.map((w) => S.wallLen(w)), l0 = lens(), at0 = [s.walls[0].x1, s.walls[0].y1, d.x, d.y];
+    const off = () => [(s.walls[0].x1 + s.walls[1].x2) / 2 - s.nx * s.dx / 2, (s.walls[0].y1 + s.walls[1].y2) / 2 - s.ny * s.dx / 2], c0 = off();
+    const ok = S.setField(s, 'x6'), l1 = lens(), c1 = off();
+    check('to the 2 ft field: every wall, door and unit keeps its real size, and the building its place about the middle of the field',
+      ok && S.fieldOf(s) === 'x6' && l1.every((l, i) => near(l, l0[i], 1e-9)) && near(o.w, 9 * U, 1e-9) && near(o.pos, 30 * U, 1e-9) && near(d.w, 15 * U, 1e-9) && Math.abs(c1[0] - c0[0]) < 1e-6 && Math.abs(c1[1] - c0[1]) < 1e-6 && near(s.walls[0].t, 2 * U, 1e-9),
+      `walls ${l1.map((l) => (l / FT).toFixed(0)).join(', ')} ft; a ${(o.w / FT).toFixed(0)} ft door`);
+    const back = S.setField(s, 'normal');
+    check('and back to the normal field everything is where it was', back && S.fieldOf(s) === 'normal' && near(s.walls[0].x1, at0[0], 1e-9) && near(s.walls[0].y1, at0[1], 1e-9) && near(d.x, at0[2], 1e-9) && near(d.y, at0[3], 1e-9));
+    const big = on('x3'); S.addRoom(big, mid(big, 20), mid(big, 20), mid(big, 220), mid(big, 100), 'insulated', 2 * U);
+    check('a building 200 ft long stays on a field that holds it', S.setField(big, 'large') === false && S.setField(big, 'x2') === false && S.fieldOf(big) === 'x3' && S.setField(big, 'x6') === true);
+    void right;
+  }
+  // ---- walls on the grid
+  {
+    // the same room drawn at eight places against the cells: through the middle of a cell, on the line between two, and between
+    const tries = [];
+    for (const key of BIG) for (const [fx, fy] of [[0.5, 0.5], [0, 0], [0.25, 0.8], [0.99, 0.01]]) {
+      const s = on(key), dx = s.dx, x1 = (60 + fx) * dx, y1 = (40 + fy) * dx;
+      S.addRoom(s, x1, y1, x1 + 100 * dx, y1 + 60 * dx, 'insulated', 2 * U);
+      const sim = S.createSim(S.normalize(s)), j = 70, i = 110;
+      let across = 0, down = 0;
+      for (let q = 0; q < sim.nx; q++) if (sim.solid[q + j * sim.nx]) across++;
+      for (let q = 0; q < sim.ny; q++) if (sim.solid[i + q * sim.nx]) down++;
+      tries.push({ key, rooms: sim.rooms.length, across, down, cells: sim.rooms[0] ? sim.rooms[0].length : 0 });
+    }
+    check('a wall is one cell thick wherever it is drawn, the room is closed, and it is 99 by 59 cells inside (drawn 100 by 60 cells from wall middle to wall middle)',
+      tries.every((t) => t.rooms === 1 && t.across === 2 && t.down === 2 && t.cells === 99 * 59), tries.filter((t) => !(t.rooms === 1 && t.across === 2 && t.down === 2 && t.cells === 99 * 59)).map((t) => JSON.stringify(t)).join(' ') || '12 placings');
+    const s = on('x6'), cx = mid(s, 250), cy = mid(s, 160), r = 40 * FT;
+    S.addWall(s, cx - r, cy, cx, cy - r, 'insulated', 2 * U); S.addWall(s, cx, cy - r, cx + r, cy, 'insulated', 2 * U); S.addWall(s, cx + r, cy, cx, cy + r, 'insulated', 2 * U); S.addWall(s, cx, cy + r, cx - r, cy, 'insulated', 2 * U);
+    const sim = S.createSim(S.normalize(s)), area = sim.rooms.length === 1 ? sim.rooms[0].length * s.dx * s.dx / FT / FT : 0;
+    check('slanted walls stay airtight on 2 ft cells: a diamond of 80 ft across is one room of about 3,200 sq ft', sim.rooms.length === 1 && near(area, 3200, 0.12), `${sim.rooms.length} room, ${area.toFixed(0)} sq ft`);
+    const dims = BIG.map((key) => { const q = on(key); S.addRoom(q, mid(q, 40), mid(q, 40), mid(q, 40) + 96 * FT, mid(q, 40) + 60 * FT, 'insulated', 2 * U); const sm = S.createSim(S.normalize(q)); return Loads.takeoff(q, sm)[0].area / FT / FT; });
+    const hand = [(96 - 8 / 12) * (60 - 8 / 12), 95 * 59, 94 * 58];
+    check('a room 96 ft by 60 ft with 8 in walls: the size it is drawn on 8 in cells, 4 in narrower each way on 1 ft cells, 16 in on 2 ft cells', dims.every((a, i) => near(a, hand[i], 1e-6)),
+      dims.map((a, i) => `${a.toFixed(0)} sq ft (by hand ${hand[i].toFixed(0)})`).join('; ') + `; as drawn ${hand[0].toFixed(0)}`);
+  }
+  // ---- doors and windows
+  {
+    const s = on('x6'), dx = s.dx, x1 = mid(s, 100), y1 = mid(s, 100);
+    const [top, right, bottom] = S.addRoom(s, x1, y1, x1 + 100 * FT, y1 + 60 * FT, 'insulated', 2 * U);
+    const part = S.addWall(s, x1 + 60 * FT, y1, x1 + 60 * FT, y1 + 60 * FT, 'drywall', U);
+    const door = S.addOpening(s, part, 30 * FT, 3 * FT, 'door', true), dock = S.addOpening(s, bottom, 30 * FT, 9 * FT, 'door', false);
+    const slit = S.addOpening(s, top, 21 * FT, 20 * IN, 'window', false, 'double'), wide = S.addOpening(s, top, 81 * FT, 5 * FT, 'window', false, 'double'), corner = S.addOpening(s, right, 2.5 * FT, 3 * FT, 'door', true);
+    const scene = S.normalize(s), sim = S.createSim(scene);
+    const cellsOf = (o) => { const w = S.rasterLine(scene.walls.find((q) => q.id === o.wall), dx); return S.openingCells(sim, w, o, S.rasterHalf(w.t, dx)); };
+    const cd = cellsOf(door), ck = cellsOf(dock), cs = cellsOf(slit), cw = cellsOf(wide), cc = cellsOf(corner);
+    check('on 2 ft cells a 3 ft door is one cell and stands open, a 9 ft dock door four cells; two rooms, joined by the open door',
+      cd.cells.length === 1 && !sim.solid[cd.cells[0]] && ck.cells.length === 4 && ck.cells.every((c) => sim.solid[c]) && sim.rooms.length === 2, `${cd.cells.length} and ${ck.cells.length} cells; ${sim.rooms.length} rooms`);
+    // shut, an opening passes the heat of its real width: conductance x cell width x share = conductance x real width
+    const ua = (oc) => oc.cells.reduce((t, c) => t + sim.kCond[c] / (2 * S.rasterHalf(2 * U, dx)) * dx, 0);
+    check('a window 20 in wide, narrower than a cell, is still there: one cell, passing the heat of 20 in of glass; a 5 ft one two cells, passing 5 ft; a 9 ft door 9 ft',
+      cs.cells.length === 1 && near(cs.share, 20 / 24, 1e-9) && near(ua(cs), 4.9 * 20 * IN, 1e-6) && cw.cells.length === 2 && near(ua(cw), 4.9 * 5 * FT, 1e-6) && near(ua(ck), 3.0 * 9 * FT, 1e-6),
+      `${(ua(cs) / 4.9 / IN).toFixed(1)} in and ${(ua(cw) / 4.9 / FT).toFixed(2)} ft of glass, ${(ua(ck) / 3.0 / FT).toFixed(2)} ft of door`);
+    const cornerCell = sim.cellAt(x1 + 100 * FT, y1);
+    check('a door drawn at the very end of a wall does not open the corner', cc.cells.length === 1 && !cc.cells.includes(cornerCell) && sim.solid[cornerCell] === 1);
+    const rep = Loads.report(scene, sim, { heat: WINTER }), win = rep.rooms.reduce((t, r) => t + r.heat.windows, 0), z = S.openingSpan(scene.openings[2], scene.depth), tall = z[1] - z[0];
+    const handWin = Udouble * (20 * IN + 5 * FT) * tall * dT;
+    check('the loads report counts windows and doors by their real size on any cells', near(win, handWin, 1e-6), `windows ${win.toFixed(1)} W (by hand ${handWin.toFixed(1)})`);
+  }
+  // ---- the same building on every field
+  {
+    const one = (key) => {
+      const s = on(key); s.env.leak = 'average'; s.depth = 8 * FT;
+      const x1 = mid(s, 6), y1 = mid(s, 4), [top, right, bottom] = S.addRoom(s, x1, y1, x1 + 30 * FT, y1 + 18 * FT, 'insulated', 2 * U);
+      S.addOpening(s, top, 10 * FT, 4 * FT, 'window', false, 'double'); S.addOpening(s, bottom, 12 * FT, 3 * FT, 'door', false);
+      S.addDevice(s, 'exhaust', x1 + 30 * FT, y1 + 9 * FT, 0, { flow: -0.2 });
+      const scene = S.normalize(s), sim = S.createSim(scene), h = Loads.report(scene, sim, { heat: WINTER }).rooms[0].heat;
+      return { total: h.total, glass: h.windows, doors: h.doors, p: S.pressureAt(sim, sim.rooms[0][0]) };
+    };
+    const n = one('normal'), g = BIG.map(one);
+    check('a house 30 ft by 18 ft: on 8 in cells the report is the same as on the normal field, on 1 ft cells within 2%, on 2 ft cells within 6%; its windows and doors the same on all',
+      near(g[0].total, n.total, 1e-6) && near(g[1].total, n.total, 0.02) && near(g[2].total, n.total, 0.06) && g.every((x) => near(x.glass, n.glass, 1e-6) && near(x.doors, n.doors, 1e-6)),
+      `${n.total.toFixed(0)} W; ${g.map((x) => x.total.toFixed(0)).join(', ')} W`);
+    check('an exhaust fan pulls the house to the same pressure: the same on 8 in cells, within 5% on 1 ft cells', n.p < -5 && near(g[0].p, n.p, 0.005) && near(g[1].p, n.p, 0.05), `${n.p.toFixed(1)} Pa; ${g.map((x) => x.p.toFixed(1)).join(', ')} Pa`);
+  }
+  // ---- the running model against the report
+  {
+    const got = ['x3', 'x6'].map((key) => {
+      const s = on(key), x1 = mid(s, 60), y1 = mid(s, 50);
+      S.addRoom(s, x1, y1, x1 + 60 * FT, y1 + 32 * FT, 'stud2x4', 2 * U);
+      S.addDevice(s, 'baseboard', x1 + 5 * FT, y1 + 16 * FT, 0, { power: 60000, setpoint: 21.111 });
+      const scene = S.normalize(s), sim = S.createSim(scene), rep = Loads.report(scene, sim, { heat: WINTER });
+      let Dt = 5; while (sim.time < 10 * 3600) Dt = S.fastForward(sim, Math.min(Dt, 120), scene);
+      return { key, out: sim.units[0].out, t: sim.units[0].sense, rep: rep.heat.total };
+    });
+    check('a heated room 60 ft by 32 ft run to rest on 1 ft and on 2 ft cells: its heater settles within 3% of the report', got.every((g) => Math.abs(g.t - 21.111) < 0.1 && near(g.out, g.rep, 0.03)),
+      got.map((g) => `${g.key === 'x3' ? '1 ft' : '2 ft'}: the model ${g.out.toFixed(0)} W, the report ${g.rep.toFixed(0)} W`).join('; '));
+  }
+  // ---- things smaller than a cell
+  {
+    const s = on('x6'), dx = s.dx, x1 = mid(s, 100), y1 = mid(s, 100);
+    S.addRoom(s, x1, y1, x1 + 60 * FT, y1 + 40 * FT, 'insulated', 2 * U);
+    S.addDevice(s, 'person', x1 + 20.3 * FT, y1 + 20.9 * FT, 0);
+    // a heater whose own outline lies inside the cell of the wall it stands against
+    const hx = x1 + 0.7 * dx, hy = y1 + 20 * FT;
+    S.addDevice(s, 'heater', hx, hy, 0, { power: 1500, w: 2 * U, h: 6 * U });
+    S.addDevice(s, 'wallfan', x1 + 60 * FT, y1 + 20 * FT, 0);
+    S.addOpening(s, s.walls[0], 30 * FT, 6 * FT, 'window', true, 'double');
+    const scene = S.normalize(s), sim = S.createSim(scene), vol = dx * dx * sim.depth;
+    let watts = 0, cells = 0, inWall = 0;
+    for (let c = 0; c < sim.n; c++) if (sim.heat[c]) { watts += sim.heat[c] * vol; cells++; if (sim.solid[c] || sim.roomOf[c] !== 0) inWall++; }
+    check('a person and a small heater, each smaller than a 2 ft cell, have a cell of the room each and give all their heat (1,575 W)', cells === 2 && inWall === 0 && near(watts, 1575, 1e-4), `${watts.toFixed(0)} W in ${cells} cells`);
+    const fan = scene.devices.find((d) => d.as === 'wallfan');
+    let held = 0, faces = 0;
+    for (const [, v] of sim.heldU) { held += Math.abs(v) * dx * sim.depth; faces++; }
+    for (const [, v] of sim.heldV) { held += Math.abs(v) * dx * sim.depth; faces++; }
+    check('a fan set through the wall has its hole, one cell, and moves its rated air through it', faces === 1 && near(held, fan.thru, 0.02), `${(held * 2118.88).toFixed(0)} CFM through ${faces} face (rated ${(fan.thru * 2118.88).toFixed(0)})`);
+  }
+  // ---- drawing on the big cells
+  {
+    const s = on('x6'), st = S.snapSteps(s), n = S.snapSteps(plan());
+    check('drawing snaps to the middle of a cell, a cell at a time, and with Alt to 4 in; the normal field snaps as before', near(st.coarse, 2 * FT, 1e-9) && near(st.off, FT, 1e-9) && near(st.fine, U, 1e-9) && near(S.editStep(s), U, 1e-9) && n.off === 0 && near(n.coarse, FT, 1e-9) && near(n.fine, U, 1e-9));
+    const w = S.addWall(s, mid(s, 101), mid(s, 101), mid(s, 201), mid(s, 101), 'insulated', 2 * U);
+    const len = S.setWallLength(s, w, S.parseLen("37' 5\"", true));
+    check('a typed length is kept to 4 in on any cells: 37 ft 5 in becomes 37 ft 4 in', near(len, 37 * FT + 4 * IN, 1e-6) && near(S.wallLen(w), 37 * FT + 4 * IN, 1e-6), `${(len / FT).toFixed(3)} ft`);
+  }
+  // ---- 3D air
+  {
+    const s = on('x6'); s.depth = 24 * FT; s.air3d = true;
+    const x1 = mid(s, 100), y1 = mid(s, 100), [top] = S.addRoom(s, x1, y1, x1 + 100 * FT, y1 + 60 * FT, 'insulated', 2 * U);
+    const part = S.addWall(s, x1 + 60 * FT, y1, x1 + 60 * FT, y1 + 60 * FT, 'drywall', U);
+    S.addOpening(s, part, 30 * FT, 3 * FT, 'door', true); S.addOpening(s, top, 30 * FT, 3 * FT, 'window', false, 'double');
+    S.addDevice(s, 'unitheater', x1 + 10 * FT, y1 + 30 * FT, 0, { setpoint: 25 });
+    const scene = S.normalize(s), sim2 = S.createSim(scene), g = S3.grid3(scene, sim2), air = S3.create3(scene, sim2);
+    const s3x = on('x3'); s3x.depth = 12 * FT; const g3 = S3.grid3(s3x, null);
+    check('3D air on the big cells works on cells twice as big: 4 ft cubes on the 2 ft field (a 24 ft roof is 6 layers), 2 ft on the 1 ft field', g.nx === 128 && g.ny === 80 && near(g.h, 4 * FT, 1e-9) && g.nzR === 6 && near(g3.h, 2 * FT, 1e-9) && g3.nzR === 6,
+      `${g.nx} x ${g.ny} x ${g.nz} cells of ${(g.h / FT).toFixed(0)} ft`);
+    const z = S.openingSpan(scene.openings[1], scene.depth), glassA = 3 * FT * (z[1] - z[0]), rGlass = 1 / 4.9;
+    let ga = 0, nGlass = 0;
+    for (let m = 0; m < air.wallN; m++) if (Math.abs(air.sunWalls[m].rs - rGlass) < 1e-9) { ga += air.wallGa[m]; nGlass++; }
+    const open = air.sunWin.filter((q) => q.trans === 1).length;
+    check('there a 3 ft window, smaller than a face, is one face passing the heat of its real area, and a 3 ft door standing open is open: one face wide, two layers high',
+      nGlass === 1 && near(ga, glassA / (rGlass / 2 + 1 / FILM_STILL), 1e-4) && open === 2 && air.rooms.length === 2, `${nGlass} face of glass, ${open} open faces; ${air.rooms.length} rooms`);
+    let worst = 0;
+    for (let k = 0; k < 150; k++) { S.control(air, S3.DT3); air.step(S3.DT3); if (k % 50 === 49) worst = Math.max(worst, air.maxDivergenceError()); }
+    let bad = 0; for (let c = 0; c < air.n; c++) if (!Number.isFinite(air.T[c])) bad++;
+    check('and it runs: the unit heater comes on, no air is made or lost', bad === 0 && worst < 1e-3 && air.units.length === 1 && air.units[0].out > 0, `divergence ${worst.toExponential(1)}, heater ${air.units[0].out.toFixed(0)} W`);
+  }
+  // ---- the example
+  {
+    const ex = S.EXAMPLES.find((e) => e.id === 'warehouse');
+    const run = (mau) => {
+      const sc = ex.build(); sc.devices.find((d) => d.as === 'makeupair').on = mau;
+      const scene = S.normalize(sc), sim = S.createSim(scene), door = scene.openings.find((o) => o.kind === 'door' && o.open && o.w > 2);
+      let Dt = 5; while (sim.time < 1500) Dt = S.fastForward(sim, Math.min(Dt, 60), scene);
+      const f = S.openingFlow(scene, sim, door);
+      return { field: S.fieldOf(scene), rooms: sim.rooms.length, net: (f.sideFwd === -2 ? f.back - f.fwd : f.fwd - f.back) * 2118.88, heat: sim.units.filter((u) => u.cap > 50000).reduce((t, u) => t + u.out, 0) };
+    };
+    const off = run(false), onn = run(true);
+    check('the warehouse example, on 2 ft cells: with the make-up air unit off the roof fan\'s 5,000 CFM comes in at the open dock door; switched on, the door goes quiet and the heaters do less',
+      off.field === 'x6' && off.rooms === 2 && near(off.net, 5000, 0.1) && Math.abs(onn.net) < 600 && onn.heat < 0.75 * off.heat,
+      `${off.net.toFixed(0)} CFM in at the door and ${(off.heat * 3.412 / 1000).toFixed(0)}k BTU/h of heating; with make-up air ${onn.net.toFixed(0)} CFM and ${(onn.heat * 3.412 / 1000).toFixed(0)}k BTU/h`);
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

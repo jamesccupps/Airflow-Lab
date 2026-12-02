@@ -19,12 +19,13 @@
   const EPS = 1e-6;
 
   // Size of the 3D grid for a layout.
-  // (cells of two drawing units, 8 in or 20 cm; or of one unit with scene.air3dFine, which wants the graphics-card solver)
+  // (cells of two drawing units, 8 in or 20 cm; or of one unit with scene.air3dFine, which wants the graphics-card solver;
+  // on the big cells of a big building's field, S.FIELDS, cells of two of those: 16 in, 2 ft or 4 ft)
   // sim2: the flat solver of the layout, when there is one (it holds the roof). With a roof that has an
   // attic, the attic's air is part of the 3D air: the grid then goes on above the ceiling, up to the
   // ridge and two levels of outdoor air over it (unless the layout asks for an attic at one temperature).
   function grid3(scene, sim2) {
-    const f = Math.max(1, Math.round((scene.air3dFine ? 1 : 2) * S.unitOf(scene) / scene.dx)), h = scene.dx * f;
+    const f = S.isCoarse(scene) ? 2 : Math.max(1, Math.round((scene.air3dFine ? 1 : 2) * S.unitOf(scene) / scene.dx)), h = scene.dx * f;
     const nzR = Math.max(3, Math.round(scene.depth / h)), R = sim2 && sim2.planRoof;
     const airy = !!(R && R.attic && R.zones.length && !(scene.roof && scene.roof.air === 'still'));
     let nzA = 0;
@@ -146,6 +147,36 @@
     const holes = S.throughOpenings(scene, depth).concat(scene.openings);
     const byWall = scene.walls.map((w) => holes.filter((o) => o.wall === w.id));
     const holeArea = new Map();           // how much open wall each through-wall fan really has on this grid (by its device's id)
+    // On the big cells an opening can be smaller than a face, or fall between the middles of two: there it takes
+    // the whole faces nearest its width along the wall (at least one), nearest its middle, and the layers its
+    // height covers (at least one). Shut, it passes the heat and the sun of its real area (`share`).
+    const coarse = S.isCoarse(scene), sKey = (v) => Math.round(v / h * 4);
+    let pick = null;
+    if (coarse) {
+      pick = new Map();
+      const places = scene.walls.map(() => new Map());      // for each wall: where along it it has faces
+      for (let q = 0; q < wu.length; q++) if (wu[q] >= 0) places[wu[q]].set(sKey(su[q]), su[q]);
+      for (let q = 0; q < wv.length; q++) if (wv[q] >= 0) places[wv[q]].set(sKey(sv[q]), sv[q]);
+      scene.walls.forEach((w, wi) => {
+        const L = S.wallLen(w), square = Math.abs(w.x2 - w.x1) < 1e-9 || Math.abs(w.y2 - w.y1) < 1e-9;
+        const all = Array.from(places[wi].values()).filter((v) => v > 0 && v < L);
+        for (const o of byWall[wi]) {
+          const [z0, z1] = S.openingSpan(o, depth), ks = [];
+          for (let k = 0; k < nz; k++) { const z = (k + 0.5) * h; if (z > z0 && z < z1) ks.push(k); }
+          if (!ks.length) ks.push(Math.max(0, Math.min(nz - 1, Math.floor((z0 + z1) / 2 / h))));
+          let at;
+          // (two faces equally near, to a millionth of a cell: the one nearer the wall's start, in feet and in metres alike)
+          const far = (v) => Math.round(Math.abs(v - o.pos) / h * 1e6);
+          if (square) at = all.slice().sort((a, b) => far(a) - far(b) || a - b).slice(0, Math.max(1, Math.round(o.w / h - 1e-6)));
+          else {
+            at = all.filter((v) => v >= o.pos - o.w / 2 - EPS && v < o.pos + o.w / 2 - EPS);
+            if (!at.length && all.length) at = [all.reduce((m, v) => (Math.abs(v - o.pos) < Math.abs(m - o.pos) ? v : m))];
+          }
+          const share = square && at.length ? o.w * Math.max(0, Math.min(z1, depth) - Math.max(z0, 0)) / (at.length * h * ks.length * h) : 1;
+          for (const v of at) { const key = wi + ':' + sKey(v); if (!pick.has(key)) pick.set(key, []); pick.get(key).push({ o, ks: new Set(ks), share: share > 0 ? share : 1 }); }
+        }
+      });
+    }
     const addFaces = (isU, idx2, wi, s, a2, b2c) => {
       const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
@@ -153,21 +184,22 @@
       const rWall = S.wallRsi(w.mat, w.t), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
       for (let k = 0; k < nz; k++) {
         const z = (k + 0.5) * h;
-        let op = null;
-        for (const o of byWall[wi]) {
+        let op = null, share = 1;
+        if (pick) { for (const e of pick.get(wi + ':' + sKey(s)) || []) if (e.ks.has(k)) { op = e.o; share = e.share; break; } }
+        else for (const o of byWall[wi]) {
           if (s < o.pos - o.w / 2 - EPS || s >= o.pos + o.w / 2 - EPS) continue;     // from its start up to, not including, its end
           const [z0, z1] = S.openingSpan(o, depth);
           if (z > z0 && z < z1) { op = o; break; }
         }
         // glass, and anything standing open, lets the sun in (see sun3)
-        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: A, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
+        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
         if (op && op.open) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
         if (op) {
           r = 1 / (op.kind === 'door' ? S.DOOR.c : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
           cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
         }
-        const g = A / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
+        const g = (op ? A * share : A) / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
         if (isU) s3.fu[(idx2 % NU) + NU * (((idx2 / NU) | 0) + ny * k)] = BLOCKED;
         else s3.fv[(idx2 % nx) + nx * (((idx2 / nx) | 0) + (ny + 1) * k)] = BLOCKED;
         const t = prevT.has(key) ? prevT.get(key) : null, wt = prevW.get(key);
@@ -502,7 +534,7 @@
       const vol = cells.length * cellVol, a = d.angle * Math.PI / 180;
       const flow = d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
       // a unit given by its air flow and outlet speed blows at the speed that carries the same push through the face it has here
-      const [t0, t1] = S.deviceSpan(d, depth), face = d.h * Math.max(h, Math.min(t1, depth) - t0);
+      const [t0, t1] = S.deviceSpan(d, depth), face = (coarse ? Math.max(d.h, h) : d.h) * Math.max(h, Math.min(t1, depth) - t0);      // (on the big cells, no narrower than a cell)
       // (a fan through a wall moves its rated air through the hole it has on this grid)
       const speed = S.defOf(d).through ? (d.thru || 0) / (holeArea.get(d.id) || face) : d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
       let power = d.power || 0;
@@ -575,7 +607,7 @@
           if (!(t.Q > 0)) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) { s3.src[c] += t.Q / vol; s3.srcT[c] = scene.env.tinit; s3.srcW[c] = s3.humOut; }
-          if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / (d.h * Math.max(h, S.deviceSpan('ahu', depth)[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
+          if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / ((coarse ? Math.max(d.h, h) : d.h) * Math.max(h, S.deviceSpan('ahu', depth)[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
           else {
             // A ceiling register blows straight down. Its real opening is much smaller than the cells it
             // fills here, so its air leaves fast: the cells are given the speed that carries the same

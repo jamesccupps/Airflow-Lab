@@ -105,11 +105,11 @@
     for (const w of scene.walls) {
       const L = S.wallLen(w);
       if (!(L > 1e-6)) continue;
-      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux, reach = S.rasterHalf(w.t, dx) + 0.6 * dx, ds = dx / 2;
-      const ops = scene.openings.filter((o) => o.wall === w.id);
+      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux, reach = S.rasterHalf(w.t, dx) + 0.6 * dx, ds = S.editStep(scene) / 2;      // (measured in steps of half a drawing unit at most, so a window counts by its real width on any cells)
+      const ops = scene.openings.filter((o) => o.wall === w.id), g = S.rasterLine(w, dx);
       const found = new Map();      // room -> the piece of this wall that is that room's outside wall
       for (let s = ds / 2; s < L; s += ds) {
-        const px = w.x1 + ux * s, py = w.y1 + uy * s;
+        const px = g.x1 + ux * s, py = g.y1 + uy * s;      // (along the line the wall has on the grid: S.rasterLine)
         const a = side(px + nx * reach, py + ny * reach), b = side(px - nx * reach, py - ny * reach);
         let r, ox, oy;      // the room, and which way is out
         if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; } else continue;

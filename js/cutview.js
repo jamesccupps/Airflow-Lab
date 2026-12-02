@@ -156,7 +156,8 @@
         ctx.globalAlpha = 1;
         if (tagged) { hit('opening', o, x0, y0, x1, y1, 'opening'); if (isSel('opening', o.id)) outline(x0, y0, x1, y1); }
       };
-      for (const w of scene.walls) {
+      for (const w0 of scene.walls) {
+        const w = S.isCoarse(scene) ? Object.assign({}, w0, S.rasterLine(w0, scene.dx)) : w0;      // (on the big cells: where the grid has it)
         const L = S.wallLen(w); if (L < 1e-6) continue;
         const half = S.rasterHalf(w.t, scene.dx), m = S.MATERIALS[w.mat] || S.MATERIALS.insulated;
         const a1 = g.A(w.x1, w.y1), a2 = g.A(w.x2, w.y2), c1 = g.C(w.x1, w.y1), c2 = g.C(w.x2, w.y2);
@@ -427,7 +428,7 @@
     // goes on a wall clicks to a wall the cut crosses, facing the room.
     candidate(p, tool) {
       const app = this.app, scene = app.state.scene, g = this.geom(), w = this.toWorld(p.sx, p.sy);
-      const dx = scene.dx, sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4, pt = g.pt(sn(w.s));
+      const dx = S.editStep(scene), sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4, pt = g.pt(sn(w.s));
       const d = Object.assign({ ghost: true, kind: tool, x: Math.max(0, Math.min(S.sceneW(scene), pt[0])), y: Math.max(0, Math.min(S.sceneH(scene), pt[1])), ...S.deviceSize(scene, tool), angle: app.state.toolOpts.angle, on: true }, S.DEVICES[tool].defaults);
       const raw = g.pt(w.s), m = S.mountAt(scene, tool, raw[0], raw[1], (x, y) => app.roomAt(x, y) >= 0);
       if (m && (g.C(m.wall.x1, m.wall.y1) - g.cut.at) * (g.C(m.wall.x2, m.wall.y2) - g.cut.at) < 0) { d.x = m.x; d.y = m.y; d.angle = m.angle; d.mounted = m.how; }
@@ -487,7 +488,7 @@
       const w = this.toWorld(p.sx, p.sy), r4 = (v) => Math.round(v * 1e4) / 1e4;
       const stepZ = app.state.units === 'us' ? 0.0508 : 0.05;      // 2 in, or 5 cm
       if (dr.kind === 'device') {
-        const d = dr.obj, dx = scene.dx, ds = Math.round((w.s - dr.start.s) / dx) * dx, dz = Math.round((w.z - dr.start.z) / stepZ) * stepZ;
+        const d = dr.obj, dx = S.editStep(scene), ds = Math.round((w.s - dr.start.s) / dx) * dx, dz = Math.round((w.z - dr.start.z) / stepZ) * stepZ;
         if (!dr.moved && Math.abs(ds) < 1e-9 && Math.abs(dz) < 1e-9) return;
         const tall = S.deviceSpan(S.lookOf(d), g.depth)[1] - S.deviceSpan(S.lookOf(d), g.depth)[0];
         const nx = r4(g.alongX ? dr.x + ds : dr.x), ny = r4(g.alongX ? dr.y : dr.y + ds), nz = r4(Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, nx, ny) - tall, dr.z + dz)));

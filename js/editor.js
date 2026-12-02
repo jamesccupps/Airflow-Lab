@@ -46,7 +46,10 @@
     px(m) { return m * this.sc(); }
 
     // --- snapping ------------------------------------------------------------
+    // snap: a distance (how far something is dragged). snapAt: a place on the field, which on the big cells is the
+    // middle of a cell unless Alt asks for the small step.
     snap(v, fine) { const st = S.snapSteps(this.scene), g = fine ? st.fine : st.coarse; return r4(Math.round(v / g) * g); }
+    snapAt(v, fine) { const st = S.snapSteps(this.scene), g = fine ? st.fine : st.coarse, off = fine ? 0 : st.off; return r4(Math.round((v - off) / g) * g + off); }
     clampX(x) { return Math.max(0, Math.min(S.sceneW(this.scene), x)); }
     clampY(y) { return Math.max(0, Math.min(S.sceneH(this.scene), y)); }
     // Grid point near p; an existing wall end close by wins, so corners meet.
@@ -61,7 +64,7 @@
       }
       if (best) return best;
       const fine = e && e.altKey;
-      return { x: this.clampX(this.snap(p.x, fine)), y: this.clampY(this.snap(p.y, fine)) };
+      return { x: this.clampX(this.snapAt(p.x, fine)), y: this.clampY(this.snapAt(p.y, fine)) };
     }
     // End point of a wall being drawn from `start`: locks to 0/45/90 degrees
     // when close to one of them (Shift frees the angle).
@@ -73,8 +76,8 @@
       const deg = Math.atan2(ddy, ddx) * 180 / Math.PI, near = Math.round(deg / 45) * 45;
       if (Math.abs(deg - near) > 13) return sp;
       const fine = e && e.altKey, k = ((near % 360) + 360) % 360;
-      if (k === 0 || k === 180) return { x: this.clampX(this.snap(p.x, fine)), y: start.y };
-      if (k === 90 || k === 270) return { x: start.x, y: this.clampY(this.snap(p.y, fine)) };
+      if (k === 0 || k === 180) return { x: this.clampX(this.snapAt(p.x, fine)), y: start.y };
+      if (k === 90 || k === 270) return { x: start.x, y: this.clampY(this.snapAt(p.y, fine)) };
       const W = S.sceneW(this.scene), H = S.sceneH(this.scene);
       const sx = Math.sign(ddx), sy = Math.sign(ddy);
       let d = this.snap((Math.abs(ddx) + Math.abs(ddy)) / 2, fine);
@@ -85,20 +88,20 @@
     // Where an opening of width `width` would sit on `wall` near distance s.
     // drag = { s0 } stretches it between two points instead.
     openingAt(wall, s, width, drag, skipId) {
-      const dx = this.scene.dx, L = S.wallLen(wall), margin = dx;
-      const sn = (v) => r4(Math.round(v / dx) * dx);
+      const dx = this.scene.dx, st = S.editStep(this.scene), L = S.wallLen(wall), margin = dx;
+      const sn = (v) => r4(Math.round(v / st) * st);
       let a, b;
-      if (drag && Math.abs(s - drag.s0) >= 3 * dx) { a = sn(Math.min(s, drag.s0)); b = sn(Math.max(s, drag.s0)); }
+      if (drag && Math.abs(s - drag.s0) >= 3 * st) { a = sn(Math.min(s, drag.s0)); b = sn(Math.max(s, drag.s0)); }
       else {
         const c = drag ? drag.s0 : s;
-        const w = Math.min(width, Math.floor((L - 2 * margin) / dx + 1e-6) * dx);
+        const w = Math.min(width, Math.floor((L - 2 * margin) / st + 1e-6) * st);
         a = sn(c - w / 2); b = r4(a + w);
       }
       if (a < margin) { b = r4(b + margin - a); a = margin; }
       if (b > L - margin + 1e-6) { a = r4(a - (b - (L - margin))); b = r4(L - margin); }
       if (a < margin - 1e-6) a = margin;
-      a = sn(a);
-      let valid = b - a >= 3 * dx - 1e-6 && b <= L - margin + 1e-6;
+      if (st === dx) a = sn(a);
+      let valid = b - a >= 3 * st - 1e-6 && b <= L - margin + 1e-6;
       for (const o of this.scene.openings) {
         if (o.wall !== wall.id || o.id === skipId) continue;
         if (a < o.pos + o.w / 2 + dx - 1e-6 && b > o.pos - o.w / 2 - dx + 1e-6) valid = false;
@@ -143,7 +146,7 @@
       }
       if (best) return best;
       const fine = e && e.altKey;
-      return { x: this.clampX(this.snap(p.x, fine)), y: this.clampY(this.snap(p.y, fine)) };
+      return { x: this.clampX(this.snapAt(p.x, fine)), y: this.clampY(this.snapAt(p.y, fine)) };
     }
     ductEnd(start, p, e, skip, skipDev) { return this.lockAngle(start, p, e, this.ductSnap(p, e, skip, skipDev)); }
     // Add a run of duct between two points. An end that lands part-way along another duct cuts
@@ -226,7 +229,7 @@
     // The thing a device tool is about to place at p. One that belongs on a wall clicks to a wall
     // that is near, facing the room (Alt lets go of the wall).
     deviceGhost(p, e) {
-      const kind = this.tool, def = S.DEVICES[kind], dx = this.scene.dx, app = this.app;
+      const kind = this.tool, def = S.DEVICES[kind], dx = S.editStep(this.scene), app = this.app;
       const sn = (v) => r4(Math.round(v / dx) * dx);
       const g = Object.assign({ kind, x: this.clampX(sn(p.x)), y: this.clampY(sn(p.y)), ...S.deviceSize(this.scene, kind), angle: app.state.toolOpts.angle, on: true }, def.defaults);
       const m = e && e.altKey ? null : S.mountAt(this.scene, kind, p.x, p.y, (x, y) => app.roomAt(x, y) >= 0);
@@ -475,8 +478,8 @@
     }
 
     doDrag(p, e) {
-      const app = this.app, scene = this.scene, dr = this.drag, dx = scene.dx;
-      const sn = (v) => r4(Math.round(v / dx) * dx);
+      const app = this.app, scene = this.scene, dr = this.drag, dx = scene.dx, st = S.editStep(scene);
+      const sn = (v) => r4(Math.round(v / st) * st);
       if (dr.kind === 'rotate') {
         const d = dr.obj;
         if (Math.hypot(this.px(p.x - d.x), this.px(p.y - d.y)) < 6) return;
@@ -701,8 +704,8 @@
       let ux = w.x2 - w.x1, uy = w.y2 - w.y1;
       const L = Math.hypot(ux, uy);
       if (L < 1e-6) { ux = 1; uy = 0; } else { ux /= L; uy /= L; }
-      const sn = (v) => r4(Math.round(v / dx) * dx);
-      const x2 = this.clampX(sn(w.x1 + ux * len)), y2 = this.clampY(sn(w.y1 + uy * len)), got = Math.hypot(x2 - w.x1, y2 - w.y1);
+      const st = S.editStep(scene), sn = (v, from) => r4(from + Math.round((v - from) / st) * st);      // (the length is kept to the step, from the wall's start)
+      const x2 = this.clampX(sn(w.x1 + ux * len, w.x1)), y2 = this.clampY(sn(w.y1 + uy * len, w.y1)), got = Math.hypot(x2 - w.x1, y2 - w.y1);
       if (got < 2 * dx - 1e-6) return false;
       S.addWall(scene, w.x1, w.y1, x2, y2, app.state.toolOpts.wallMat, app.newWallT());
       app.commit();

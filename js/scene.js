@@ -88,8 +88,25 @@
   // one, twice that each way (25.6 by 16 m, or 85 ft 4 in by 53 ft 4 in), for a whole house or a shop.
   const FIELD = { normal: [128, 80], large: [256, 160] };
   const isLarge = (s) => s.nx * s.dx > 129 * unitOf(s);
-  // Steps the editor snaps to: one cell, and a coarse step (half a metre, or a foot).
-  const snapSteps = (s) => ({ fine: s.dx, coarse: gridOf(s) === 'ft' ? FT : r4(5 * s.dx) });
+  // Bigger cells, for big buildings: the large field's 256 by 160 cells, each 2, 3 or 6 drawing units across
+  // (8 in, 1 ft, 2 ft; or 20, 30, 60 cm), so the field is up to 512 ft by 320 ft (153.6 by 96 m). Everything
+  // drawn keeps its real size (a wall its thickness, a door its width, a unit its outline); the grid takes
+  // each thing as the whole cells nearest to it, and never as none (see rasterHalf, rasterLine, rasterize).
+  // Floor plans only.
+  const FIELDS = [
+    { key: 'normal', n: FIELD.normal, k: 1 }, { key: 'large', n: FIELD.large, k: 1 },
+    { key: 'x2', n: FIELD.large, k: 2 }, { key: 'x3', n: FIELD.large, k: 3 }, { key: 'x6', n: FIELD.large, k: 6 },
+  ];
+  const COARSE = 0.15;                                   // m: a cell bigger than this is one of the big ones
+  const isCoarse = (s) => s.dx > COARSE;
+  const fieldOf = (s) => { const k = Math.round(s.dx / unitOf(s)); return k >= 2 ? (k >= 5 ? 'x6' : k === 3 ? 'x3' : 'x2') : isLarge(s) ? 'large' : 'normal'; };
+  const fieldSize = (s, key) => { const f = FIELDS.find((x) => x.key === key) || FIELDS[0], u = unitOf(s); return [r4(f.n[0] * f.k * u), r4(f.n[1] * f.k * u)]; };
+  // The step things are placed and sized by: a cell, but never more than one drawing unit (4 in or 10 cm).
+  const editStep = (s) => Math.min(s.dx, unitOf(s));
+  // Steps the editor snaps to: the small step (Alt), and a coarse step (half a metre, or a foot). On the big
+  // cells the coarse step is one cell, and points land in the middle of a cell (`off`), so a wall drawn
+  // there is the cell it runs through and a room is a whole number of cells.
+  const snapSteps = (s) => (isCoarse(s) ? { fine: unitOf(s), coarse: s.dx, off: r4(s.dx / 2) } : { fine: s.dx, coarse: gridOf(s) === 'ft' ? FT : r4(5 * s.dx), off: 0 });
   const wallThicknesses = (s) => { const u = unitOf(s); return [r4(u), r4(2 * u), r4(3 * u)]; };
   // (a ceiling fan seen from the side is a thin, wide thing; seen from above, a disc)
   const deviceSize = (s, kind) => { const u = unitOf(s), def = DEVICES[kind]; return { w: r4((kind === 'ceilfan' && s.mode === 'section' ? 2 : def.w) * u), h: r4(def.h * u) }; };
@@ -237,7 +254,7 @@
     const { w, pr, half } = best, L = pr.L, ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
     // along the wall: a whole number of cells from its start, clear of the corners
     const lo = sz.h / 2 + half, hi = L - lo;
-    const s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / dx) * dx)) : L / 2;
+    const st = editStep(scene), s = hi > lo ? Math.max(lo, Math.min(hi, Math.round(pr.sRaw / st) * st)) : L / 2;
     for (const o of scene.openings) {
       // a doorway is no place for anything; a grille cannot go where a window is, but a window unit can
       if (o.wall !== w.id || (o.kind !== 'door' && o.kind !== 'gap' && (how !== 'in' || kind === 'windowac' || kind === 'windowfan'))) continue;
@@ -332,8 +349,8 @@
     const horiz = Math.abs(w.y2 - w.y1) < 1e-9, vert = Math.abs(w.x2 - w.x1) < 1e-9;
     const far = (vert ? w.y2 > w.y1 : w.x2 > w.x1) ? 2 : 1;
     const ax = far === 2 ? w.x1 : w.x2, ay = far === 2 ? w.y1 : w.y2, bx = far === 2 ? w.x2 : w.x1, by = far === 2 ? w.y2 : w.y1;
-    const ux = (bx - ax) / L, uy = (by - ay) / L, sn = (v) => r4(Math.round(v / dx) * dx);
-    const nx = sn(ax + ux * len), ny = sn(ay + uy * len);
+    const st = editStep(scene), ux = (bx - ax) / L, uy = (by - ay) / L, sn = (v, from) => r4(from + Math.round((v - from) / st) * st);
+    const nx = sn(ax + ux * len, ax), ny = sn(ay + uy * len, ay);      // (the length is kept to the step, from the end that stays)
     if (nx < -1e-9 || ny < -1e-9 || nx > W + 1e-9 || ny > H + 1e-9) return false;
     if (Math.hypot(nx - ax, ny - ay) < 2 * dx - 1e-6) return false;
     const mx = r4(nx - bx), my = r4(ny - by);
@@ -636,9 +653,22 @@
 
   // Thickness as drawn on the grid: an even number of cells, at least two, so a
   // wall centred on a grid line is symmetric and diagonal walls stay airtight.
+  // On the big cells (see FIELDS) a wall is whole cells nearest its thickness, at least one: a wall
+  // of 8 in on cells of 1 ft is one cell.
   function rasterHalf(t, dx) {
-    const n = Math.max(2, 2 * Math.round(t / (2 * dx) + 1e-6));
+    const n = dx > COARSE ? Math.max(1, Math.round(t / dx - 1e-6)) : Math.max(2, 2 * Math.round(t / (2 * dx) + 1e-6));
     return n * dx / 2;
+  }
+  // The line a wall is put on the grid by. A wall square to the grid is moved sideways, by half a cell at
+  // most, to where its cells are evenly about it: through the middle of the cell it runs in when it is an
+  // odd number of cells thick, onto the nearest line between cells when even. So it always comes out as
+  // thick as rasterHalf says, wherever it was drawn. A slanted wall stays where it is.
+  function rasterLine(w, dx) {
+    const horiz = Math.abs(w.y2 - w.y1) < 1e-9, vert = Math.abs(w.x2 - w.x1) < 1e-9;
+    if (horiz === vert) return w;
+    const odd = Math.round(2 * rasterHalf(w.t, dx) / dx) % 2 === 1;
+    const to = (v) => (odd ? (Math.floor(v / dx + 1e-6) + 0.5) * dx : Math.round(v / dx) * dx);
+    return horiz ? { x1: w.x1, y1: to(w.y1), x2: w.x2, y2: to(w.y1), t: w.t } : { x1: to(w.x1), y1: w.y1, x2: to(w.x1), y2: w.y2, t: w.t };
   }
 
   // Closest point on a wall's centre line: s = distance along, d = distance from.
@@ -778,6 +808,49 @@
     return w;
   }
 
+  // The cells of a wall that an opening in it takes. w: the wall's raster line (rasterLine); half: rasterHalf.
+  // On the ordinary cells: every cell of the wall whose middle is within the opening's width. On the big
+  // cells an opening can be narrower than a cell, or fall between two middles: there it takes the whole
+  // cells along the wall nearest its width (at least one), nearest its middle, and `share` is its real
+  // width over the width it was given (1 on the ordinary cells).
+  function openingCells(sim, w, o, half) {
+    const { nx, ny, dx } = sim, L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+    const a = o.pos - o.w / 2, b = o.pos + o.w / 2, pad = dx > COARSE ? dx : 0;
+    const ax = w.x1 + ux * a, ay = w.y1 + uy * a, bx = w.x1 + ux * b, by = w.y1 + uy * b;
+    const ci = (v) => Math.max(0, Math.min(nx - 1, v)), cj = (v) => Math.max(0, Math.min(ny - 1, v));
+    const i0 = ci(Math.floor((Math.min(ax, bx) - half - pad) / dx)), i1 = ci(Math.ceil((Math.max(ax, bx) + half + pad) / dx));
+    const j0 = cj(Math.floor((Math.min(ay, by) - half - pad) / dx)), j1 = cj(Math.ceil((Math.max(ay, by) + half + pad) / dx));
+    const cells = [], near = [];
+    for (let j = j0; j <= j1; j++) {
+      const py = (j + 0.5) * dx;
+      for (let i = i0; i <= i1; i++) {
+        const rx = (i + 0.5) * dx - w.x1, ry = py - w.y1;
+        const s = rx * ux + ry * uy, perp = Math.abs(rx * uy - ry * ux);
+        if (!(perp < half - EPS)) continue;
+        if (pad) { if (s > dx / 2 - EPS && s < L - dx / 2 + EPS) near.push({ c: i + j * nx, s }); }      // (never the cell at a wall's end: that is the corner)
+        else if (s > a + EPS && s < b - EPS) cells.push(i + j * nx);
+      }
+    }
+    if (!pad) return { cells, share: 1 };
+    const square = Math.abs(ux) > 0.999 || Math.abs(uy) > 0.999;
+    if (!square) {
+      // a slanted wall's cells are not in rows along it: those within the width, or else the nearest one
+      for (const q of near) if (q.s > a + EPS && q.s < b - EPS) cells.push(q.c);
+      if (!cells.length && near.length) cells.push(near.reduce((m, q) => (Math.abs(q.s - o.pos) < Math.abs(m.s - o.pos) ? q : m)).c);
+      return { cells, share: 1 };
+    }
+    // rows of cells along the wall (one row for each cell of its thickness), by how far along they are
+    const rows = new Map();
+    for (const q of near) { const k = Math.round(q.s / dx * 2); if (!rows.has(k)) rows.set(k, { s: q.s, cells: [] }); rows.get(k).cells.push(q.c); }
+    // (nearest the middle first; two rows equally near, to a millionth of a cell: the one nearer the wall's start,
+    //  so the same layout in feet and in metres takes the same cells)
+    const far = (r) => Math.round(Math.abs(r.s - o.pos) / dx * 1e6);
+    const order = Array.from(rows.values()).sort((p, q) => far(p) - far(q) || p.s - q.s);
+    const want = Math.max(1, Math.round(o.w / dx - 1e-6)), take = order.slice(0, want);
+    for (const r of take) for (const c of r.cells) cells.push(c);
+    return { cells, share: take.length ? o.w / (take.length * dx) : 1 };
+  }
+
   // Turn the layout into grid cells and sources, then rebuild the solver.
   // opts.forceClosed treats every opening as closed (used to find the rooms).
   function rasterize(scene, sim, opts) {
@@ -792,14 +865,14 @@
     const clampJ = (v) => Math.max(0, Math.min(ny - 1, v));
 
     for (let wi = 0; wi < scene.walls.length; wi++) {
-      const w = scene.walls[wi];
-      const m = MATERIALS[w.mat] || MATERIALS.insulated;
+      const w0 = scene.walls[wi], w = rasterLine(w0, dx);
+      const m = MATERIALS[w0.mat] || MATERIALS.insulated;
       const half = rasterHalf(w.t, dx), h2 = (half - EPS) * (half - EPS);
       // the grid may draw the wall thicker than it is: keep its R-value and heat capacity
       const drawn = 2 * half;
       const rcEff = m.rsi != null ? m.cap / drawn : m.rho * m.cp * w.t / drawn;
       // (the cap keeps the explicit conduction step stable for thin, very conductive walls)
-      const kEff = Math.min(drawn / wallRsi(w.mat, w.t), 0.1 * rcEff * dx * dx / SIM_DT);
+      const kEff = Math.min(drawn / wallRsi(w0.mat, w.t), 0.1 * rcEff * dx * dx / SIM_DT);
       const i0 = clampI(Math.floor((Math.min(w.x1, w.x2) - half) / dx)), i1 = clampI(Math.ceil((Math.max(w.x1, w.x2) + half) / dx));
       const j0 = clampJ(Math.floor((Math.min(w.y1, w.y2) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(w.y1, w.y2) + half) / dx));
       const ex = w.x2 - w.x1, ey = w.y2 - w.y1, L2 = ex * ex + ey * ey;
@@ -820,35 +893,23 @@
     }
 
     for (const o of scene.openings.concat(throughOpenings(scene))) {
-      const w = wallById(scene, o.wall);
-      if (!w) continue;
-      const L = wallLen(w);
+      const w0 = wallById(scene, o.wall);
+      if (!w0) continue;
+      const w = rasterLine(w0, dx), L = wallLen(w);
       if (L < 1e-9) continue;
       const half = rasterHalf(w.t, dx);
-      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
-      const a = o.pos - o.w / 2, b = o.pos + o.w / 2;
-      const ax = w.x1 + ux * a, ay = w.y1 + uy * a, bx = w.x1 + ux * b, by = w.y1 + uy * b;
-      const i0 = clampI(Math.floor((Math.min(ax, bx) - half) / dx)), i1 = clampI(Math.ceil((Math.max(ax, bx) + half) / dx));
-      const j0 = clampJ(Math.floor((Math.min(ay, by) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(ay, by) + half) / dx));
       const isOpen = o.open && !opts.forceClosed;
       // a shut vent is a thin louvre: it stops air but hardly insulates
       const cond = o.kind === 'door' ? DOOR.c : o.kind === 'vent' ? GLAZING.single.c : (GLAZING[o.glazing] || GLAZING.double).c;
-      for (let j = j0; j <= j1; j++) {
-        const py = (j + 0.5) * dx;
-        for (let i = i0; i <= i1; i++) {
-          const px = (i + 0.5) * dx;
-          const rx = px - w.x1, ry = py - w.y1;
-          const s = rx * ux + ry * uy, perp = Math.abs(rx * uy - ry * ux);
-          if (s > a + EPS && s < b - EPS && perp < half - EPS) {
-            const c = i + j * nx;
-            if (isOpen) { solid[c] = 0; tag[c] = 0; kCond[c] = AIR.k; rhoCp[c] = AIR.rhoCp; gap[c] = 1; }
-            else {
-              solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
-              kCond[c] = cond * 2 * half;
-              rhoCp[c] = o.kind === 'door' ? DOOR.rhoCp : 1.0e5;
-              sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? (GLAZING[o.glazing] || GLAZING.double).sun : 0;
-            }
-          }
+      // (share: on the big cells an opening is whole cells; shut, it passes the heat and the sun of its real width)
+      const { cells, share } = openingCells(sim, w, o, half);
+      for (const c of cells) {
+        if (isOpen) { solid[c] = 0; tag[c] = 0; kCond[c] = AIR.k; rhoCp[c] = AIR.rhoCp; gap[c] = 1; }
+        else {
+          solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
+          kCond[c] = cond * 2 * half * share;
+          rhoCp[c] = o.kind === 'door' ? DOOR.rhoCp : 1.0e5;
+          sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, (GLAZING[o.glazing] || GLAZING.double).sun * share) : 0;
         }
       }
     }
@@ -892,7 +953,22 @@
           if (Math.abs(rx * ca + ry * sa) < d.w / 2 - EPS && Math.abs(-rx * sa + ry * ca) < d.h / 2 - EPS) (solid[c] ? inWall : cells).push(c);
         }
       }
+      // (on the big cells a thing can be smaller than a cell and cover no cell's middle: it has the cell it stands in)
+      if (!cells.length && !inWall.length) { const c = sim.cellAt(d.x, d.y); if (c >= 0) (solid[c] ? inWall : cells).push(c); }
       let outlet = null;
+      if (dx > COARSE && !cells.length && inWall.length && d.kind !== 'exhaust' && d.kind !== 'supply' && d.kind !== 'register') {
+        // (the wall's cell can reach half a cell past the wall as drawn, under a thing hung on it: the nearest air cell beside it)
+        let best = -1, bd = Infinity;
+        for (const wc of inWall) {
+          const i = wc % nx, j = (wc / nx) | 0;
+          for (const [a, b] of [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]]) {
+            if (a < 0 || b < 0 || a >= nx || b >= ny || solid[a + b * nx]) continue;
+            const q = Math.hypot((a + 0.5) * dx - d.x, (b + 0.5) * dx - d.y);
+            if (q < bd) { bd = q; best = a + b * nx; }
+          }
+        }
+        if (best >= 0) cells = [best];
+      }
       if ((d.kind === 'exhaust' || d.kind === 'supply' || d.kind === 'register') && inWall.length) {
         const near = new Set(cells);
         for (const wc of inWall) {
@@ -911,6 +987,15 @@
       }
       return { cells, outlet };
     };
+    // How wide the air a thing blows is, across the way it blows: its own width, or on the big cells the
+    // width of the cells it has there, which can be more. The speed it is given carries the same push.
+    const acrossOf = (cells, deg, h) => {
+      if (!(dx > COARSE) || !cells.length) return h;
+      const a = deg * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+      let lo = Infinity, hi = -Infinity;
+      for (const c of cells) { const t = -((c % nx) + 0.5) * dx * sa + (((c / nx) | 0) + 0.5) * dx * ca; if (t < lo) lo = t; if (t > hi) hi = t; }
+      return Math.max(h, hi - lo + dx * Math.max(Math.abs(ca), Math.abs(sa)));
+    };
     // air pushed along at a set speed through these cells (fans, and the throw of vents)
     const blow = (cells, tu, tv) => {
       for (const c of cells) {
@@ -924,9 +1009,11 @@
     // its air has no way round, the pressures stall it (airNetwork). In a slanted wall the fan only pushes the air, as before.
     const holes = new Map(throughOpenings(scene).map((o) => [-o.id, o])), heldFans = [], airFlows = [];
     const holdThrough = (d, ang) => {
-      const o = holes.get(d.id), w = o && wallById(scene, o.wall);
-      if (!w || !(d.thru > 0)) return false;
-      const L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+      const o = holes.get(d.id), w0 = o && wallById(scene, o.wall);
+      if (!w0 || !(d.thru > 0)) return false;
+      const w = rasterLine(w0, dx), L = wallLen(w), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L;
+      // (on the big cells the hole is the cells openingCells gave it: the faces across those)
+      const big = dx > COARSE, hole = big ? openingCells(sim, w, o, rasterHalf(w.t, dx)).cells : null;
       const alongX = Math.abs(ux) > 0.999, alongY = Math.abs(uy) > 0.999;
       if (!alongX && !alongY) return false;
       const sgn = Math.sign(alongX ? Math.sin(ang) : Math.cos(ang));
@@ -934,10 +1021,11 @@
       const a = o.pos - o.w / 2, b = o.pos + o.w / 2, faces = [];
       if (alongX) {
         const x0 = Math.min(w.x1 + ux * a, w.x1 + ux * b), x1 = Math.max(w.x1 + ux * a, w.x1 + ux * b), j0 = Math.round(w.y1 / dx);
+        const cols = big ? new Set(hole.map((c) => c % nx)) : null, ia = big ? Math.min(...cols) : Math.round(x0 / dx), ib = big ? Math.max(...cols) + 1 : Math.round(x1 / dx);
         for (const j of [j0, j0 - 1, j0 + 1]) {
           faces.length = 0;
           if (j < 1 || j >= ny) continue;
-          for (let i = Math.round(x0 / dx); i < Math.round(x1 / dx); i++) if (i >= 0 && i < nx && !solid[i + (j - 1) * nx] && !solid[i + j * nx]) faces.push(i + j * nx);
+          for (let i = ia; i < ib; i++) if ((!cols || cols.has(i)) && i >= 0 && i < nx && !solid[i + (j - 1) * nx] && !solid[i + j * nx]) faces.push(i + j * nx);
           if (faces.length) break;
         }
         if (!faces.length) return false;
@@ -945,10 +1033,11 @@
         heldFans.push({ id: d.id, q: d.thru, pmax: fanPmax(d), v: faces.slice(), sgn });
       } else {
         const y0 = Math.min(w.y1 + uy * a, w.y1 + uy * b), y1 = Math.max(w.y1 + uy * a, w.y1 + uy * b), i0 = Math.round(w.x1 / dx);
+        const rws = big ? new Set(hole.map((c) => (c / nx) | 0)) : null, ja = big ? Math.min(...rws) : Math.round(y0 / dx), jb = big ? Math.max(...rws) + 1 : Math.round(y1 / dx);
         for (const i of [i0, i0 - 1, i0 + 1]) {
           faces.length = 0;
           if (i < 1 || i >= nx) continue;
-          for (let j = Math.round(y0 / dx); j < Math.round(y1 / dx); j++) if (j >= 0 && j < ny && !solid[i - 1 + j * nx] && !solid[i + j * nx]) faces.push(i + j * NU);
+          for (let j = ja; j < jb; j++) if ((!rws || rws.has(j)) && j >= 0 && j < ny && !solid[i - 1 + j * nx] && !solid[i + j * nx]) faces.push(i + j * NU);
           if (faces.length) break;
         }
         if (!faces.length) return false;
@@ -972,7 +1061,7 @@
       // flux, flow x outlet speed). That push is what stirs the room.
       // (a ceiling fan blows down: seen from above there is nowhere for that to go, so it does nothing here)
       // (a fan through a wall moves its rated air through its hole, which here is the full height of the room)
-      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (d.h * sim.depth)) : (d.speed || 0);
+      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (acrossOf(cells, d.angle, d.h) * sim.depth)) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const hp = heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
@@ -1056,8 +1145,8 @@
           // The throw. A register blows the way it points, an open end along its duct; as with the
           // other units, the slice gets the speed that carries the same push (flow x face speed).
           let deg, across, jet;
-          if (t.own) { deg = d.angle; across = d.h; jet = d.jet || 3.5; }
-          else if (t.dev) { deg = t.dev.angle; across = t.dev.h; jet = Math.min(t.Q / t.face, 4); }
+          if (t.own) { deg = d.angle; across = acrossOf(t.cells, deg, d.h); jet = d.jet || 3.5; }
+          else if (t.dev) { deg = t.dev.angle; across = acrossOf(t.cells, deg, t.dev.h); jet = Math.min(t.Q / t.face, 4); }
           else { const pe = t.node.parent; deg = Math.atan2(pe.down.y - pe.up.y, pe.down.x - pe.up.x) * 180 / Math.PI; across = 2 * dx; jet = Math.min(pe.v, 4); }
           const sp = Math.sqrt(t.Q * jet / (across * sim.depth)), a = deg * Math.PI / 180;
           t.throwSpeed = sp;
@@ -1804,28 +1893,18 @@
   // Air passing through an open window or door right now, m3/s each way, and what is on
   // each side (a room number, or -2 for outdoors).
   function openingFlow(scene, sim, o) {
-    const w = wallById(scene, o.wall);
-    if (!w || !o.open) return null;
-    const L = wallLen(w);
+    const w0 = wallById(scene, o.wall);
+    if (!w0 || !o.open) return null;
+    const { nx, dx, u, v, solid } = sim, NU = nx + 1;
+    const w = rasterLine(w0, dx), L = wallLen(w);
     if (!(L > 0)) return null;
-    const { nx, ny, dx, u, v, solid } = sim, NU = nx + 1;
     const half = rasterHalf(w.t, dx), ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nxn = -uy, nyn = ux;
-    const a = o.pos - o.w / 2, b = o.pos + o.w / 2;
-    const ax = w.x1 + ux * a, ay = w.y1 + uy * a, bx = w.x1 + ux * b, by = w.y1 + uy * b;
-    const ci = (q) => Math.max(0, Math.min(nx - 1, q)), cj = (q) => Math.max(0, Math.min(ny - 1, q));
-    const i0 = ci(Math.floor((Math.min(ax, bx) - half) / dx)), i1 = ci(Math.ceil((Math.max(ax, bx) + half) / dx));
-    const j0 = cj(Math.floor((Math.min(ay, by) - half) / dx)), j1 = cj(Math.ceil((Math.max(ay, by) + half) / dx));
     let fwd = 0, back = 0;
-    for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
-        const c = i + j * nx;
-        if (solid[c]) continue;
-        const rx = (i + 0.5) * dx - w.x1, ry = (j + 0.5) * dx - w.y1;
-        const sAlong = rx * ux + ry * uy, perp = Math.abs(rx * uy - ry * ux);
-        if (!(sAlong > a + EPS && sAlong < b - EPS && perp < half - EPS)) continue;
-        const f = i + j * NU, vn = 0.5 * (u[f] + u[f + 1]) * nxn + 0.5 * (v[c] + v[c + nx]) * nyn;
-        if (vn > 0) fwd += vn; else back -= vn;
-      }
+    for (const c of openingCells(sim, w, o, half).cells) {
+      if (solid[c]) continue;
+      const i = c % nx, j = (c / nx) | 0;
+      const f = i + j * NU, vn = 0.5 * (u[f] + u[f + 1]) * nxn + 0.5 * (v[c] + v[c + nx]) * nyn;
+      if (vn > 0) fwd += vn; else back -= vn;
     }
     // every layer of cells across the wall carries the same air, so average over them
     const k = dx * dx * sim.depth / (2 * half);
@@ -1917,41 +1996,43 @@
   // Cell size: one unit (10 cm or 4 in) is the everyday setting; half of that shows finer detail but is slow.
   // (the large field has normal cells only: at half-size cells it would be sixteen times the work)
   function setDetail(scene, fine) {
+    if (isCoarse(scene)) return;                         // (the big cells are what they are)
     const u = unitOf(scene), large = isLarge(scene), span = large ? FIELD.large : FIELD.normal;
     if (large) fine = false;
     scene.dx = r4(fine ? u / 2 : u);
     scene.nx = span[0] * (fine ? 2 : 1); scene.ny = span[1] * (fine ? 2 : 1);
   }
-  // Make the field large, or normal again. What is drawn keeps its place about the middle of the field, so there
-  // is room to add on every side. Going back to the normal field is refused (false) when the building is too big for it.
-  function setField(scene, large) {
-    large = !!large;
-    if (large === isLarge(scene)) return true;
-    const u = unitOf(scene), W = FIELD.normal[0] * u, H = FIELD.normal[1] * u;
-    let sx = W / 2, sy = H / 2;      // to the large field: its middle is this much further on
-    if (!large) {
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
-      for (const w of scene.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
-      for (const d of scene.devices) see(d.x, d.y);
-      for (const d of scene.ducts || []) { see(d.x1, d.y1); see(d.x2, d.y2); }
-      if (x1 >= x0) {
-        if (x1 - x0 > W - 2 * u || y1 - y0 > H - 2 * u) return false;
-        // back by half a field if that keeps everything inside; otherwise as near to that as fits
-        const fit = (lo, hi, span, want) => Math.round(Math.max(u - lo, Math.min(span - u - hi, want)) / u) * u;
-        sx = fit(x0, x1, W, -W / 2); sy = fit(y0, y1, H, -H / 2);
-      } else { sx = -W / 2; sy = -H / 2; }
+  // Give the layout another field (a key of FIELDS; true and false stand for the large and the normal one). What
+  // is drawn keeps its sizes and its place about the middle of the field, so there is room to add on every side.
+  // A field too small for the building is refused (false). The big cells are for floor plans.
+  function setField(scene, which) {
+    const key = which === true ? 'large' : which === false || which == null ? 'normal' : which, to = FIELDS.find((f) => f.key === key);
+    if (!to || (to.k > 1 && scene.mode === 'section')) return false;
+    if (key === fieldOf(scene)) return true;
+    const u = unitOf(scene), W0 = sceneW(scene), H0 = sceneH(scene), W = to.n[0] * to.k * u, H = to.n[1] * to.k * u, cell = to.k * u;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const w of scene.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
+    for (const d of scene.devices) see(d.x, d.y);
+    for (const d of scene.ducts || []) { see(d.x1, d.y1); see(d.x2, d.y2); }
+    // from the middle of the old field to the middle of the new one, in whole drawing units; into a smaller
+    // field, as near to that as keeps everything a cell clear of its edge
+    let sx = (W - W0) / 2, sy = (H - H0) / 2;
+    if (x1 >= x0) {
+      if (x1 - x0 > W - 2 * cell || y1 - y0 > H - 2 * cell) return false;
+      const fit = (lo, hi, span, want) => Math.max(cell - lo, Math.min(span - cell - hi, want));
+      sx = fit(x0, x1, W, sx); sy = fit(y0, y1, H, sy);
     }
-    sx = r4(sx); sy = r4(sy);
+    sx = r4(Math.round(sx / u) * u); sy = r4(Math.round(sy / u) * u);
     for (const w of scene.walls) { w.x1 = r4(w.x1 + sx); w.y1 = r4(w.y1 + sy); w.x2 = r4(w.x2 + sx); w.y2 = r4(w.y2 + sy); }
     for (const d of scene.devices) { d.x = r4(d.x + sx); d.y = r4(d.y + sy); }
     for (const d of scene.ducts || []) { d.x1 = r4(d.x1 + sx); d.y1 = r4(d.y1 + sy); d.x2 = r4(d.x2 + sx); d.y2 = r4(d.y2 + sy); }
     for (const t of scene.roomTags || []) { t.x = r4(t.x + sx); t.y = r4(t.y + sy); }
     if (scene.blueprint) { scene.blueprint.cx += sx; scene.blueprint.cy += sy; }
     if (scene.cut) scene.cut.at = r4(scene.cut.at + (scene.cut.dir === 'x' ? sy : sx));
-    const span = large ? FIELD.large : FIELD.normal;
-    scene.dx = r4(u); scene.nx = span[0]; scene.ny = span[1];
-    if (large) scene.air3dFine = false;
+    scene.dx = r4(cell); scene.nx = to.n[0]; scene.ny = to.n[1];
+    if (key !== 'normal') scene.air3dFine = false;
+    if (scene.cut) scene.cut.at = snapCut(scene, Math.max(0, Math.min((scene.cut.dir === 'x' ? H : W) - 1e-6, scene.cut.at)));
     return true;
   }
 
@@ -1989,13 +2070,14 @@
     base.grid = s.grid === 'ft' ? 'ft' : 'm';
     {
       // fine cells (half a unit), or the large field (twice as many normal cells each way)
-      const u = unitOf(base), fine = s.dx > 0 ? s.dx < 0.75 * u : s.nx > 128;
-      if (!fine && s.dx > 0 && s.nx * s.dx > 129 * u) { base.dx = r4(u); base.nx = FIELD.large[0]; base.ny = FIELD.large[1]; }
+      const u = unitOf(base), fine = s.dx > 0 ? s.dx < 0.75 * u : s.nx > 128, k = s.dx > 0 ? Math.round(s.dx / u) : 1;
+      if (k >= 2 && base.mode !== 'section') { const f = FIELDS.find((x) => x.key === (k >= 5 ? 'x6' : k === 3 ? 'x3' : 'x2')); base.dx = r4(f.k * u); base.nx = f.n[0]; base.ny = f.n[1]; }      // the big cells
+      else if (!fine && s.dx > 0 && s.nx * s.dx > 129 * u) { base.dx = r4(u); base.nx = FIELD.large[0]; base.ny = FIELD.large[1]; }
       else setDetail(base, fine);
     }
     const out = Object.assign(base, {
       name: String(s.name || 'Untitled'),
-      note: typeof s.note === 'string' ? s.note.slice(0, 700) : '',
+      note: typeof s.note === 'string' ? s.note.slice(0, 1200) : '',      // (the longest of the examples' notes is under 900)
       depth: num(s.depth, 2.5, 0.2, 50),
     });
     out.env = {
@@ -2480,6 +2562,45 @@
         return s;
       },
     },
+    {
+      id: 'warehouse', label: 'A warehouse, 200 ft long (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'A warehouse';
+        s.grid = 'ft'; s.dx = GRID_UNIT.ft;
+        setField(s, 'x6');                 // 512 ft by 320 ft, on cells of 2 ft
+        s.note = 'A warehouse on a 20 °F day, seen from above: 200 ft by 120 ft under a 24 ft roof, with an office in one corner and two dock doors along the bottom wall, one standing open. Four gas unit heaters hold 60 °F. A roof fan takes out 5,000 CFM, and with the make-up air unit switched off that air has to come in somewhere: watch it pour in at the open dock door, at 20 °F. Then click the make-up air unit in the right-hand wall and switch it on: the air for the fan now comes in there, warmed, and the door goes quiet. This field is 512 ft by 320 ft. The air is worked out in cells of 2 ft, so a wall is one cell and small things are rough (see Field under Conditions).';
+        s.env = Object.assign(s.env, { tout: -6.667, tinit: 15.556, wind: 3, windFrom: 'W', rhOut: 60, rhIn: 35, sun: 0, ceiling: 'r19', leak: 'average', mass: 'medium', floor: 'slab' });
+        s.depth = 24 * FT;
+        s.roof = { kind: 'flat' };
+        const f = (v) => r4(v * FT);       // (walls at odd feet: the middle of a cell)
+        const [top, right, bottom, left] = addRoom(s, f(101), f(81), f(301), f(201), 'insulated', r4(8 * IN));
+        // the office: 40 ft by 30 ft in the top left corner, with a door to the floor
+        const side = addWall(s, f(141), f(81), f(141), f(111), 'drywall', r4(4 * IN)), under = addWall(s, f(101), f(111), f(141), f(111), 'drywall', r4(4 * IN));
+        addOpening(s, side, f(16), f(3), 'door', true);
+        for (const pos of [10, 28]) addOpening(s, top, f(pos), f(4), 'window', false, 'double');
+        void under;
+        // (the bottom wall runs from right to left) two dock doors, one open; a man door in the left wall
+        addOpening(s, bottom, f(60), f(9), 'door', true);
+        addOpening(s, bottom, f(90), f(9), 'door', false);
+        addOpening(s, left, f(40), f(3), 'door', false);
+        const heat = { power: 58614.2, setpoint: 15.556, tstat: true };       // 200,000 BTU/h each
+        addDevice(s, 'unitheater', f(109), f(155), 0, heat);
+        addDevice(s, 'unitheater', f(293), f(115), 180, heat);
+        addDevice(s, 'unitheater', f(215), f(89), 90, heat);
+        addDevice(s, 'unitheater', f(160), f(193), 270, heat);
+        addDevice(s, 'baseboard', f(121), f(82.6), 90, { power: 3000, setpoint: 20 });      // the office's own heat
+        addDevice(s, 'roofexhaust', f(251), f(141), 0);
+        addDevice(s, 'makeupair', f(301), f(161), 180, { flow: 2.35974, temp: 18.3333, on: false });
+        addDevice(s, 'bigfan', f(181), f(151), 0);
+        addDevice(s, 'bigfan', f(245), f(151), 0);
+        addDevice(s, 'sensor', f(201), f(141), 0, { name: 'Floor' });
+        addDevice(s, 'sensor', f(241), f(195), 0, { name: 'Dock door' });
+        addDevice(s, 'sensor', f(121), f(97), 0, { name: 'Office' });
+        for (const [x, y] of [[115, 93], [129, 101], [171, 131], [221, 171], [271, 121], [235, 185]]) addDevice(s, 'person', f(x), f(y), 0);
+        for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) addDevice(s, 'light', f(171 + 34 * i), f(101 + 40 * j), 0, { power: 400 });
+        return s;
+      },
+    },
     { id: 'empty-plan', label: 'Empty floor plan', build() { const s = newScene('plan'); s.name = 'Floor plan'; s.env.wind = 1.5; s.note = 'An empty field seen from above, with a light wind. Pick Room on the left and drag a box to make four walls, then add a window, a door and a heater.'; return s; } },
     { id: 'empty-section', label: 'Empty side view', build() { const s = newScene('section'); s.name = 'Side view'; s.note = 'An empty slice seen from the side. The bottom edge is the ground. Draw walls up from it and a roof across the top, then add a heater and watch the warm air rise.'; return s; } },
   ];
@@ -2493,7 +2614,7 @@
     weatherAt, applyWeather, COMPASS,
     SENSOR_READS, SENSOR_ROOM, sensorFollow, roomSurfaceT,
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
-    gridOf, unitOf, isFine, isLarge, setField, FIELD, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
+    gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
   };
 });

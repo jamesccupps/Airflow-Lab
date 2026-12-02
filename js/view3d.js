@@ -274,7 +274,9 @@
       const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });
       const doorMat = this.lam(0xb07f4e), ventMat = this.lam(0x59636f), frameMat = this.lam(0xe8edf2);
       const spanOf = (o) => S.openingSpan(o, dp);
-      for (const w of scene.walls) {
+      for (const w0 of scene.walls) {
+        // (on the big cells a wall stands where the grid has it: S.rasterLine)
+        const w = S.isCoarse(scene) ? Object.assign({}, w0, S.rasterLine(w0, scene.dx)) : w0;
         const L = S.wallLen(w);
         if (L < 1e-6) continue;
         const m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, half = S.rasterHalf(w.t, scene.dx), th = 2 * half;
@@ -878,7 +880,7 @@
         const f = hits.find((h) => h.object.userData.type === 'field');
         if (!f) { app.toast('Click on the back of the slice to place it.'); return; }
         if (tool === 'sensor' && !app.canAddSensor()) { app.setTool('select'); return; }
-        const dx = scene.dx, sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4;
+        const dx = S.editStep(scene), sn = (v) => Math.round(Math.round(v / dx) * dx * 1e4) / 1e4;
         const d = S.addDevice(scene, tool, sn(f.point.x), sn(this.H - f.point.y), app.state.toolOpts.angle);
         app.commit(); if (tool === 'sensor') app.onSensorPlaced();
         app.setTool('select'); app.select({ type: 'device', id: d.id });
