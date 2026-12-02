@@ -34,6 +34,12 @@ const SHOTS = [
     run: `shot.example('kitchen'); await shot.until(420, '30'); shot.cam({ yaw: -0.55, pitch: 0.5, dist: 13 }); await shot.settle(3);` },
   { name: 'sensor-chart', what: 'Sun through a window over a day, with the sensor chart open',
     run: `shot.example('sunnyday'); await shot.until(30 * 3600); shot.view('plan'); shot.chart(true); await shot.settle(4);` },
+  { name: 'shop-plan', what: 'A shop with a rooftop unit in the floor plan, with the unit picked',
+    run: `shot.example('shop'); await shot.until(1800); await shot.settle(5); shot.pick('ahu');` },
+  { name: 'loads-report', what: 'The Loads window: what each room of the ducted house loses and gains on the design days',
+    run: `shot.example('ducted'); await shot.until(1800); shot.click('#btnLoads'); await shot.wait(1500); document.querySelector('#loadsBody h2').scrollIntoView({ block: 'start' }); await shot.wait(300);` },
+  { name: 'report-print', what: 'The report to print: the shop drawn to scale on a sheet, with its equipment tags',
+    run: `shot.example('shop'); await shot.until(600); shot.click('#btnLoads'); await shot.wait(1200); shot.click('#loadsPrint'); await shot.wait(1800);` },
 ];
 
 const HELPERS = `window.shot = {

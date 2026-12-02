@@ -135,6 +135,24 @@ footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: c
   </section>
 
   <section>
+    <h2>From the drawing to numbers you can hand over</h2>
+    <p>Trace a blueprint under the drawing, type the sizes in feet and inches, name the rooms. The same drawing then gives the numbers heating and cooling are sized from, as hand sums with the figures the moving model uses.</p>
+    <div class="grid">
+      <div class="card"><h3>Loads, room by room</h3><p>What each room loses on a winter design day and gains on a summer one, part by part, with ventilation air by people and floor area. The design days can come from a weather file.</p></div>
+      <div class="card"><h3>A year of energy and cost</h3><p>A weather file's whole year, hour by hour: what the building needs, what each heat pump draws from its own data sheet, the gas burned, and what it all costs.</p></div>
+      <div class="card"><h3>Choosing the equipment</h3><p>The size to pick for each load, the heat pumps against the cold with the temperature where they stop keeping up, and the air each room needs against what it gets.</p></div>
+      <div class="card"><h3>Two versions side by side</h3><p>Keep the layout, then change the insulation, a unit or the place. Both are set side by side: the loads, the year's cost, and the years of savings that pay the change back.</p></div>
+      <div class="card"><h3>A report to print</h3><p>The drawing to scale on a sheet, the equipment by its tags, the loads, and what the building is made of. Print it or save it as a PDF.</p></div>
+      <div class="card"><h3>Shops, warehouses and plants</h3><p>Rooftop units with economizers, VAV boxes, make-up air, gas unit heaters, fume hoods, dust collection, dock doors and air curtains, on fields up to 512 ft by 320 ft.</p></div>
+    </div>
+    <div class="gallery">
+      <figure><img width="1500" height="900" class="shot" src="images/loads-report.png" alt="The Loads window: for each room, what it loses on the winter design day through walls, windows, ceiling and air leaks, the air to carry it, and what the heating there can give" loading="lazy"><figcaption><b>Loads:</b> each room's loss and gain on the design days, part by part, with the air it takes to carry them.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/report-print.png" alt="The report to print: a shop drawn to scale on a sheet of paper, with room names, sizes and equipment tags" loading="lazy"><figcaption><b>Report to print:</b> the drawing to scale, with a tag on every piece of equipment and the schedule beside it.</figcaption></figure>
+      <figure><img width="1500" height="900" class="shot" src="images/shop-plan.png" alt="A shop with a rooftop unit in the floor plan: a trunk duct with five registers, eight people, sun through the front glass, and the unit's outdoor air and economizer in its panel" loading="lazy"><figcaption><b>Commercial:</b> a shop's rooftop unit bringing in outdoor air, its economizer open on a mild day.</figcaption></figure>
+    </div>
+  </section>
+
+  <section>
     <h2>Real equations, checked</h2>
     <p>Every piece of the physics is checked against a known answer before it counts as done, and 510 checks run on every change:</p>
     <ul>
@@ -147,7 +165,7 @@ footer { color: var(--dim); font-size: 14px; padding: 48px 0 40px; text-align: c
       <li>the graphics-card solver against the processor solver, side by side;</li>
       <li>and one real building: an apartment with a sensor in every room, in the Examples list. With two settings fitted to one night, its six rooms come within 1 to 3 °F, and the heat pump, set from the real unit's data sheet and running on and off as it does, draws about a fifth more than the real one is estimated to have used.</li>
     </ul>
-    <p>It is still a model on a coarse grid: best for seeing <em>why</em>, and for comparing this against that. It is a tool for learning and exploring, not for sizing equipment. The <a href="https://github.com/jamesccupps/Airflow-Lab#how-far-to-trust-it">README</a> lists the known limits and the <a href="https://github.com/jamesccupps/Airflow-Lab/blob/main/ROADMAP.md">roadmap</a> what comes next.</p>
+    <p>It is still a model on a coarse grid: best for seeing <em>why</em>, and for comparing this against that. Its loads and yearly sums are a careful first pass, not a stamped design: check them independently before buying equipment. The <a href="https://github.com/jamesccupps/Airflow-Lab#how-far-to-trust-it">README</a> lists the known limits and the <a href="https://github.com/jamesccupps/Airflow-Lab/blob/main/ROADMAP.md">roadmap</a> what comes next.</p>
   </section>
 
   <section>

@@ -135,6 +135,12 @@ reading; the **Guide** button explains the rest.
 
 ## Use it to size a real building
 
+| | |
+|---|---|
+| ![The Loads window: for each room of a small house, what it loses on the winter design day part by part, the air to carry it, and what the heating there can give](docs/loads-report.png) | ![The report to print: a shop drawn to scale on a sheet, with its rooms, sizes and equipment tags](docs/report-print.png) |
+
+![A shop with a rooftop unit in the floor plan: the trunk duct and its registers, eight people, the sun through the front glass, and the unit's outdoor air and economizer](docs/shop-plan.png)
+
 - **Loads.** One button works out, from the drawing, what each room loses on
   a winter design day and gains on a summer one: walls, windows and doors by
   which way they face, ceiling, floor, air leaks, sun, people and equipment,
