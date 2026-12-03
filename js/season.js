@@ -117,7 +117,10 @@
     const us = !!opts.us, bandOf = (t) => Math.floor(us ? (t * 1.8 + 32) / 5 : t / 2.5), bandEdge = (b) => (us ? (b * 5 - 32) / 1.8 : b * 2.5);
     const blank = () => ({ hours: 0, tout: 0, needHeat: 0, needCool: 0, heat: 0, cool: 0, elecHeat: 0, elecCool: 0, gas: 0 });
     const months = Array.from({ length: 12 }, blank), bands = new Map();
-    const sum = { needHeat: 0, needCool: 0, needWet: 0, heat: 0, pumpHeat: 0, gasHeat: 0, backHeat: 0, elecPumpHeat: 0, cool: 0, wet: 0, pumpCool: 0, elecPumpCool: 0, elecRoomCool: 0, low: 0, high: 0, tout: 0, aired: 0 };
+    const sum = { needHeat: 0, needCool: 0, needWet: 0, heat: 0, pumpHeat: 0, gasHeat: 0, backHeat: 0, elecPumpHeat: 0, cool: 0, wet: 0, pumpCool: 0, elecPumpCool: 0, elecRoomCool: 0, low: 0, high: 0, tout: 0, aired: 0, occupied: 0, setBack: 0, lights: 0, people: 0 };
+    // the hours the building is occupied (Loads.occupied): the people are there, the lights and plugs counted by the floor area are on
+    // (a share of them stays on when it is empty), the ventilation air may run only then, and the temperatures may be set back when it is empty
+    const U = D.use, by = sh.byArea, ventOff = U.air === 'occupied' && U.hours !== 'always';
     const peak = { heat: 0, heatAt: null, cool: 0, coolAt: null }, far = { low: Th, high: Tc };
     let Ti = (Th + Tc) / 2, Ta = Ti;      // the indoor temperature: with all the heating and cooling it could want, and with what the layout has
 
@@ -127,36 +130,43 @@
       let beam = 0, from = 0, height = 0;
       if (hasPlace && wx.sun[i] > 0) { const at = Wx.sunPlace(wx.lat, wx.lon, wx.tz, wx.doy[i], wx.hour[i]); if (at.height > 1) { beam = wx.sun[i]; from = at.from; height = at.height; } }
       const spread = (wx.sky && wx.sky[i] > 0 ? 0.5 * wx.sky[i] : 0) + (wx.level && wx.level[i] > 0 ? 0.5 * GROUND_SHINE * wx.level[i] : 0);
-      const G = sh.people + sh.equipment + Loads.shellSun(sh, beam, from, height, spread, wind);
+      const occ = Loads.occupied(U, wx.doy[i], wx.hour[i]), here = occ ? 1 : 0, lit = (by.lights + by.plugs) * (occ ? 1 : U.idle), air = ventOff && !occ ? 0 : 1;
+      const set = Loads.settings(U, Th, Tc, wx.doy[i], wx.hour[i]), Thi = set.heat, Tci = set.cool;      // (this hour's two temperatures: set back while it is empty)
+      const G = (sh.people + by.people) * here + lit + sh.equipment + Loads.shellSun(sh, beam, from, height, spread, wind);
       const wOut = Number.isFinite(wx.dew[i]) ? psy.wFromRh(wx.dew[i], 1) : null;
-      const wet = (L) => (wOut == null ? 0 : Math.max(0, AIR.rho * L.leakFlow * (S.leakHumidity(wOut, sh.ground) - wIn) * psy.L_VAP) + Math.max(0, AIR.rho * sh.vent.flow * (wOut - wIn) * psy.L_VAP) * (1 - sh.vent.keepMoist)) + sh.peopleWater * psy.L_VAP;
+      const wet = (L) => (wOut == null ? 0 : Math.max(0, AIR.rho * L.leakFlow * (S.leakHumidity(wOut, sh.ground) - wIn) * psy.L_VAP) + Math.max(0, AIR.rho * sh.vent.flow * air * (wOut - wIn) * psy.L_VAP) * (1 - sh.vent.keepMoist)) + (sh.peopleWater + by.water) * here * psy.L_VAP;
       // with all it could want
-      const airing = mild && tout <= Tc - AIRING;
-      const Li = Loads.shellLoss(sh, Ti - tout, wind), ri = hourStep(Ti, tout, Li.total, G, sh.store, Th, Tc, Infinity, Infinity, 3600, airing);
+      const airing = mild && !set.back && tout <= Tci - AIRING;      // (nobody opens a window in an empty building)
+      const Li = Loads.shellLoss(sh, Ti - tout, wind, air), ri = hourStep(Ti, tout, Li.total, G, sh.store, Thi, Tci, Infinity, Infinity, 3600, airing);
       Ti = ri.T;
       // with what the layout has
-      const La = Loads.shellLoss(sh, Ta - tout, wind), moist = wet(La);
+      const La = Loads.shellLoss(sh, Ta - tout, wind, air), moist = wet(La);
       const most = P.pumps.map((p) => [p.heat ? S.heatPumpMost(p.hp, true, tout) : 0, p.cool ? S.heatPumpMost(p.hp, false, tout) : 0]);
       const capHp = most.reduce((a, m) => a + m[0], 0), capCp = most.reduce((a, m) => a + m[1], 0);
-      const ra = hourStep(Ta, tout, La.total, G, sh.store, Th, Tc, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
+      const ra = hourStep(Ta, tout, La.total, G, sh.store, Thi, Tci, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
       Ta = ra.T;
       if (!count) return;
       const qh = ra.heat / 3600, fromPumps = Math.min(qh, capHp), fromGas = Math.min(qh - fromPumps, P.gas), back = qh - fromPumps - fromGas;      // W, over the hour: the heat pumps first, then gas, then electric heat
       const wetOut = moist * ra.onC / 3600, qc = ra.cool / 3600 + wetOut, coolPumps = Math.min(qc, capCp), coolRoom = qc - coolPumps;
       let eh = 0, ec = 0;
       P.pumps.forEach((p, k) => {
-        if (fromPumps > 0 && most[k][0] > 0) eh += S.heatPumpPower(fromPumps * most[k][0] / capHp, p.hp.size, Th, tout, p.hp);
-        if (coolPumps > 0 && most[k][1] > 0) ec += S.heatPumpPower(-coolPumps * most[k][1] / capCp, p.hp.size, Tc, tout, p.hp);
+        if (fromPumps > 0 && most[k][0] > 0) eh += S.heatPumpPower(fromPumps * most[k][0] / capHp, p.hp.size, Thi, tout, p.hp);
+        if (coolPumps > 0 && most[k][1] > 0) ec += S.heatPumpPower(-coolPumps * most[k][1] / capCp, p.hp.size, Tci, tout, p.hp);
       });
-      const er = coolRoom > 0 ? coolRoom / S.heatPumpCop(false, Tc, tout) : 0;
+      const er = coolRoom > 0 ? coolRoom / S.heatPumpCop(false, Tci, tout) : 0;
       const needH = ri.heat / 3600, needC = ri.cool / 3600, needWet = wet(Li) * ri.onC / 3600;
       sum.needHeat += needH; sum.needCool += needC; sum.needWet += needWet;
       sum.heat += qh; sum.pumpHeat += fromPumps; sum.gasHeat += fromGas; sum.backHeat += back; sum.elecPumpHeat += eh;
       sum.cool += ra.cool / 3600; sum.wet += wetOut; sum.pumpCool += coolPumps; sum.elecPumpCool += ec; sum.elecRoomCool += er;
-      sum.low += ra.low / 3600; sum.high += ra.high / 3600; sum.tout += tout; sum.aired += ri.aired / 3600;
+      // (the hours before people come, while the temperatures climb back from their setback, are not hours it falls short: that is what they are for)
+      const coming = U.back && !set.back && !occ;
+      if (!coming) { sum.low += ra.low / 3600; sum.high += ra.high / 3600; }
+      sum.tout += tout; sum.aired += ri.aired / 3600;
+      sum.occupied += here; sum.setBack += set.back ? 1 : 0; sum.lights += lit; sum.people += (sh.people + by.people) * here;
       if (needH > peak.heat) { peak.heat = needH; peak.heatAt = tout; }
       if (needC > peak.cool) { peak.cool = needC; peak.coolAt = tout; }
-      if (Ta < far.low) far.low = Ta; if (Ta > far.high) far.high = Ta;
+      if (!coming && ra.low > 0 && Ta < far.low) far.low = Ta;      // (the lowest and the highest it gets while the equipment cannot keep up: a setback is not a shortfall)
+      if (!coming && ra.high > 0 && Ta > far.high) far.high = Ta;
       const day = wx.doy[i], m = Wx.MONTH_START.reduce((a, s, k) => (day > s ? k : a), 0), b = bandOf(tout);
       if (!bands.has(b)) bands.set(b, Object.assign(blank(), { lo: bandEdge(b), hi: bandEdge(b + 1) }));
       for (const o of [months[m], bands.get(b)]) {
@@ -185,6 +195,10 @@
       },
       equipment, gasPrice, cost: { heat: elecHeat * price + therms * gasPrice, gas: therms * gasPrice, cool: elecCool * price, equipment: equipment * price, both: (elecHeat + elecCool) * price + therms * gasPrice },
       months, bands: bandList, store: sh.store, loss: lossK, holds: lossK > 0 ? sh.store / lossK / 3600 : null, area: sh.area,
+      // the hours it is occupied and the hours its temperatures are set back; the lights and plugs counted by the floor area, kWh through the
+      // year on those hours, and what they cost (not in the heating and cooling sums: their heat is)
+      use: { kind: sh.inside.kind, hours: U.hours, occupied: sum.occupied, setBack: sum.setBack, back: U.back && U.hours !== 'always', backHeat: Math.min(Th, U.backHeat), backCool: Math.max(Tc, U.backCool),
+        lights: sum.lights * k, costLights: sum.lights * k * price, people: sum.people * k, ventOff },
       plant: { pumps: P.pumps.length, sheets: P.sheets, canHeat: P.pumps.some((p) => p.heat) || P.electric > 0 || P.gas > 0, gas: P.gas, canCool: P.pumps.some((p) => p.cool) || P.coolers > 0, electric: P.electric, coolers: P.coolers, wood: P.wood },
     };
   }

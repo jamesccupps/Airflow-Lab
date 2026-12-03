@@ -28,7 +28,7 @@
       days: { heat: Object.assign({}, D.heat), cool: Object.assign({}, D.cool) }, price: D.price, gasPrice: D.gasPrice,
       heat: { walls: H.walls, windows: H.windows, doors: H.doors, ceiling: H.ceiling, floor: H.floor, leaks: H.leaks, vent: H.vent, total: H.total, can: rep.canHeat },
       cool: {
-        shell: C.walls + C.windows + C.doors + C.ceiling + C.floor, air: C.leaks + C.vent, sun: C.sunGlass + C.sunWalls, inside: C.people + C.equipment,
+        shell: C.walls + C.windows + C.doors + C.ceiling + C.floor, air: C.leaks + C.vent, sun: C.sunGlass + C.sunWalls, inside: C.people + (C.lights || 0) + C.equipment,
         sensible: C.total, latent: C.latent, total: C.total + C.latent, can: rep.canCool,
       },
       year: null,
@@ -76,7 +76,7 @@
       out.push({
         key: 'cool', title: 'Summer design day: what the building gains', rows: [
           row('Through walls, windows, doors, ceiling and floor', 'power', a.shell, b.shell), row('Air leaks and ventilation air', 'power', a.air, b.air), row('Sun', 'power', a.sun, b.sun),
-          row('People and equipment', 'power', a.inside, b.inside), row('Moisture to take out', 'power', a.latent, b.latent),
+          row('People, lights and equipment', 'power', a.inside, b.inside), row('Moisture to take out', 'power', a.latent, b.latent),
           row('Gain in all', 'power', a.total, b.total, { all: true }), row('The cooling in the layout can give', 'power', a.can, b.can, { have: true }),
         ],
       });
@@ -159,6 +159,15 @@
     if (!near(Da.price, Db.price)) add('price', 'Electricity: ' + fmt.money(Da.price) + ARROW + fmt.money(Db.price) + ' a kWh');
     if (!near(Da.gasPrice, Db.gasPrice)) add('price', 'Gas: ' + fmt.money(Da.gasPrice) + ARROW + fmt.money(Db.gasPrice) + ' a therm');
     if (Da.mild !== Db.mild) add('mild', 'On a mild day: ' + (Db.mild === 'open' ? 'the windows are now opened' : 'everything now stays shut'));
+    // people, lights and plugs by the floor area, and the hours the building is occupied
+    {
+      const ua = Da.use, ub = Db.use, gains = (u) => JSON.stringify([u.kind, u.people, u.lights, u.plugs, u.kind === 'drawn' ? '' : u.drawn]), hours = (u) => JSON.stringify(u.hours === 'set' ? [u.hours, u.from, u.to, u.days] : [u.hours]);
+      if (ua.kind !== ub.kind) add('use', 'People, lights and plugs: ' + label(Loads.USE, ua.kind) + ARROW + label(Loads.USE, ub.kind));
+      else if (gains(ua) !== gains(ub)) add('use', 'People, lights and plugs by the floor area: the figures');
+      if (hours(ua) !== hours(ub)) add('use', 'Occupied: ' + label(Loads.HOURS, ua.hours) + ARROW + label(Loads.HOURS, ub.hours));
+      const quiet = (u) => (u.hours === 'always' ? '' : JSON.stringify([u.idle, u.back, u.back ? u.backHeat : 0, u.back ? u.backCool : 0, u.air]));
+      if (hours(ua) === hours(ub) && quiet(ua) !== quiet(ub)) add('use', ua.back !== ub.back ? (ub.back ? 'The temperatures are now set back while it is empty' : 'The temperatures are no longer set back while it is empty') : 'What runs while it is empty: lights and plugs, the setback or the ventilation air');
+    }
     // the settings that are not drawn
     const ea = a.env || {}, eb = b.env || {};
     for (const [key, name, table] of [['ceiling', 'Ceiling', S.CEILINGS], ['leak', 'Air leaks', S.LEAKS], ['floor', 'Under the floor', S.FLOORS], ['ground', 'The ground under it', S.GROUNDS], ['mass', 'What is in the rooms', S.MASS]]) {

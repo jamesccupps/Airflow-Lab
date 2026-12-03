@@ -1055,5 +1055,141 @@ console.log('L16. two versions side by side: the figures of each, the change, wh
   }
 }
 
+console.log('L17. people, lights and plugs by the floor area; the hours the building is occupied; setbacks');
+{
+  const Season = require(path.join(__dirname, '..', 'js', 'season.js')), Cmp = require(path.join(__dirname, '..', 'js', 'compare.js')), Z = require(path.join(__dirname, '..', 'js', 'sizing.js'));
+  const FT2 = 0.09290304, one = S.DEVICES.person.defaults;
+  const mk = (design, more, env) => { const scene = build(Object.assign({ mass: 'medium' }, env || {}), (s, a, b) => { openings(s, a, b); if (more) more(s, a, b); }); scene.design = design; return { scene, sim: S.createSim(scene) }; };
+  const rep = (m) => Loads.report(m.scene, m.sim, m.scene.design);
+  const ft2 = (areaA + areaB) / FT2;      // 351.8 sq ft: the two rooms of these checks
+
+  // the settings as they are kept
+  {
+    const d = Loads.cleanDesign({}).use, j = Loads.cleanDesign({ use: { kind: 'bank', people: -3, lights: 'x', plugs: 99, drawn: 'maybe', hours: 'nights', from: 30, to: -2, days: 4, idle: 7, back: 'yes', backHeat: 90, backCool: 2, air: 'x' } }).use;
+    check('nothing set: what is drawn, occupied all the time, no setback; anything that is not a setting falls back to that',
+      d.kind === 'drawn' && d.people === null && d.lights === null && d.plugs === null && d.drawn === 'add' && d.hours === 'always' && d.back === false && d.air === 'always' && d.idle === 0.2 && d.days === 5
+      && j.kind === 'drawn' && j.people === 0 && j.lights === null && j.plugs === 50 && j.drawn === 'add' && j.hours === 'always' && j.from === 23 && j.to === 0 && j.days === 5 && j.idle === 1 && j.back === false && j.backHeat === 30 && j.backCool === 15 && j.air === 'always');
+  }
+  // a layout that is saved and opened again keeps them (and the price of gas)
+  {
+    const m = mk(Loads.cleanDesign({ gasPrice: 2.5, price: 0.3, use: { kind: 'office', lights: 1.28, drawn: 'skip', hours: 'set', from: 6, to: 22, days: 7, idle: 0.35, back: true, backHeat: 12.7778, air: 'occupied', junk: 1 } }));
+    const back = S.normalize(JSON.parse(JSON.stringify(m.scene))), again = S.normalize(JSON.parse(JSON.stringify(back))), bare = S.normalize(Object.assign(JSON.parse(JSON.stringify(m.scene)), { design: { use: { kind: 'DROP TABLE', hours: 7, back: 'yes' } } }));
+    check('a layout saved and opened again keeps every one of these settings, and the price of gas; names that are not names are dropped',
+      JSON.stringify(Loads.cleanDesign(back.design)) === JSON.stringify(Loads.cleanDesign(m.scene.design)) && back.design.use.kind === 'office' && back.design.use.back === true && back.design.use.junk === undefined && back.design.gasPrice === 2.5
+      && JSON.stringify(again.design) === JSON.stringify(back.design) && bare.design.use.kind === undefined && bare.design.use.hours === undefined && bare.design.use.back === undefined && Loads.cleanDesign(bare.design).use.kind === 'drawn');
+  }
+  // by the floor area, by hand
+  {
+    const plain = mk({}), office = mk({ use: { kind: 'office' } }), R0 = rep(plain), R1 = rep(office), I = R1.inside;
+    const lights = 0.64 * ft2, plugs = 1 * ft2, shareA = areaA / (areaA + areaB);
+    check('offices over 352 sq ft: 5 people for each 1,000 sq ft is 1.76, so 2 whole people at a Person\'s heat; lights at 0.64 and plugs at 1 W per sq ft',
+      I.on && I.count === 2 && I.people === 2 * one.power && near(I.water, 2 * one.moist, 1e-12) && near(I.lights, lights, 1e-9) && near(I.plugs, plugs, 1e-9) && near(I.area, areaA + areaB, 1e-9) && !I.own.people && I.usual.lights === 0.64,
+      `${ft2.toFixed(1)} sq ft: ${I.count} people, ${I.lights.toFixed(0)} W of lights, ${I.plugs.toFixed(0)} W of plugs`);
+    check('the summer design day gains them, shared out to the rooms by their floor area; the people\'s moisture is in the moisture to take out; the winter day is as it was',
+      near(R1.cool.people, 150, 1e-9) && near(R1.cool.lights, lights, 1e-9) && near(R1.cool.equipment, plugs, 1e-9) && near(R1.rooms[0].cool.lights, lights * shareA, 1e-9) && near(R1.rooms[1].cool.people, 150 * (1 - shareA), 1e-9)
+      && near(R1.cool.total - R0.cool.total, 150 + lights + plugs, 1e-9) && near(R1.cool.latent - R0.cool.latent, 2 * one.moist * psy.L_VAP, 1e-9) && R1.heat.total === R0.heat.total && R0.cool.lights === 0 && R0.inside.on === false
+      && near(R1.rooms[0].cool.flow, R1.rooms[0].cool.total / (AIR.rhoCp * Loads.DEFAULTS.supplyCool), 1e-12),
+      `${R0.cool.total.toFixed(0)} W -> ${R1.cool.total.toFixed(0)} W of heat, ${(R1.cool.latent - R0.cool.latent).toFixed(0)} W more as moisture`);
+    const own = rep(mk({ use: { kind: 'office', people: 10, lights: 1.2, plugs: 0 } })).inside, set = rep(mk({ use: { kind: 'set' } })).inside, wh = rep(mk({ use: { kind: 'warehouse' } })).inside, cls = rep(mk({ use: { kind: 'classroom' } })).inside;
+    check('figures typed over the usual ones are used; "figures I set" starts at nothing; a warehouse has no usual head count; classrooms take 35 for each 1,000 sq ft',
+      own.count === 4 && near(own.lights, 1.2 * ft2, 1e-9) && own.plugs === 0 && own.own.people && own.own.plugs && set.count === 0 && set.lights === 0 && set.plugs === 0 && set.on
+      && wh.count === 0 && near(wh.lights, 0.45 * ft2, 1e-9) && cls.count === 12 && near(cls.lights, 0.72 * ft2, 1e-9));
+  }
+  // what is drawn as well
+  {
+    const drawn = (s) => { S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'appliance', 9, 4, 0, { power: 400 }); };
+    const d0 = rep(mk({}, drawn)), add = rep(mk({ use: { kind: 'office' } }, drawn)), skip = rep(mk({ use: { kind: 'office', drawn: 'skip' } }, drawn)), bare = rep(mk({ use: { kind: 'office' } }));
+    check('people and equipment drawn in the layout are counted on top of the figures by the floor area, with a note saying so; set to be left out, only the figures count',
+      near(d0.cool.people, one.power, 1e-9) && near(d0.cool.equipment, 400, 1e-9) && near(add.cool.people, one.power + 150, 1e-9) && near(add.cool.equipment, 400 + ft2, 1e-9) && add.notes.some((n) => /are drawn in the layout as well/.test(n))
+      && near(skip.cool.people, 150, 1e-9) && near(skip.cool.equipment, ft2, 1e-9) && near(skip.cool.latent, bare.cool.latent, 1e-9) && !skip.notes.some((n) => /drawn in the layout as well/.test(n)) && skip.inside.skip && near(skip.inside.drawn.equipment, 400, 1e-9)
+      && !d0.notes.some((n) => /drawn in the layout as well/.test(n)),
+      `${d0.cool.people.toFixed(0)} + 150 W of people, ${add.cool.equipment.toFixed(0)} W of equipment`);
+  }
+  // the hours
+  {
+    const U = (o) => Loads.cleanDesign({ use: o }).use, week = (u) => { let n = 0; for (let d = 1; d <= 7; d++) for (let h = 0; h < 24; h++) if (Loads.occupied(u, d, h + 0.5)) n++; return n; };
+    const off = U({ hours: 'office' }), home = U({ hours: 'home' }), night = U({ hours: 'set', from: 22, to: 6, days: 6 });
+    check('offices: in at half past eight on a Monday, not at half past seven, not at half past six in the evening, not on a Saturday; the year starts on a Monday',
+      Loads.occupied(off, 1, 8.5) && !Loads.occupied(off, 1, 7.5) && Loads.occupied(off, 1, 17.5) && !Loads.occupied(off, 1, 18.5) && Loads.occupied(off, 5, 12.5) && !Loads.occupied(off, 6, 12.5) && !Loads.occupied(off, 7, 12.5) && Loads.occupied(off, 8, 12.5) && Loads.occupied(off, 365, 12.5));
+    check('hours in a week: offices 50, a school 40, shops 84, two shifts 80, all the time 168; a home is the other way round (everyone out for 45); hours that run past midnight',
+      week(off) === 50 && week(U({ hours: 'school' })) === 40 && week(U({ hours: 'shop' })) === 84 && week(U({ hours: 'shifts' })) === 80 && week(U({})) === 168 && week(home) === 123 && !Loads.occupied(home, 2, 12.5) && Loads.occupied(home, 2, 20.5) && Loads.occupied(home, 6, 12.5)
+      && week(night) === 48 && Loads.occupied(night, 1, 23.5) && Loads.occupied(night, 1, 2.5) && !Loads.occupied(night, 1, 12.5) && !Loads.occupied(night, 7, 23.5) && week(U({ hours: 'set', from: 9, to: 17, days: 7 })) === 56);
+    const back = U({ hours: 'office', back: true }), s = (d, h) => Loads.settings(back, 21, 24, d, h);
+    check('a setback: the two settings while people are in and for the two hours before they come; the setback temperatures the rest of the time; never with "all the time"',
+      s(1, 12.5).heat === 21 && !s(1, 12.5).back && s(1, 5.5).back && s(1, 5.5).heat === 15.5556 && s(1, 5.5).cool === 29.4444 && !s(1, 6.5).back && !s(1, 7.5).back && s(1, 18.5).back && s(5, 23.5).back && s(7, 21.5).back && s(7, 23.5).back && s(365, 23.5).back
+      && !Loads.settings(U({ hours: 'office' }), 21, 24, 1, 3.5).back && !Loads.settings(U({ back: true }), 21, 24, 1, 3.5).back && Loads.settings(U({ hours: 'office', back: true, backHeat: 25 }), 21, 24, 1, 3.5).heat === 21 && Loads.LEAD === 2);
+  }
+  // the year: the same cold hour throughout, electric heat that always keeps up
+  const year = (fn) => {
+    const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+    for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { const x = fn(d, h); wx.t.push(x.t); wx.dew.push(x.t - 30); wx.wind.push(3); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+    return wx;
+  };
+  {
+    const cold = year(() => ({ t: 0 })), heater = (s) => S.addDevice(s, 'baseboard', 4, 4, 0, { power: 9000 });
+    const run = (use, more, env, extra) => { const m = mk(Object.assign({ use, price: 0.2 }, extra || {}), (s) => { heater(s); if (more) more(s); }, env); return { r: Season.season(m.scene, m.sim, m.scene.design, cold, {}), m }; };
+    const lights = 0.64 * ft2, plugs = ft2, all = 150 + lights + plugs, r0 = run({}).r, r1 = run({ kind: 'office' }).r, r2 = run({ kind: 'office', hours: 'office' }).r;
+    const empty = 8760 - 2610, lit = (lights + plugs) * (2610 + 0.2 * empty) / 1000;
+    check('offices all the time: the heat needed over the year falls by what the people, lights and plugs give, hour after hour',
+      near(r0.heat.need - r1.heat.need, all * 8.76, 1e-6) && r1.use.occupied === 8760 && near(r1.use.lights, (lights + plugs) * 8.76, 1e-9) && near(r1.use.costLights, 0.2 * (lights + plugs) * 8.76, 1e-9) && r0.use.lights === 0 && r0.use.kind === 'drawn' && r1.heat.short === 0,
+      `${r0.heat.need.toFixed(0)} -> ${r1.heat.need.toFixed(0)} kWh (${(all * 8.76).toFixed(0)} from ${all.toFixed(0)} W)`);
+    check('on office hours: 261 weekdays of ten hours is 2,610 hours with the people in and everything on; a fifth of the lights and plugs stays on for the other 6,150',
+      r2.use.occupied === 2610 && near(r2.use.lights, lit, 1e-9) && near(r0.heat.need - r2.heat.need, 150 * 2.61 + lit, 1e-6) && near(r2.use.people, 150 * 2.61, 1e-9) && near(r2.use.costLights, 0.2 * lit, 1e-9) && r2.use.setBack === 0 && !r2.use.back,
+      `${r2.use.lights.toFixed(0)} kWh of lights and plugs; heat needed ${r2.heat.need.toFixed(0)} kWh`);
+    const idle = run({ kind: 'office', hours: 'office', idle: 0.5 }).r;
+    check('with half of them left on when it is empty, that share is the half', near(idle.use.lights, (lights + plugs) * (2610 + 0.5 * empty) / 1000, 1e-9));
+    // people drawn follow the hours too; equipment drawn stays on
+    const d1 = run({}, (s) => { S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'appliance', 9, 4, 0, { power: 400 }); }).r, d2 = run({ hours: 'office' }, (s) => { S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'appliance', 9, 4, 0, { power: 400 }); }).r;
+    check('a person drawn in the layout is there for the occupied hours only; equipment drawn runs all the time',
+      near(d2.heat.need - d1.heat.need, one.power * empty / 1000, 1e-6) && near(r0.heat.need - d1.heat.need, (one.power + 400) * 8.76, 1e-6) && near(d1.equipment, 400 * 8.76, 1e-9) && near(d2.equipment, 400 * 8.76, 1e-9),
+      `${(d2.heat.need - d1.heat.need).toFixed(0)} kWh more to heat without the person for ${empty} hours`);
+    // ventilation air that runs only while it is occupied
+    const q = 0.05, vent = { kind: 'set', flow: q }, v1 = run({ hours: 'office' }, null, null, { vent }).r, v2 = run({ hours: 'office', air: 'occupied' }, null, null, { vent }).r, v3 = run({ air: 'occupied' }, null, null, { vent }).r;
+    const dT = Loads.DEFAULTS.heat.tin - 0;
+    check('ventilation air that runs only while the building is occupied: the heat to warm it is spared for the empty hours; with "all the time" there are none',
+      near(v1.heat.need - v2.heat.need, AIR.rhoCp * q * dT * empty / 1000, 1e-6) && v2.use.ventOff && !v1.use.ventOff && !v3.use.ventOff && near(v3.heat.need, run({}, null, null, { vent }).r.heat.need, 1e-9),
+      `${(v1.heat.need - v2.heat.need).toFixed(0)} kWh spared (${(AIR.rhoCp * q * dT).toFixed(0)} W for ${empty} h)`);
+    // a setback, in a building that holds almost no heat: each hour is held at that hour's setting
+    {
+      const light = { mass: 'none' }, use = { kind: 'office', hours: 'office', back: true, backHeat: 12 }, sb = run(use, null, light), flat = run({ kind: 'office', hours: 'office' }, null, light).r;
+      const sh = Loads.shell(sb.m.scene, sb.m.sim, sb.m.scene.design), Th = Loads.DEFAULTS.heat.tin, U = sh.design.use;
+      let hand = 0, backHours = 0;
+      for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) {
+        const occ = Loads.occupied(U, d, h + 0.5), set = Loads.settings(U, Th, 99, d, h + 0.5), t = set.heat, G = occ ? all : 0.2 * (lights + plugs);
+        hand += Math.max(0, Loads.shellLoss(sh, t - 0, 3).total * (t - 0) - G); if (set.back) backHours++;
+      }
+      check('a setback to 12 C in a building that holds almost no heat: the year\'s heating is each hour\'s loss at that hour\'s setting, less what is on (within 1%); the hours set back are all but the occupied ones and the two before',
+        near(sb.r.heat.need, hand / 1000, 0.01) && sb.r.heat.need < 0.75 * flat.heat.need && sb.r.use.setBack === backHours && backHours === 8760 - 2610 - 2 * 261 && sb.r.use.back && sb.r.use.backHeat === 12 && sb.r.heatTo === Th,
+        `${sb.r.heat.need.toFixed(0)} kWh (by hand ${(hand / 1000).toFixed(0)}); ${flat.heat.need.toFixed(0)} without the setback; ${backHours} hours set back`);
+      const same = run({ kind: 'office', hours: 'office', back: true, backHeat: 30, backCool: 15 }, null, light).r;
+      check('a setback no lower than the setting changes nothing', near(same.heat.need, flat.heat.need, 1e-9) && near(same.heat.elec, flat.heat.elec, 1e-9) && same.use.backHeat === Th);
+    }
+    // the hours it takes to come back are not hours it falls short; hours it is short while people are in are
+    {
+      const use = { kind: 'office', hours: 'office', back: true }, big = run(use).r;
+      const small = (() => { const m = mk({ use, price: 0.2 }, (s) => S.addDevice(s, 'baseboard', 4, 4, 0, { power: 2300 })); return Season.season(m.scene, m.sim, m.scene.design, cold, {}); })();
+      const steady = (() => { const m = mk({ use: { kind: 'office', hours: 'office' }, price: 0.2 }, (s) => S.addDevice(s, 'baseboard', 4, 4, 0, { power: 2300 })); return Season.season(m.scene, m.sim, m.scene.design, cold, {}); })();
+      check('with a setback, heat that can hold the setting and climbs back in the two hours before people come is never short; heat that holds it but takes longer to climb back is short only for the hours people are in',
+        big.heat.short === 0 && big.heat.lowest === Loads.DEFAULTS.heat.tin && big.heat.need < r2.heat.need && steady.heat.short === 0 && small.heat.short > 50 && small.heat.short < 2610 && small.heat.lowest < Loads.DEFAULTS.heat.tin && small.heat.lowest > 15.5,
+        `9 kW: ${big.heat.short.toFixed(0)} h short; 2.3 kW: ${small.heat.short.toFixed(0)} h short while people are in, as low as ${small.heat.lowest.toFixed(1)} C (it holds the setting with no setback: ${steady.heat.short.toFixed(0)} h)`);
+    }
+  }
+  // the other places that count them
+  {
+    const a = mk({}), b = mk({ use: { kind: 'office', hours: 'office', back: true } }), c = mk({ use: { kind: 'office', lights: 1, hours: 'office' } });
+    const d = Cmp.differences(a.scene, b.scene).map((x) => x.text), d2 = Cmp.differences(b.scene, c.scene).map((x) => x.text);
+    const A = Cmp.figures(a.scene, a.sim, null), B = Cmp.figures(b.scene, b.sim, null), row = Cmp.rows(A, B)[1].rows.find((r) => r.label === 'People, lights and equipment');
+    check('two versions side by side: the people, lights and plugs are in the summer row, and what is different says the use, the hours and the setback',
+      !!row && row.a === 0 && near(row.b, 150 + 0.64 * ft2 + ft2, 1e-9) && d.length === 2 && d[0] === 'People, lights and plugs: ' + Loads.USE.drawn.label + ' → Offices' && d[1] === 'Occupied: All the time → Offices: weekdays, 8 to 6'
+      && d2.length === 2 && d2[0] === 'People, lights and plugs by the floor area: the figures' && d2[1] === 'The temperatures are no longer set back while it is empty', d.concat(d2).join(' | '));
+    const line = Z.loadLine(b.scene, b.sim, b.scene.design), line0 = Z.loadLine(a.scene, a.sim, a.scene.design);
+    const cells = (l) => l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((c) => c.replace(/^"|"$/g, '')), csv = Loads.csv(rep(b), false).split('\r\n'), head = cells(csv[0]);
+    check('choosing the equipment counts them in the heat the building makes itself; the spreadsheet has a column for the lights',
+      near(line.gains, 150 + 0.64 * ft2 + ft2, 1e-9) && line0.gains === 0 && line.tfree < line0.tfree && head.includes('Cooling: Lights, W') && csv.slice(0, 4).every((l) => cells(l).length === head.length)
+      && +cells(csv[3])[head.indexOf('Cooling: Lights, W')] === Math.round(0.64 * ft2) && cells(csv[3])[0] === 'Whole building',
+      `it holds itself down to ${line.tfree.toFixed(1)} C outdoors (${line0.tfree.toFixed(1)} C with nothing on)`);
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

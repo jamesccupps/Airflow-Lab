@@ -184,6 +184,18 @@ reading; the **Guide** button explains the rest.
   between the two in words. Type what the change costs and it works out the
   years of savings that pay it back. One button switches between the two, and
   the kept version is saved with the file.
+- **People, lights and plugs by the floor area.** For a building whose people
+  and lights are not drawn one by one, choose what it is used for (offices,
+  classrooms, shops, a warehouse, or figures you set): so many people for
+  each 1,000 sq ft and so many watts of lights and plugs per sq ft, shared out
+  to the rooms and counted in the summer loads. The figures to begin with are
+  usual ones and any of them can be typed over.
+- **The hours the building is occupied.** Choose them (offices on weekdays,
+  shops every day, a home that is empty on weekdays, or hours you set) and the
+  year counts the people only while they are there, with a share of the lights
+  and plugs left on when it is empty. The temperatures can be **set back**
+  while it is empty (they go back two hours before people come), and the
+  ventilation air can run only while it is occupied.
 - **Shops and warehouses.** A group of things for commercial buildings: a
   **rooftop unit** that brings in outdoor air and has an economizer (while it
   is cool enough outdoors it cools with outdoor air, and the compressor only
@@ -238,7 +250,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-510 checks run on every change (`npm test`), among them the energy books of a
+529 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

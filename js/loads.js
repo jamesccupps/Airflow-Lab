@@ -55,6 +55,50 @@
     units: { label: 'What the equipment drawn brings in' },
     set: { label: 'An amount I set' },
   };
+  // People, lights and plug-in equipment by the floor area, for a building whose people and lights are not drawn
+  // one by one. In the units they are published in: people for each 1000 sq ft (the head counts of ASHRAE 62.1,
+  // as for the ventilation air above; it gives none for a warehouse), lights in W per sq ft (the whole-building
+  // allowances of ASHRAE 90.1-2019), plugs in W per sq ft (offices: the medium office of Wilkins and Hosni, the
+  // long-used 1 W per sq ft; the others are round starting figures, not a standard's). Every one can be typed over.
+  // A person gives what the Person in the drawing gives (S.DEVICES.person: heat, and moisture).
+  const USE = {
+    drawn: { label: 'As drawn: the people and equipment in the layout' },
+    office: { label: 'Offices', people: 5, lights: 0.64, plugs: 1 },
+    classroom: { label: 'Classrooms', people: 35, lights: 0.72, plugs: 0.5 },
+    shop: { label: 'Shops', people: 15, lights: 0.84, plugs: 0.5 },
+    warehouse: { label: 'A warehouse', people: 0, lights: 0.45, plugs: 0.2 },
+    set: { label: 'Figures I set', people: 0, lights: 0, plugs: 0 },
+  };
+  // When the building is occupied, for the year's sum (the design days take it as full). from and to are hours of
+  // the day; days: 5 is Monday to Friday, 6 adds Saturday, 7 is every day. away: the hours are when everyone is
+  // out (a home). The year is taken to start on a Monday: a weather file's year is put together from months of
+  // different years, so its own weekdays mean nothing.
+  const HOURS = {
+    always: { label: 'All the time' },
+    home: { label: 'A home: everyone out on weekdays, 8 to 5', from: 8, to: 17, days: 5, away: true },
+    office: { label: 'Offices: weekdays, 8 to 6', from: 8, to: 18, days: 5 },
+    school: { label: 'A school: weekdays, 8 to 4', from: 8, to: 16, days: 5 },
+    shop: { label: 'Shops: every day, 9 to 9', from: 9, to: 21, days: 7 },
+    shifts: { label: 'Two shifts: weekdays, 6 in the morning to 10 at night', from: 6, to: 22, days: 5 },
+    set: { label: 'Hours I set' },
+  };
+  const LEAD = 2;      // hours before people come that the temperatures go back from their setback
+  // Is the building occupied? day: the day of the year, 1 to 365; hour: of the day, 0 to 24 (8.5 is half past eight).
+  function occupied(use, day, hour) {
+    const h = HOURS[use.hours] || HOURS.always;
+    if (use.hours === 'always' || !HOURS[use.hours]) return true;
+    const from = use.hours === 'set' ? use.from : h.from, to = use.hours === 'set' ? use.to : h.to, days = use.hours === 'set' ? use.days : h.days;
+    const weekday = ((Math.round(day) - 1) % 7 + 7) % 7;      // 0 is Monday
+    const within = weekday < days && (from < to ? hour >= from && hour < to : hour >= from || hour < to);      // (past midnight when it ends before it starts)
+    return h.away ? !within : within;
+  }
+  // The temperatures held this hour: the two settings, or the setback ones while it is empty and will stay empty
+  // for the next LEAD hours.
+  function settings(use, Th, Tc, day, hour) {
+    if (!use.back || use.hours === 'always') return { heat: Th, cool: Tc, back: false };
+    for (let k = 0; k <= LEAD; k++) { const h = hour + k, d = day + Math.floor(h / 24); if (occupied(use, d > 365 ? d - 365 : d, h % 24)) return { heat: Th, cool: Tc, back: false }; }
+    return { heat: Math.min(Th, use.backHeat), cool: Math.max(Tc, use.backCool), back: true };
+  }
   // How it comes in: straight from outdoors, or past the air going out, which hands over part of its heat (HRV)
   // and, with an ERV, part of its moisture too.
   const VENT_VIA = {
@@ -65,7 +109,7 @@
   const num = (v, d, lo, hi) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.max(lo, Math.min(hi, +v)) : d);
   function cleanDesign(d) {
     d = d && typeof d === 'object' ? d : {};
-    const h = d.heat || {}, c = d.cool || {}, v = d.vent || {}, D = DEFAULTS;
+    const h = d.heat || {}, c = d.cool || {}, v = d.vent || {}, u = d.use || {}, D = DEFAULTS;
     return {
       heat: { tout: num(h.tout, D.heat.tout, -60, 30), tin: num(h.tin, D.heat.tin, 0, 35), wind: num(h.wind, D.heat.wind, 0, 20) },
       cool: {
@@ -78,6 +122,15 @@
       price: num(d.price, DEFAULTS.price, 0, 10),                            // of electricity, for each kWh (the season's sum)
       gasPrice: num(d.gasPrice, DEFAULTS.gasPrice, 0, 50),                   // of gas, for each therm
       mild: d.mild === 'shut' ? 'shut' : 'open',                             // on a mild day: windows opened (no cooling counted), or everything shut
+      // People, lights and plugs by the floor area (kind: a key of USE; people for each 1000 sq ft, lights and plugs in W per sq ft: null is the usual
+      // figure for that use; drawn: the people and equipment in the drawing are counted too, or left out), and when the building is occupied (hours: a
+      // key of HOURS; from, to and days for hours that are set; idle: the share of lights and plugs left on when it is empty; back: the temperatures
+      // are set back while it is empty, to backHeat and backCool; air: the ventilation air runs all the time, or only while it is occupied).
+      use: {
+        kind: USE[u.kind] ? u.kind : 'drawn', people: num(u.people, null, 0, 500), lights: num(u.lights, null, 0, 20), plugs: num(u.plugs, null, 0, 50), drawn: u.drawn === 'skip' ? 'skip' : 'add',
+        hours: HOURS[u.hours] ? u.hours : 'always', from: num(u.from, 8, 0, 23), to: num(u.to, 18, 0, 24), days: +u.days === 6 || +u.days === 7 ? +u.days : 5,
+        idle: num(u.idle, 0.2, 0, 1), back: u.back === true, backHeat: num(u.backHeat, 15.5556, 0, 30), backCool: num(u.backCool, 29.4444, 15, 45), air: u.air === 'occupied' ? 'occupied' : 'always',
+      },
     };
   }
 
@@ -94,6 +147,22 @@
     const flow = v.kind === 'set' ? v.flow : v.kind === 'units' ? units : forPeople + forFloor;
     return { units, kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area,
       forPeople, forFloor, flow, via: v.via, keepHeat: via.heat && flow > 0 ? v.keep : 0, keepMoist: via.moist && flow > 0 ? via.moist : 0 };
+  }
+
+  // The people, lights and plugs counted by the floor area, for the whole building: how many people (whole ones),
+  // the heat and moisture they give, the watts of lights and plugs. drawn: what the drawing itself has switched on
+  // (it is counted too, unless set to be left out). rooms as takeoff gives them.
+  function inside(rooms, D) {
+    const u = D.use, def = USE[u.kind] || USE.drawn, on = u.kind !== 'drawn', area = rooms.reduce((a, r) => a + r.area, 0), ft2 = area / FT2;
+    const density = on ? (u.people != null ? u.people : def.people) : 0, lightsBy = on ? (u.lights != null ? u.lights : def.lights) : 0, plugsBy = on ? (u.plugs != null ? u.plugs : def.plugs) : 0;
+    const count = density > 0 && area > 0 ? Math.max(1, Math.round(density * ft2 / 1000)) : 0, one = S.DEVICES.person.defaults;
+    const drawn = { people: rooms.reduce((a, r) => a + r.people, 0), water: rooms.reduce((a, r) => a + r.peopleWater, 0), equipment: rooms.reduce((a, r) => a + r.equipment, 0) };
+    return {
+      kind: on ? u.kind : 'drawn', label: def.label, on, area, density, lightsBy, plugsBy, usual: { people: def.people || 0, lights: def.lights || 0, plugs: def.plugs || 0 },
+      own: { people: on && u.people != null, lights: on && u.lights != null, plugs: on && u.plugs != null },
+      count, people: count * one.power, water: count * one.moist, lights: lightsBy * ft2, plugs: plugsBy * ft2,
+      drawn, skip: on && u.drawn === 'skip',
+    };
   }
 
   // a room's name, or its number where it has none
@@ -167,6 +236,8 @@
     const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
     // outdoor air for ventilation: shared out to the rooms by their floor area, and counted on top of the leaks
     const vent = ventilation(rooms, D, sim), floorAll = vent.area;
+    // people, lights and plugs by the floor area: shared out the same way, on top of what is drawn (or in its place)
+    const ins = inside(rooms, D), keepDrawn = ins.skip ? 0 : 1;
     const one = (season) => {
       const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
       const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
@@ -177,7 +248,7 @@
       const wOut = heating ? 0 : psy.wFromRh(d.tout, d.rhOut / 100), wIn = heating ? 0 : psy.wFromRh(d.tin, d.rhIn / 100);
       const ground = floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null;
       return rooms.map((rm) => {
-        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, equipment: 0, latent: 0 };
+        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
           const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
           L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
@@ -191,17 +262,18 @@
         L.ventFlow = floorAll > 0 ? vent.flow * rm.area / floorAll : 0;
         L.vent = AIR.rhoCp * L.ventFlow * dT * (1 - vent.keepHeat);
         if (!heating) {
-          L.people = rm.people; L.equipment = rm.equipment;
-          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + rm.peopleWater * psy.L_VAP
+          const part = floorAll > 0 ? rm.area / floorAll : 0;
+          L.people = rm.people * keepDrawn + ins.people * part; L.lights = ins.lights * part; L.equipment = rm.equipment * keepDrawn + ins.plugs * part;
+          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + (rm.peopleWater * keepDrawn + ins.water * part) * psy.L_VAP
             + Math.max(0, AIR.rho * L.ventFlow * (wOut - wIn) * psy.L_VAP) * (1 - vent.keepMoist);
         }
-        L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.vent + L.sunGlass + L.sunWalls + L.people + L.equipment;
+        L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.vent + L.sunGlass + L.sunWalls + L.people + L.lights + L.equipment;
         L.flow = L.total > 0 ? L.total / (AIR.rhoCp * (heating ? DEFAULTS.supplyHeat : DEFAULTS.supplyCool)) : 0;      // m3/s of supply air that would carry it
         return L;
       });
     };
     const heat = one('heat'), cool = one('cool');
-    const KEYS = ['walls', 'windows', 'doors', 'ceiling', 'floor', 'leaks', 'vent', 'sunGlass', 'sunWalls', 'people', 'equipment', 'latent', 'total', 'flow', 'leakFlow', 'ventFlow'];
+    const KEYS = ['walls', 'windows', 'doors', 'ceiling', 'floor', 'leaks', 'vent', 'sunGlass', 'sunWalls', 'people', 'lights', 'equipment', 'latent', 'total', 'flow', 'leakFlow', 'ventFlow'];
     const sum = (list) => { const t = {}; for (const k of KEYS) t[k] = list.reduce((a, x) => a + (x[k] || 0), 0); return t; };
     const out = rooms.map((rm, i) => {
       const units = rm.units.map((d) => { const m = unitMost(d, D); return { id: d.id, label: S.defOf(d).label, heat: m[0], cool: m[1], ducted: d.kind === 'ahu' }; });
@@ -213,10 +285,11 @@
     if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
     if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
     if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
+    if (ins.on && !ins.skip && (ins.drawn.people > 0 || ins.drawn.equipment > 0)) notes.push('People or equipment are drawn in the layout as well, and are counted on top of the figures by the floor area: set them to be left out (above) if those figures already cover them.');
     if (uCeil > 0 && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
-      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent,
+      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent, inside: ins,
       supplyHeat: DEFAULTS.supplyHeat, supplyCool: DEFAULTS.supplyCool,
     };
   }
@@ -246,22 +319,27 @@
       people += rm.people; peopleWater += rm.peopleWater; equipment += rm.equipment;
       for (const d of rm.units) units.push(d);
     }
+    // by the floor area: kept apart from what is drawn, since the year's sum runs them by the hours the building is occupied
+    const ins = inside(rooms, D);
+    if (ins.skip) { people = 0; peopleWater = 0; equipment = 0; }
     let store = AIR.rhoCp * volume;
     if (sim.massC && sim.roomOf) { const cell = sim.dx * sim.dx * scene.depth; for (let c = 0; c < sim.massC.length; c++) if (sim.roomOf[c] >= 0 && sim.massC[c] > 0) store += sim.massC[c] * cell; }
     return {
       design: D, faces, still: uCeil * area + (floor.edge ? floor.edge * outside : S.floorU(floor) * area), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
       viaFloor: floor.air ? 1 - floor.air * (1 - floor.share) : 1, ground: floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null,
       vent: ventilation(rooms, D, sim), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
+      byArea: { people: ins.people, water: ins.water, lights: ins.lights, plugs: ins.plugs }, inside: ins,
     };
   }
   // What the shell passes for each degree between indoors and outdoors, W/K, with this wind and this many degrees
   // between them (the air leaks go by both). ua: through walls, glass, doors, ceiling and floor; leakFlow: m3/s.
-  function shellLoss(sh, dT, wind) {
+  // ventShare: the share of the ventilation air that runs (1 when left out; 0 for an hour it is off).
+  function shellLoss(sh, dT, wind, ventShare) {
     const ho = FILM_STILL + FILM_PER_SPEED * wind;
     let ua = sh.still;
     for (const f of sh.faces) ua += f.area / (1 / FILM_STILL + f.r + 1 / ho);
     const natural = S.leakFlow(sh.ela, dT, wind), q = Math.sqrt(natural * natural + sh.fans * sh.fans);
-    const leaks = AIR.rhoCp * q * sh.viaFloor, vent = AIR.rhoCp * sh.vent.flow * (1 - sh.vent.keepHeat);
+    const leaks = AIR.rhoCp * q * sh.viaFloor, vent = AIR.rhoCp * sh.vent.flow * (1 - sh.vent.keepHeat) * (ventShare == null ? 1 : ventShare);
     return { ua, leakFlow: q, leaks, vent, total: ua + leaks + vent };
   }
   // The sun's heat that reaches indoors, W. direct: its strength on a face square to it, coming from `from`
@@ -284,7 +362,7 @@
   function csv(rep, us) {
     const k = us ? 3.412142 : 1, u = us ? 'BTU/h' : 'W', a = us ? 10.7639 : 1, au = us ? 'sq ft' : 'm2', f = us ? 2118.88 : 1000, fu = us ? 'CFM' : 'L/s';
     const cols = [['walls', 'Walls'], ['windows', 'Windows'], ['doors', 'Doors'], ['ceiling', 'Ceiling'], ['floor', 'Floor'], ['leaks', 'Air leaks'], ['vent', 'Ventilation air']];
-    const extra = [['sunGlass', 'Sun through glass'], ['sunWalls', 'Sun on walls'], ['people', 'People'], ['equipment', 'Equipment']];
+    const extra = [['sunGlass', 'Sun through glass'], ['sunWalls', 'Sun on walls'], ['people', 'People'], ['lights', 'Lights'], ['equipment', 'Equipment']];
     const head = ['Room', 'Floor area, ' + au].concat(cols.map((c) => 'Heating: ' + c[1] + ', ' + u), ['Heating load, ' + u, 'Heating air, ' + fu],
       cols.concat(extra).map((c) => 'Cooling: ' + c[1] + ', ' + u), ['Cooling load (sensible), ' + u, 'Cooling moisture (latent), ' + u, 'Cooling air, ' + fu]);
     const row = (name, area, h, c) => [name, (area * a).toFixed(0)].concat(cols.map((x) => Math.round(h[x[0]] * k)), [Math.round(h.total * k), Math.round(h.flow * f)],
@@ -293,5 +371,5 @@
     return [head].concat(rep.rooms.map((r) => row(r.name, r.area, r.heat, r.cool)), [row('Whole building', rep.area, rep.heat, rep.cool)]).map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
   }
 
-  return { DEFAULTS, VENT, VENT_VIA, cleanDesign, ventilation, roomName, takeoff, report, csv, unitMost, shell, shellLoss, shellSun };
+  return { DEFAULTS, VENT, VENT_VIA, USE, HOURS, LEAD, cleanDesign, ventilation, inside, occupied, settings, roomName, takeoff, report, csv, unitMost, shell, shellLoss, shellSun };
 });

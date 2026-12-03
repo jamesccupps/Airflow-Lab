@@ -2233,7 +2233,7 @@
     const money = (v) => '$' + (v < 99.995 ? v.toFixed(2) : commas(v)), hours = (h) => (h < 0.5 ? '0' : commas(h));
     const per = (heat, elec) => (elec > 0.05 ? (heat / elec).toFixed(2) : '–');
     const p0 = el('p', 'small', 'The weather file for ' + r.place + ', hour by hour through its year (' + commas(r.hours) + ' hours, ' + fmt.temp(r.meanOut, 0) + ' outdoors on average): what the building needs to stay between '
-      + fmt.temp(r.heatTo, 0) + ' and ' + fmt.temp(r.coolTo, 0) + ' (the indoor temperatures of the two design days above), and what the heating and cooling in the layout draw to give it.');
+      + fmt.temp(r.heatTo, 0) + ' and ' + fmt.temp(r.coolTo, 0) + ' (the indoor temperatures of the two design days above' + (r.use.back ? '; between ' + fmt.temp(r.use.backHeat, 0) + ' and ' + fmt.temp(r.use.backCool, 0) + ' while it is empty' : '') + '), and what the heating and cooling in the layout draw to give it.');
     body.append(p0);
     const dy = el('div', 'loads-design'); body.append(dy);
     numField(dy, { label: 'Electricity, for each kWh', unit: '$', step: 0.01, digits: 3, value: D.price, min: 0, max: 10, onChange: (v, final) => { if (final) { const d = Loads.cleanDesign(sc.design); d.price = v; sc.design = d; commit(); } } }).querySelector('input').dataset.k = 'price';
@@ -2269,6 +2269,8 @@
       p.textContent = t; body.append(p);
     }
     const notes = [], P = r.plant, plural = (n, one, many) => (n === 1 ? one : many);
+    if (r.use.hours !== 'always') notes.push('The building is occupied for ' + commas(r.use.occupied) + ' of the ' + commas(r.hours) + ' hours (People, lights and plugs, above)' + (r.use.back ? ', and its temperatures are set back for ' + commas(r.use.setBack) + ' of them' : '') + '.' + (r.use.ventOff ? ' The ventilation air runs only while it is occupied.' : ''));
+    if (r.use.lights > 0.5) notes.push('The lights and plugs counted by the floor area use ' + commas(r.use.lights) + ' kWh a year on those hours (' + money(r.use.costLights) + '). That is not in the sums above, but its heat is: it helps in winter and adds to the cooling in summer.');
     if (r.mild && r.aired >= 0.5) notes.push('On ' + commas(r.aired) + ' hours of the year the rooms would get warmer than ' + fmt.temp(r.coolTo, 0) + ' while it is under ' + fmt.temp(r.airingBelow, 0) + ' outdoors. The windows are taken to be opened then, so no cooling is counted for those hours.');
     if (!P.canHeat && H.need > 0.5) notes.push('No heat pump, gas heat or electric heat in the layout heats it, so no heating is counted: the rooms would be under ' + fmt.temp(r.heatTo, 0) + ' for ' + commas(H.short) + ' hours of the year and fall as low as ' + fmt.temp(H.lowest, 0) + '.');
     else if (H.short >= 0.5) notes.push('The heating cannot keep up for ' + commas(H.short) + ' ' + plural(Math.round(H.short), 'hour', 'hours') + ' of the year: the rooms slip as low as ' + fmt.temp(H.lowest, 0) + '.');
@@ -2290,7 +2292,8 @@
     body.append(el('p', 'small', 'How the year is worked out: the building is the same shell as in the tables above, with the sun where it stands each hour and the heat of the people and equipment that are switched on. Indoors is one temperature that holds the heat of the rooms\' air and of what is in them'
       + (r.holds > 0 ? ' (this building holds its heat for about ' + (r.holds < 10 ? r.holds.toFixed(1) : Math.round(r.holds)) + ' hours)' : '') + ': it drifts between the two settings and is held at them, so a sunny afternoon carries into the evening. '
       + 'A heat pump counts for heating and for cooling, whichever it is set to now. The heat pumps give what is needed first, then gas heat (four fifths of the gas burned reaches the rooms), and electric heat makes up the rest; a heat pump\'s electricity is what its data sheet says for what it is asked to give that hour at that outdoor temperature, with its turndown and its turns on and off. '
-      + 'Left out: defrosting, fans, shade, sun on the roof, rooms at different temperatures, and people coming and going (what is switched on in the layout is on all year). Set it beside a real bill before trusting the dollars.'));
+      + 'People, and the lights and plugs counted by the floor area, follow the hours the building is occupied; equipment drawn in the layout is on all year. '
+      + 'Left out: defrosting, fans, shade, sun on the roof, rooms at different temperatures, holidays, and how full the building is from hour to hour. Set it beside a real bill before trusting the dollars.'));
   }
 
   // --- two versions side by side: a layout that was kept, set against the layout as it is (compare.js) ---
@@ -2534,6 +2537,66 @@
       }
       body.append(p);
     }
+    // people, lights and plugs by the floor area, and the hours the building is occupied
+    {
+      const I = rep.inside, U = D.use, usu = us(), setU = (key, v) => { const d = Loads.cleanDesign(sc.design); d.use[key] = v; sc.design = d; commit(); };
+      const key = (row, k) => { (row.querySelector('select') || row.querySelector('input')).dataset.k = k; return row; };
+      body.append(el('h2', null, 'People, lights and plugs'));
+      const du = el('div', 'loads-design'); body.append(du);
+      key(selectField(du, { label: 'Counted', wide: true, value: U.kind, options: Object.keys(Loads.USE).map((k) => [k, Loads.USE[k].label]),
+        onChange: (v) => { const d = Loads.cleanDesign(sc.design); d.use.kind = v; d.use.people = null; d.use.lights = null; d.use.plugs = null; sc.design = d; commit(); } }), 'usekind');
+      if (I.on) {
+        // (kept in the units they are published in: people for each 1000 sq ft, watts per sq ft)
+        const perHead = usu ? { unit: '', to: (v) => v, from: (v) => v, step: 1, d: 1 } : { unit: '', to: (v) => v * 1.07639, from: (v) => v / 1.07639, step: 1, d: 1 };
+        const perArea = usu ? { unit: 'W/ft²', to: (v) => v, from: (v) => v, step: 0.05, d: 2 } : { unit: 'W/m²', to: (v) => v * 10.7639, from: (v) => v / 10.7639, step: 0.5, d: 1 };
+        key(numField(du, { label: usu ? 'People for each 1,000 sq ft' : 'People for each 100 m²', conv: perHead, value: I.density, min: 0, max: 500, onChange: (v, final) => { if (final) setU('people', v); } }), 'usepeople');
+        key(numField(du, { label: 'Lights', conv: perArea, value: I.lightsBy, min: 0, max: 20, onChange: (v, final) => { if (final) setU('lights', v); } }), 'uselights');
+        key(numField(du, { label: 'Plugs', conv: perArea, value: I.plugsBy, min: 0, max: 50, onChange: (v, final) => { if (final) setU('plugs', v); } }), 'useplugs');
+        if (I.drawn.people > 0 || I.drawn.equipment > 0) key(selectField(du, { label: 'What is drawn', wide: true, value: U.drawn, options: [['add', 'Counted too: the people and equipment in the layout'], ['skip', 'Left out: these figures cover them']], onChange: (v) => setU('drawn', v) }), 'usedrawn');
+      }
+      {
+        const p = el('p', 'small'), watts = (w) => commas(w) + ' W', areaText = usu ? commas(I.area * 10.7639) + ' sq ft' : I.area.toFixed(0) + ' m²', one = S.DEVICES.person.defaults;
+        p.id = 'useSum';
+        if (!I.on) {
+          p.textContent = I.drawn.people > 0 || I.drawn.equipment > 0 ? 'What the drawing has switched on: ' + fmt.heat(I.drawn.people) + ' from its people and ' + fmt.heat(I.drawn.equipment) + ' from its equipment.' : 'The drawing has no people and no equipment that gives off heat switched on, so none is counted.';
+          p.append(screen(' For a building whose people and lights are not drawn one by one, choose what it is used for: they are then counted by the floor area.'));
+        } else {
+          p.textContent = (I.count === 1 ? '1 person' : commas(I.count) + ' people') + (I.count ? ' (each gives ' + fmt.heat(one.power) + ', and moisture)' : I.kind === 'warehouse' && !I.own.people ? ' (there is no usual head count for a warehouse: type yours)' : '')
+            + ', ' + watts(I.lights) + ' of lights and ' + watts(I.plugs) + ' of plugs over ' + areaText + ' of floor, shared out to the rooms by their floor area.'
+            + (I.kind === 'set' ? '' : ' These are usual figures for ' + Loads.USE[I.kind].label.replace(/^A /, 'a ').replace(/^[A-Z]/, (c) => c.toLowerCase()) + ' to begin with; any of them can be typed over.')
+            + (I.drawn.people > 0 || I.drawn.equipment > 0 ? ' The drawing has ' + fmt.heat(I.drawn.people + I.drawn.equipment) + ' of people and equipment switched on as well: ' + (I.skip ? 'left out.' : 'counted too.') : '');
+          if (I.kind !== 'set' && (I.own.people || I.own.lights || I.own.plugs)) { const back = el('button', 'linkish', 'Use the usual figures'); back.type = 'button'; back.addEventListener('click', () => { const d = Loads.cleanDesign(sc.design); d.use.people = null; d.use.lights = null; d.use.plugs = null; sc.design = d; commit(); }); p.append(' ', back); }
+        }
+        body.append(p);
+      }
+      const dh = el('div', 'loads-design'); body.append(dh);
+      key(selectField(dh, { label: 'Occupied', wide: true, value: U.hours, options: Object.keys(Loads.HOURS).map((k) => [k, Loads.HOURS[k].label]), onChange: (v) => setU('hours', v) }), 'usehours');
+      if (U.hours === 'set') {
+        key(numField(dh, { label: 'From, hour of the day', unit: 'h', step: 1, digits: 0, value: U.from, min: 0, max: 23, onChange: (v, final) => { if (final) setU('from', Math.round(v)); } }), 'usefrom');
+        key(numField(dh, { label: 'To, hour of the day', unit: 'h', step: 1, digits: 0, value: U.to, min: 0, max: 24, onChange: (v, final) => { if (final) setU('to', Math.round(v)); } }), 'useto');
+        key(selectField(dh, { label: 'On', value: String(U.days), options: [['5', 'Monday to Friday'], ['6', 'Monday to Saturday'], ['7', 'Every day']], onChange: (v) => setU('days', +v) }), 'usedays');
+      }
+      if (U.hours !== 'always') {
+        if (I.on) key(numField(dh, { label: 'Lights and plugs left on when empty', unit: '%', step: 5, digits: 0, value: Math.round(U.idle * 100), min: 0, max: 100, onChange: (v, final) => { if (final) setU('idle', v / 100); } }), 'useidle');
+        key(selectField(dh, { label: 'While it is empty', wide: true, value: U.back ? 'yes' : 'no', options: [['no', 'The temperatures stay as they are'], ['yes', 'The temperatures are set back']], onChange: (v) => setU('back', v === 'yes') }), 'useback');
+        if (U.back) {
+          key(numField(dh, { label: 'Heat to', conv: CONV.temp(), value: U.backHeat, min: 0, max: 30, onChange: (v, final) => { if (final) setU('backHeat', v); } }), 'usebackheat');
+          key(numField(dh, { label: 'Cool to', conv: CONV.temp(), value: U.backCool, min: 15, max: 45, onChange: (v, final) => { if (final) setU('backCool', v); } }), 'usebackcool');
+        }
+        if (rep.vent.flow > 0) key(selectField(dh, { label: 'Ventilation air', wide: true, value: U.air, options: [['always', 'Runs all the time'], ['occupied', 'Runs only while it is occupied']], onChange: (v) => setU('air', v) }), 'useair');
+      }
+      {
+        const p = el('p', 'small'); p.id = 'useHours';
+        if (U.hours === 'always') { p.textContent = 'The building is taken as occupied all the time.'; p.append(screen(' Choose its hours, and the year of weather below counts the people only while they are there; the temperatures can be set back while it is empty.')); }
+        else {
+          let week = 0;
+          for (let d = 1; d <= 7; d++) for (let h = 0; h < 24; h++) if (Loads.occupied(U, d, h + 0.5)) week++;
+          p.textContent = 'Occupied ' + week + ' of the 168 hours of a week. This goes into the year of weather below: the people' + (I.on ? ', and the lights and plugs counted by the floor area,' : '') + ' are there for those hours'
+            + (U.back ? ', and the temperatures go back to the two settings ' + Loads.LEAD + ' hours before people come' : '') + '. The two design days above take the building as full. Equipment drawn in the layout runs all the time. The year is taken to start on a Monday.';
+        }
+        body.append(p);
+      }
+    }
     // the two tables
     const hu = us() ? 'BTU/h' : 'W', k = us() ? 3.412142 : 1, round = us() ? 10 : 1;
     const heat = (w) => commas(Math.round(w * k / round) * round), flow = (q) => commas(CONV.flow().to(q));
@@ -2568,7 +2631,7 @@
         + (rep.canHeat > 0 ? 'The heating in the layout can give ' + fmt.heat(rep.canHeat) + ' in that weather: ' + Math.round(100 * rep.canHeat / Math.max(1, H.total)) + '% of it.' : 'There is no heating in the layout yet.');
       body.append(p);
     }
-    const summer = shared.concat([part('sunGlass', 'Sun through glass'), part('sunWalls', 'Sun on walls'), part('people', 'People'), part('equipment', 'Equipment')]);
+    const summer = shared.concat([part('sunGlass', 'Sun through glass'), part('sunWalls', 'Sun on walls'), part('people', 'People')], rep.inside.on ? [part('lights', 'Lights')] : [], [part('equipment', 'Equipment')]);
     const lastC = last('Cooling'); lastC.splice(1, 0, { label: 'Moisture, ' + hu, get: (n, a, L) => heat(L.latent) });
     table('Summer: what each room gains, ' + hu, first.concat(summer, lastC), 'cool');
     {

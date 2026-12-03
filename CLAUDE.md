@@ -142,6 +142,19 @@ known limit. This file is what to keep in mind when changing or publishing it.
   of the heat a recovery ventilator hands over). `Loads.ventilation` gives the flow; it is shared to the rooms by
   floor area and added on top of the leaks. The rates are kept in the standards' own units (CFM a person, CFM per
   sq ft). `normalize` in `scene.js` keeps `design.vent` and `design.place`; `Loads.cleanDesign` checks the names.
+- People, lights and plugs by the floor area, and the hours of the building, are `scene.design.use` (`Loads.cleanDesign`):
+  `kind` (a key of `Loads.USE`; `drawn` is what the layout has, as before), `people` for each 1000 sq ft and `lights` and
+  `plugs` in W per sq ft (null: the usual figure of that use; kept in the units they are published in), `drawn` (`add` or
+  `skip`: the people and equipment drawn are counted too, or left out), `hours` (a key of `Loads.HOURS`; `from`, `to`,
+  `days` for hours that are set), `idle`, `back` with `backHeat` and `backCool`, `air`. `Loads.inside` gives the watts;
+  the report shares them out by floor area into `people`, `lights` (a column of its own) and `equipment`, summer only.
+  The year (`season.js`) runs them by `Loads.occupied(use, day, hour)` (the year starts on a Monday) and holds each
+  hour at `Loads.settings(...)`: the setback temperatures while it is empty, the two settings from `Loads.LEAD` hours
+  before people come (those hours are not counted as hours it falls short). `Loads.shell` keeps what is by the floor
+  area apart (`byArea`) from what is drawn, because the drawn equipment runs all year. `normalize` in `scene.js` must
+  carry every key of `design` (it once dropped the gas price): a new setting there goes into `normalize`, `cleanDesign`,
+  `differences` in `compare.js`, and a check that it survives saving. These settings are in the loads and the year
+  only: the moving air knows nothing of them. Checks: group L17.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

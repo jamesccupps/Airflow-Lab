@@ -38,7 +38,7 @@
   function loadLine(scene, sim, design) {
     const sh = Loads.shell(scene, sim, design), D = sh.design, tin = D.heat.tin, wind = D.heat.wind;
     const need = (t) => (t < tin ? Loads.shellLoss(sh, tin - t, wind).total * (tin - t) : 0);
-    const gains = sh.people + sh.equipment;
+    const gains = sh.people + sh.equipment + sh.byArea.people + sh.byArea.lights + sh.byArea.plugs;
     let tfree = tin;
     if (gains > 0) { let lo = tin - 60, hi = tin; for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; if (need(m) > gains) lo = m; else hi = m; } tfree = (lo + hi) / 2; }
     return { tin, tdesign: D.heat.tout, wind, need, gains, tfree, units: sh.units };

@@ -2380,7 +2380,15 @@
       if (v && typeof v === 'object') { out.design.vent = pick(v, ['people', 'flow', 'keep']); for (const k of ['kind', 'via']) if (typeof v[k] === 'string' && /^[a-z]{1,12}$/.test(v[k])) out.design.vent[k] = v[k]; }
       if (typeof s.design.place === 'string' && s.design.place) out.design.place = s.design.place.slice(0, 80);
       if (Number.isFinite(s.design.price) && s.design.price >= 0) out.design.price = s.design.price;
+      if (Number.isFinite(s.design.gasPrice) && s.design.gasPrice >= 0) out.design.gasPrice = s.design.gasPrice;
       if (s.design.mild === 'shut') out.design.mild = 'shut';
+      // people, lights and plugs by the floor area, and the hours the building is occupied (loads.js checks the names and the ranges)
+      const u = s.design.use;
+      if (u && typeof u === 'object') {
+        out.design.use = pick(u, ['people', 'lights', 'plugs', 'from', 'to', 'days', 'idle', 'backHeat', 'backCool']);
+        for (const k of ['kind', 'drawn', 'hours', 'air']) if (typeof u[k] === 'string' && /^[a-z]{1,12}$/.test(u[k])) out.design.use[k] = u[k];
+        if (u.back === true) out.design.use.back = true;
+      }
     }
     out.seq = seq;
     return out;
