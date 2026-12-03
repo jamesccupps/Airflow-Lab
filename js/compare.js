@@ -181,6 +181,22 @@
       const bare = (l) => l.filter((x) => !x.name).map((x) => x.key).sort().join(';');
       if (bare(A) !== bare(B)) add('use', 'What a room without a name is used as');
     }
+    // the rooms with a ceiling or a floor of their own: by the room's name where it has one
+    {
+      const ceil = (t) => (!S.CEILINGS[t.ceiling] ? '' : t.ceiling === 'set' ? 'Insulation of ' + fmt.rvalue(S.ceilingRsi(t)) + ' (typed)' : label(S.CEILINGS, t.ceiling)), floor = (t) => (S.FLOORS[t.floor] ? label(S.FLOORS, t.floor) : '');
+      const own = (s) => (s.roomTags || []).filter((t) => t.ceiling || t.floor || t.height > 0).map((t) => ({ name: t.name || '', ceil: ceil(t), floor: floor(t), high: t.height > 0 ? fmt.len(t.height) : '' }));
+      const A = own(a), B = own(b), named = (l) => new Map(l.filter((x) => x.name).map((x) => [x.name, x])), na = named(A), nb = named(B), none = { ceil: '', floor: '', high: '' }, said = (v) => v || 'as the building';
+      for (const name of new Set([...na.keys(), ...nb.keys()])) {
+        const x = na.get(name) || none, y = nb.get(name) || none;
+        if (x.ceil !== y.ceil) add('env', name + ', ceiling: ' + said(x.ceil) + ARROW + said(y.ceil));
+        if (x.floor !== y.floor) add('env', name + ', under the floor: ' + said(x.floor) + ARROW + said(y.floor));
+        if (x.high !== y.high) add('env', name + ', ceiling height: ' + said(x.high) + ARROW + said(y.high));
+      }
+      const bare = (l) => l.filter((x) => !x.name).map((x) => x.ceil + '/' + x.floor).sort().join(';');
+      if (bare(A) !== bare(B)) add('env', 'The ceiling or the floor of a room without a name');
+      const bareHigh = (l) => l.filter((x) => !x.name).map((x) => x.high).sort().join(';');
+      if (bareHigh(A) !== bareHigh(B)) add('env', 'The ceiling height of a room without a name');
+    }
     // the settings that are not drawn
     const ea = a.env || {}, eb = b.env || {};
     for (const [key, name, table] of [['ceiling', 'Ceiling', S.CEILINGS], ['leak', 'Air leaks', S.LEAKS], ['floor', 'Under the floor', S.FLOORS], ['ground', 'The ground under it', S.GROUNDS], ['mass', 'What is in the rooms', S.MASS]]) {

@@ -37,9 +37,10 @@
 
     // ---- the cut --------------------------------------------------------------------------
     geom() {
-      const scene = this.app.state.scene, cut = S.cutOf(scene), alongX = cut.dir === 'x';
+      const scene = this.app.state.scene, sim = this.app.state.sim, cut = S.cutOf(scene), alongX = cut.dir === 'x';
       return {
-        cut, alongX, span: alongX ? S.sceneW(scene) : S.sceneH(scene), depth: scene.depth,
+        // (depth: the tallest ceiling; hAt: the ceiling height at a point of the plan, where rooms have their own)
+        cut, alongX, span: alongX ? S.sceneW(scene) : S.sceneH(scene), depth: S.topHeight(scene, sim), hAt: (x, y) => S.heightAt(scene, sim, x, y),
         A: alongX ? (x, y) => x : (x, y) => y,                 // distance along the cut of a point of the plan
         C: alongX ? (x, y) => y : (x, y) => x,                 // which side of the cut it is on
         pt: alongX ? (s) => [s, cut.at] : (s) => [cut.at, s],  // the point of the plan at a distance along the cut
@@ -111,6 +112,14 @@
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.img, this.X(0), this.Y(top), g.span * this.cam.scale, top * this.cam.scale);
     }
+    // The stretches of a wall by the rooms beside it (S.wallProfile), and the height an opening's wall gives it.
+    profile(w) { const st = this.app.state; return S.wallProfile(st.scene, st.sim, w); }
+    openH(o) {
+      const st = this.app.state, w = S.wallById(st.scene, o.wall);
+      if (!w || !st.sim.tall) return st.scene.depth;
+      const run = this.profile(w).find((p) => o.pos >= p.s0 && o.pos <= p.s1);
+      return run ? run.low : st.scene.depth;
+    }
     X(s) { return (s - this.cam.s0) * this.cam.scale; }
     Y(z) { return (this.cam.zTop - z) * this.cam.scale; }
 
@@ -138,14 +147,17 @@
       { let cur = -9, s0 = 0; const step = sim.dx; for (let s = step / 2; s < g.span + step; s += step) { const r = s < g.span ? roomAtS(s) : -9; if (r !== cur) { if (cur >= 0) runs.push({ room: cur, s0, s1: s - step / 2 }); cur = r; s0 = s - step / 2; } } }
       ctx.fillStyle = '#4a4338';
       for (const r of runs) ctx.fillRect(X(r.s0), Y(0), (r.s1 - r.s0) * sc, Math.max(3, 0.1 * sc));
+      const highOf = (room) => (sim.tall && room < sim.roomHigh.length ? sim.roomHigh[room] : top);
+      // (flat air is one value from floor to ceiling: over a room lower than the tallest, the picture stops at its ceiling)
+      if (sim.tall && !state.sim3) { ctx.fillStyle = '#0c1320'; for (const r of runs) if (highOf(r.room) < top - 1e-6) ctx.fillRect(X(r.s0), Y(top), (r.s1 - r.s0) * sc, (top - highOf(r.room)) * sc); }
       ctx.fillStyle = '#c9d1d9';
-      for (const r of runs) ctx.fillRect(X(r.s0), Y(top) - Math.max(2, 0.05 * sc), (r.s1 - r.s0) * sc, Math.max(2, 0.05 * sc));
+      for (const r of runs) ctx.fillRect(X(r.s0), Y(highOf(r.room)) - Math.max(2, 0.05 * sc), (r.s1 - r.s0) * sc, Math.max(2, 0.05 * sc));
 
       this.drawRoof(g, hit, isSel, outline);
 
       // walls: crossed by the cut (upright bars), lying in it (seen face on), and the far wall of each room (its openings, faintly)
       const openingBox = (o, sA, sB, alpha, tagged) => {
-        const [z0, z1] = S.openingSpan(o, dp), x0 = X(sA), x1 = X(sB), y0 = Y(z1), y1 = Y(z0);
+        const [z0, z1] = S.openingSpan(o, this.openH(o)), x0 = X(sA), x1 = X(sB), y0 = Y(z1), y1 = Y(z0);
         ctx.globalAlpha = alpha;
         if (o.kind === 'gap') { ctx.fillStyle = 'rgba(224,185,140,0.10)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#e0b98c'; }      // nothing in it: the way through, lightly marked
         else if (o.kind === 'door') { ctx.fillStyle = o.open ? 'rgba(176,127,78,0.25)' : '#b07f4e'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#5a3a18'; }
@@ -169,10 +181,15 @@
           if (Math.abs(dist) <= half + 1e-6) {
             // the cut lies in this wall: its whole face
             const x0 = X(Math.min(a1, a2) - half), x1 = X(Math.max(a1, a2) + half);
-            ctx.fillStyle = m.color; ctx.fillRect(x0, Y(dp), x1 - x0, dp * sc);
-            ctx.strokeStyle = 'rgba(8,11,16,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, Y(dp) + 0.5, x1 - x0 - 1, dp * sc - 1);
-            hit('wall', w, x0, Y(dp), x1, Y(0));
-            if (isSel('wall', w.id)) outline(x0, Y(dp), x1, Y(0));
+            let hi = 0;
+            for (const p of this.profile(w)) {
+              const pa = X(Math.min(sOf(p.s0), sOf(p.s1))), pb = X(Math.max(sOf(p.s0), sOf(p.s1)));
+              ctx.fillStyle = m.color; ctx.fillRect(pa, Y(p.top), pb - pa, p.top * sc);
+              ctx.strokeStyle = 'rgba(8,11,16,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(pa + 0.5, Y(p.top) + 0.5, pb - pa - 1, p.top * sc - 1);
+              if (p.top > hi) hi = p.top;
+            }
+            hit('wall', w, x0, Y(hi), x1, Y(0));
+            if (isSel('wall', w.id)) outline(x0, Y(hi), x1, Y(0));
             for (const o of ops) openingBox(o, Math.min(sOf(o.pos - o.w / 2), sOf(o.pos + o.w / 2)), Math.max(sOf(o.pos - o.w / 2), sOf(o.pos + o.w / 2)), 1, true);
           } else if (dist > 0) {
             // beyond the cut: show its openings where it is the back wall of the room being cut
@@ -190,11 +207,13 @@
         const s = a1 + t * (a2 - a1), sin = Math.abs(c2 - c1) / L, th = Math.min(4 * half, half / Math.max(0.25, sin));
         const x0 = X(s - th), x1 = X(s + th), pos = t * L;
         const o = ops.find((q) => pos >= q.pos - q.w / 2 && pos < q.pos + q.w / 2);
+        // (wt: how high the wall stands here, the ceiling of the taller room beside it)
+        const run = sim.tall ? this.profile(w).find((p) => pos >= p.s0 && pos <= p.s1) : null, wt = run ? run.top : dp;
         ctx.fillStyle = m.color;
-        if (!o) ctx.fillRect(x0, Y(dp), x1 - x0, dp * sc);
+        if (!o) ctx.fillRect(x0, Y(wt), x1 - x0, wt * sc);
         else {
-          const [z0, z1] = S.openingSpan(o, dp);
-          ctx.fillRect(x0, Y(z0), x1 - x0, z0 * sc); ctx.fillRect(x0, Y(dp), x1 - x0, (dp - z1) * sc);
+          const [z0, z1] = S.openingSpan(o, run ? run.low : dp);
+          ctx.fillRect(x0, Y(z0), x1 - x0, z0 * sc); ctx.fillRect(x0, Y(wt), x1 - x0, (wt - z1) * sc);
           // the window, door or vent seen edge on
           const mid = (x0 + x1) / 2, tw = Math.max(2, 0.05 * sc);
           if (!o.open) { ctx.fillStyle = o.kind === 'door' ? '#b07f4e' : o.kind === 'vent' ? '#59636f' : '#9fd4ff'; ctx.fillRect(mid - tw / 2, Y(z1), tw, (z1 - z0) * sc); }
@@ -202,14 +221,14 @@
           hit('opening', o, x0 - 3, Y(z1), x1 + 3, Y(z0), 'opening');
           if (isSel('opening', o.id)) outline(x0 - 3, Y(z1), x1 + 3, Y(z0));
         }
-        ctx.strokeStyle = 'rgba(8,11,16,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, Y(dp) + 0.5, x1 - x0 - 1, dp * sc - 1);
-        hits.splice(o ? hits.length - 1 : hits.length, 0, { type: 'wall', obj: w, x0, y0: Y(dp), x1, y1: Y(0) });
-        if (isSel('wall', w.id)) outline(x0, Y(dp), x1, Y(0));
+        ctx.strokeStyle = 'rgba(8,11,16,0.7)'; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, Y(wt) + 0.5, x1 - x0 - 1, wt * sc - 1);
+        hits.splice(o ? hits.length - 1 : hits.length, 0, { type: 'wall', obj: w, x0, y0: Y(wt), x1, y1: Y(0) });
+        if (isSel('wall', w.id)) outline(x0, Y(wt), x1, Y(0));
       }
 
       // ducts above the ceiling: a ring where one crosses the cut, a bar where one runs along it
       for (const k of scene.ducts || []) {
-        const look = app.ductLook(k), D = look.size, zc = S.ductHeight(k, dp, D);
+        const look = app.ductLook(k), D = look.size, zc = S.ductHeight(k, S.ductOver(scene, sim, k), D);
         const a1 = g.A(k.x1, k.y1), a2 = g.A(k.x2, k.y2), c1 = g.C(k.x1, k.y1), c2 = g.C(k.x2, k.y2), at = g.cut.at;
         const tone = look.tone === 'warm' ? '#f2a070' : look.tone === 'cool' ? '#7fbcf2' : '#c6ced6';
         let box = null;
@@ -243,7 +262,7 @@
           const p = g.pt(g.A(d.x, d.y)), here = sim.cellAt(p[0], p[1]), there = sim.cellAt(d.x, d.y);
           if (here < 0 || there < 0 || sim.roomOf[here] < 0 || sim.roomOf[here] !== sim.roomOf[there]) continue;   // in another room
         }
-        const [t0, t1] = S.seenSpan(d, dp), x0 = X(aLo), x1 = X(aHi), y0 = Y(t1), y1 = Y(t0);
+        const hd = g.hAt(d.x, d.y), [t0, t1] = S.seenSpan(d, hd), x0 = X(aLo), x1 = X(aHi), y0 = Y(t1), y1 = Y(t0);
         ctx.globalAlpha = (onCut ? 1 : 0.42) * (d.on === false ? 0.5 : 1) * (d.ghost ? 0.65 : 1);
         if (d.kind === 'sensor') {
           const r = Math.max(5, 0.08 * sc), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
@@ -258,7 +277,7 @@
           const look = d.kind === 'register' && !d.ghost ? app.registerLook(d) : null, mode = app.view3d && !d.ghost ? app.view3d.doing(d) : null;
           const drawn = window.AirElevation.draw(ctx, d, x0, y0, x1, y1, {
             view: Math.abs(toward) >= Math.abs(fr) ? (toward > 0 ? 'front' : 'back') : 'side', dir: fr >= 0 ? 1 : -1,
-            t: this.t, mode, look, sc, yCeil: Y(dp), yFloor: Y(0),
+            t: this.t, mode, look, sc, yCeil: Y(hd), yFloor: Y(0),
           });
           if (!drawn) {
             // too small on screen to draw: a block in its colour
@@ -318,7 +337,7 @@
         for (const r of runs) {
           if ((r.s1 - r.s0) * sc < 90) continue;
           const st = app.roomStatsOf(r.room);
-          put(st && st.tempFloor != null ? 'Floor ' + app.fmt.temp(st.tempFloor) + ' · ceiling ' + app.fmt.temp(st.tempCeil) : 'Room · ' + app.fmt.temp(st ? st.temp : NaN), X((r.s0 + r.s1) / 2), Y(dp * 0.5), true);
+          put(st && st.tempFloor != null ? 'Floor ' + app.fmt.temp(st.tempFloor) + ' · ceiling ' + app.fmt.temp(st.tempCeil) : 'Room · ' + app.fmt.temp(st ? st.temp : NaN), X((r.s0 + r.s1) / 2), Y(highOf(r.room) * 0.5), true);
         }
       }
       // height scale at the left: the floor and the ceiling
@@ -327,7 +346,7 @@
       ctx.beginPath(); ctx.moveTo(8.5, Y(0)); ctx.lineTo(8.5, Y(dp));
       for (let z = 0, n = 0; z <= dp + 1e-6; z += stepZ, n++) { ctx.moveTo(8.5, Math.round(Y(z)) + 0.5); ctx.lineTo(n % 2 ? 12.5 : 15.5, Math.round(Y(z)) + 0.5); }
       ctx.stroke();
-      ctx.fillText('floor', 19, Y(0) - 7); ctx.fillText('ceiling ' + app.fmt.len(dp), 19, Y(dp) + 8);
+      ctx.fillText('floor', 19, Y(0) - 7); ctx.fillText((sim.tall ? 'highest ceiling ' : 'ceiling ') + app.fmt.len(dp), 19, Y(dp) + 8);
       R2.label(ctx, 'Side view · looking ' + (g.alongX ? 'toward the top of the plan' : 'toward the right of the plan') + ' from the dashed line', 12, 20, 'left', true);
       if (!s3) R2.label(ctx, 'Flat air: the same from floor to ceiling. For air that rises, set "Air moves" to "In 3D" under Conditions.', 12, 44, 'left');
     }
@@ -340,12 +359,22 @@
       const dp = g.depth, dx = sim.dx, sc = this.cam.scale, X = (s) => this.X(s), Y = (z) => this.Y(z);
       const nAlong = g.alongX ? sim.nx : sim.ny, fixed = Math.max(0, Math.min((g.alongX ? sim.ny : sim.nx) - 1, Math.floor(g.cut.at / dx)));
       const cellOf = (i) => (g.alongX ? i + sim.nx * fixed : fixed + sim.nx * i);
-      const zAt = (c, s) => { const p = g.pt(s); return dp + R.zAt(c, p[0], p[1]); };
+      const stepped = !!sim.tall, lowOf = (c) => (stepped ? R.base[c] - (R.flat ? 0 : R.drop[c]) : dp);      // (the ceiling under a cell of the roof)
+      const zAt = (c, s) => { const p = g.pt(s); return (stepped ? R.base[c] : dp) + R.zAt(c, p[0], p[1]); };
       const R2 = app.renderer, lut = window.AirRender.LUT.temp, lo = R2.range.temp.lo, kk = 255 / Math.max(0.5, R2.range.temp.hi - lo);
       const tempCol = (t) => { let q = (t - lo) * kk; q = q < 0 ? 0 : q > 255 ? 255 : q | 0; const v = lut[q]; return `rgb(${v & 255},${(v >> 8) & 255},${(v >> 16) & 255})`; };
       // stretches of the cut under the roof
       let i = 0, x0 = Infinity, x1 = -Infinity, zTop = dp;
-      const ceil = S.ceilingRsi(state.scene.env), insul = ceil === Infinity ? 0 : Math.min(0.4, ceil * 0.045);
+      // the insulation on the ceiling is drawn as thick as its R-value: each room's own (a wall between rooms takes the room's before it)
+      const shells = S.roomShells(state.scene, sim), thick = (r) => (r === Infinity ? 0 : Math.min(0.4, r * 0.045)), insul0 = thick(S.ceilingRsi(state.scene.env));
+      const insulOf = (a, b) => {
+        const out = [];
+        let last = null;
+        for (let q = a; q <= b; q++) { const r = sim.roomOf[cellOf(q)]; if (r >= 0 && r < shells.ceil.length) last = thick(shells.ceil[r]); out.push(last); }
+        let next = insul0;
+        for (let q = out.length - 1; q >= 0; q--) { if (out[q] == null) out[q] = next; else next = out[q]; }
+        return out;
+      };
       while (i < nAlong) {
         if (!R.cover[cellOf(i)]) { i++; continue; }
         let e = i; while (e + 1 < nAlong && R.cover[cellOf(e + 1)]) e++;
@@ -355,15 +384,18 @@
           if (R.cover[cellOf(a)] !== 1) { a++; continue; }
           let b = a; while (b + 1 <= e && R.cover[cellOf(b + 1)] === 1) b++;
           const c0 = cellOf(a);
-          ctx.beginPath(); ctx.moveTo(X(a * dx), Y(dp));
-          for (let q = a; q <= b; q++) { const c = cellOf(q); ctx.lineTo(X(q * dx), Y(Math.max(dp, zAt(c, q * dx)))); ctx.lineTo(X((q + 1) * dx), Y(Math.max(dp, zAt(c, (q + 1) * dx)))); }
-          ctx.lineTo(X((b + 1) * dx), Y(dp)); ctx.closePath();
+          ctx.beginPath(); ctx.moveTo(X(a * dx), Y(lowOf(c0)));
+          for (let q = a; q <= b; q++) { const c = cellOf(q), lw = lowOf(c); ctx.lineTo(X(q * dx), Y(Math.max(lw, zAt(c, q * dx)))); ctx.lineTo(X((q + 1) * dx), Y(Math.max(lw, zAt(c, (q + 1) * dx)))); }
+          for (let q = b; q >= a; q--) { const lw = lowOf(cellOf(q)); ctx.lineTo(X((q + 1) * dx), Y(lw)); ctx.lineTo(X(q * dx), Y(lw)); }      // (back along the ceilings, which step where the rooms differ in height)
+          ctx.closePath();
           // (an attic that is part of the 3D air is already in the picture of the air: nothing to paint over it)
           if (!R.airy) { ctx.fillStyle = state.layer === 'temp' ? tempCol(R.aboveT[c0]) : '#222a36'; ctx.fill(); }
-          if (insul > 0 && !R.flat) {
+          if (!R.flat) {
             // the insulation on the ceiling, as thick as its R-value
+            const th = insulOf(a, b);
             ctx.save(); ctx.clip();
-            ctx.fillStyle = 'rgba(243,205,120,0.85)'; ctx.fillRect(X(a * dx), Y(dp + insul), (b + 1 - a) * dx * sc, insul * sc);
+            ctx.fillStyle = 'rgba(243,205,120,0.85)';
+            for (let q = 0; q < th.length;) { const lw = lowOf(cellOf(a + q)); let e2 = q; while (e2 + 1 < th.length && th[e2 + 1] === th[q] && lowOf(cellOf(a + e2 + 1)) === lw) e2++; if (th[q] > 0) ctx.fillRect(X((a + q) * dx), Y(lw + th[q]), (e2 + 1 - q) * dx * sc, th[q] * sc); q = e2 + 1; }
             ctx.restore();
           }
           a = b + 1;
@@ -432,7 +464,7 @@
       const d = Object.assign({ ghost: true, kind: tool, x: Math.max(0, Math.min(S.sceneW(scene), pt[0])), y: Math.max(0, Math.min(S.sceneH(scene), pt[1])), ...S.deviceSize(scene, tool), angle: app.state.toolOpts.angle, on: true }, S.DEVICES[tool].defaults);
       const raw = g.pt(w.s), m = S.mountAt(scene, tool, raw[0], raw[1], (x, y) => app.roomAt(x, y) >= 0);
       if (m && (g.C(m.wall.x1, m.wall.y1) - g.cut.at) * (g.C(m.wall.x2, m.wall.y2) - g.cut.at) < 0) { d.x = m.x; d.y = m.y; d.angle = m.angle; d.mounted = m.how; }
-      const span = S.deviceSpan(tool, g.depth), tall = span[1] - span[0];
+      const span = S.deviceSpan(tool, g.hAt(d.x, d.y)), tall = span[1] - span[0];
       d.z = Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, d.x, d.y) - tall, Math.round((w.z - tall / 2) / 0.05) * 0.05));
       return d;
     }
@@ -462,8 +494,8 @@
       }
       if (h) {
         if (!(app.state.multi && app.isPicked(h.type, h.obj.id))) app.select({ type: h.type, id: h.obj.id });
-        if (h.drag === 'device') this.drag = { kind: 'device', obj: h.obj, start: w, x: h.obj.x, y: h.obj.y, z: S.deviceSpan(h.obj, g.depth)[0], ends: (h.obj.kind === 'ahu' || h.obj.kind === 'register') ? S.ductEndsOn(scene, h.obj) : [], moved: false };
-        else if (h.drag === 'opening') { const sp = S.openingSpan(h.obj, g.depth); this.drag = { kind: 'opening', obj: h.obj, start: w, z0: sp[0], z1: sp[1], moved: false }; }
+        if (h.drag === 'device') this.drag = { kind: 'device', obj: h.obj, start: w, x: h.obj.x, y: h.obj.y, z: S.deviceSpan(h.obj, g.hAt(h.obj.x, h.obj.y))[0], ends: (h.obj.kind === 'ahu' || h.obj.kind === 'register') ? S.ductEndsOn(scene, h.obj) : [], moved: false };
+        else if (h.drag === 'opening') { const sp = S.openingSpan(h.obj, this.openH(h.obj)); this.drag = { kind: 'opening', obj: h.obj, start: w, z0: sp[0], z1: sp[1], moved: false }; }
         else this.drag = { kind: 'none' };
       } else this.drag = { kind: 'pan', sx: p.sx, sy: p.sy, s0: this.cam.s0, zTop: this.cam.zTop, moved: false, click: w };
     }
@@ -490,7 +522,7 @@
       if (dr.kind === 'device') {
         const d = dr.obj, dx = S.editStep(scene), ds = Math.round((w.s - dr.start.s) / dx) * dx, dz = Math.round((w.z - dr.start.z) / stepZ) * stepZ;
         if (!dr.moved && Math.abs(ds) < 1e-9 && Math.abs(dz) < 1e-9) return;
-        const tall = S.deviceSpan(S.lookOf(d), g.depth)[1] - S.deviceSpan(S.lookOf(d), g.depth)[0];
+        const tall = S.deviceSpan(S.lookOf(d), g.hAt(d.x, d.y))[1] - S.deviceSpan(S.lookOf(d), g.hAt(d.x, d.y))[0];
         const nx = r4(g.alongX ? dr.x + ds : dr.x), ny = r4(g.alongX ? dr.y : dr.y + ds), nz = r4(Math.max(0, Math.min(S.deviceTop(scene, app.state.sim, d, nx, ny) - tall, dr.z + dz)));
         if (nx === d.x && ny === d.y && d.z === nz) return;
         for (const en of dr.ends) S.setDuctEnd(en, r4(en.x + nx - dr.x), r4(en.y + ny - dr.y));
@@ -499,7 +531,7 @@
         dr.moved = true; app.markDirty();
       } else if (dr.kind === 'opening') {
         const o = dr.obj, dz = Math.round((w.z - dr.start.z) / stepZ) * stepZ, tall = dr.z1 - dr.z0;
-        const z0 = r4(Math.max(0, Math.min(g.depth - tall, dr.z0 + dz)));
+        const z0 = r4(Math.max(0, Math.min(this.openH(o) - tall, dr.z0 + dz)));
         if (o.z0 === z0 || (!dr.moved && Math.abs(dz) < 1e-9)) return;
         o.z0 = z0; o.z1 = r4(z0 + tall);
         dr.moved = true; app.markDirty();
@@ -522,7 +554,7 @@
       if (dr.kind === 'pan' && !dr.moved && dr.click) {
         // a plain click on the air: the room it belongs to
         const pt = g.pt(dr.click.s);
-        app.select(dr.click.z > 0 && dr.click.z < g.depth && app.roomAt(pt[0], pt[1]) >= 0 ? { type: 'room', x: pt[0], y: pt[1] } : null);
+        app.select(dr.click.z > 0 && dr.click.z < g.hAt(pt[0], pt[1]) && app.roomAt(pt[0], pt[1]) >= 0 ? { type: 'room', x: pt[0], y: pt[1] } : null);
       } else if (dr.moved && dr.kind !== 'pan') { app.commit(); app.refreshSel(); }
     }
   }

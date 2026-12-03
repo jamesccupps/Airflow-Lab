@@ -81,7 +81,7 @@
   // A wall whose R-value has been typed keeps it in `r` (m2.K/W: the whole wall, framing and all, without its air
   // films), whatever it is built from and however thick it is drawn; what it is built from still says how much
   // heat it stores and how it looks. TYPED holds the range of each figure that can be typed.
-  const TYPED = { r: [0.05, 17.6], u: [0.5, 5.8], shgc: [0.05, 0.9], ceilingR: [0.1, 17.6] };
+  const TYPED = { r: [0.05, 17.6], u: [0.5, 5.8], shgc: [0.05, 0.9], ceilingR: [0.1, 17.6], height: [1.8, 20] };
   const typed = (k, v) => (v !== null && v !== '' && Number.isFinite(+v) && +v > 0 ? Math.max(TYPED[k][0], Math.min(TYPED[k][1], +v)) : null);
   const wallR = (w) => (w.r > 0 ? w.r : wallRsi(w.mat, w.t));
   // Conductance of a closed window without its surface films, W/m2.K, and the share of sunlight it lets through
@@ -285,7 +285,7 @@
   }
   // A fan set through a wall has its own hole. For the air it is an open vent of the fan's size, where
   // the fan is, through the wall it sits in. (Switched off, it is still a hole: air can drift through.)
-  // (depth: the ceiling height the solver works with, when it is not the layout's own)
+  // (depth: the ceiling height the solver works with, when it is not the layout's own; or a function that gives it for a device)
   function throughOpenings(scene, depth) {
     const out = [];
     for (const d of scene.devices) {
@@ -297,7 +297,7 @@
         if (pr.d < rasterHalf(w.t, scene.dx) + 1e-6 && pr.d < bd && pr.sRaw > 0 && pr.sRaw < pr.L) { bd = pr.d; best = { w, s: pr.sRaw }; }
       }
       if (!best) continue;                    // standing free: just a fan
-      const sp = deviceSpan(d, depth == null ? scene.depth : depth);
+      const sp = deviceSpan(d, depth == null ? scene.depth : typeof depth === 'function' ? depth(d) : depth);
       out.push({ id: -d.id, wall: best.w.id, pos: best.s, w: d.h, kind: 'vent', open: true, z0: sp[0], z1: sp[1], glazing: 'double', through: true });
     }
     return out;
@@ -389,16 +389,75 @@
     const n = (v, hi) => (v !== null && v !== '' && Number.isFinite(+v) ? Math.max(0, Math.min(hi, +v)) : null);
     return { kind: u.kind, people: n(u.people, 500), lights: n(u.lights, 20), plugs: n(u.plugs, 50) };
   };
+  // A room's own ceiling and floor, where it has them (null where it goes by the building's, under Conditions):
+  // { ceiling, ceilingR, floor, height }. ceiling is a key of CEILINGS (with 'set', ceilingR is the R-value typed, m2.K/W),
+  // floor a key of FLOORS, height the room's own ceiling height in metres; any may be missing. They are kept on the
+  // room's tag, beside its name and its use.
+  const own = (table, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(table, k);
+  const cleanRoomShell = (o) => {
+    if (!o || typeof o !== 'object') return null;
+    const out = {};
+    if (own(CEILINGS, o.ceiling)) { out.ceiling = o.ceiling; if (o.ceiling === 'set') out.ceilingR = typed('ceilingR', o.ceilingR) || CEILINGS.set.rsi; }
+    if (own(FLOORS, o.floor)) out.floor = o.floor;
+    const h = typed('height', o.height);
+    if (h) out.height = h;
+    return out.ceiling || out.floor || out.height ? out : null;
+  };
+  function roomShell(scene, sim, r) {
+    const out = {};
+    for (const t of scene.roomTags || []) {
+      if (!t.ceiling && !t.floor && !t.height) continue;
+      const c = sim.cellAt(t.x, t.y);
+      if (!(c >= 0 && sim.roomOf[c] === r)) continue;
+      if (!out.ceiling && own(CEILINGS, t.ceiling)) { out.ceiling = t.ceiling; if (t.ceiling === 'set') out.ceilingR = t.ceilingR > 0 ? t.ceilingR : CEILINGS.set.rsi; }
+      if (!out.floor && own(FLOORS, t.floor)) out.floor = t.floor;
+      if (!out.height && t.height > 0) out.height = t.height;
+    }
+    return out.ceiling || out.floor || out.height ? out : null;
+  }
+  // The ceiling and the floor of every room of a floor plan at once, for the solvers and the sums: ceil[r] is the
+  // R-value of the ceiling over room r (m2.K/W; Infinity: a heated room above), floor[r] what is under it (an entry
+  // of FLOORS), high[r] its ceiling height (m), each the room's own or the building's; ownCeil, ownFloor and ownHigh
+  // count the rooms that have their own.
+  function roomShells(scene, sim) {
+    const n = sim.rooms ? sim.rooms.length : 0, env = scene.env || {};
+    const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(FLOORS[env.floor] || FLOORS.none), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
+    const high = new Array(n).fill(scene.depth), hasH = new Uint8Array(n);
+    for (const t of scene.roomTags || []) {
+      if (!t.ceiling && !t.floor && !t.height) continue;
+      const c = sim.cellAt(t.x, t.y), r = c >= 0 ? sim.roomOf[c] : -1;
+      if (!(r >= 0 && r < n)) continue;
+      if (!hasC[r] && own(CEILINGS, t.ceiling)) { hasC[r] = 1; ceil[r] = ceilingRsi(t); }
+      if (!hasF[r] && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = FLOORS[t.floor]; }
+      if (!hasH[r] && scene.mode === 'plan' && t.height > 0) { hasH[r] = 1; high[r] = t.height; }
+    }
+    return { ceil, floor, high, ownCeil: hasC.reduce((a, v) => a + v, 0), ownFloor: hasF.reduce((a, v) => a + v, 0), ownHigh: hasH.reduce((a, v) => a + v, 0) };
+  }
+  // The air that comes up through the floor of a building whose rooms stand over different things: each room counts
+  // by its floor area. floors: an entry of FLOORS for each room; areas: each room's floor area (any unit).
+  // -> { air: the share of the leak air that comes up through the floor, share: how far toward outdoors the space
+  // under it sits }, or null where none comes up. (With one kind of floor these are that floor's own figures.)
+  function floorAir(floors, areas) {
+    if (new Set(floors).size <= 1) { const f = floors[0]; return f && f.air ? { air: f.air, share: f.share } : null; }
+    let all = 0, air = 0, cold = 0;
+    floors.forEach((f, r) => { all += areas[r]; if (f.air) { air += areas[r] * f.air; cold += areas[r] * f.air * f.share; } });
+    return air > 0 && all > 0 ? { air: air / all, share: cold / air } : null;
+  }
   // Give room r a use of its own (or take it away with null): it is kept with the room's name, on the same tag.
-  function setRoomUse(scene, sim, r, use) { return tagRoom(scene, sim, r, roomName(scene, sim, r), cleanRoomUse(use)); }
+  function setRoomUse(scene, sim, r, use) { return tagRoom(scene, sim, r, { use: cleanRoomUse(use) }); }
   // Give room r a name (or take it away with ''): the tag goes on the cell of the room nearest its middle.
-  function nameRoom(scene, sim, r, name) { return tagRoom(scene, sim, r, name, roomUse(scene, sim, r)); }
-  function tagRoom(scene, sim, r, name, use) {
+  function nameRoom(scene, sim, r, name) { return tagRoom(scene, sim, r, { name }); }
+  // Give room r a ceiling, a floor or a ceiling height of its own: { ceiling, ceilingR, floor, height } (a missing one goes by the building's; null: all do).
+  function setRoomShell(scene, sim, r, shell) { return tagRoom(scene, sim, r, { shell: cleanRoomShell(shell) }); }
+  function tagRoom(scene, sim, r, change) {
     const cells = sim.rooms && sim.rooms[r];
     if (!cells || !cells.length) return false;
+    const now = Object.assign({ name: roomName(scene, sim, r), use: roomUse(scene, sim, r), shell: roomShell(scene, sim, r) }, change);
+    const use = now.use, shell = now.shell;
+    let name = now.name;
     scene.roomTags = (scene.roomTags || []).filter((t) => { const c = sim.cellAt(t.x, t.y); return !(c >= 0 && sim.roomOf[c] === r); });
     name = String(name || '').trim().slice(0, 24);
-    if (!name && !use) return true;
+    if (!name && !use && !shell) return true;
     const { nx, dx } = sim;
     let mx = 0, my = 0;
     for (let k = 0; k < cells.length; k++) { mx += cells[k] % nx; my += (cells[k] / nx) | 0; }
@@ -407,6 +466,7 @@
     for (let k = 0; k < cells.length; k++) { const i = cells[k] % nx, j = (cells[k] / nx) | 0, d = (i - mx) * (i - mx) + (j - my) * (j - my); if (d < bd) { bd = d; best = cells[k]; } }
     const tag = { x: r4((best % nx + 0.5) * dx), y: r4((((best / nx) | 0) + 0.5) * dx), name };
     if (use) tag.use = use;
+    if (shell) Object.assign(tag, shell);
     scene.roomTags.push(tag);
     return true;
   }
@@ -636,12 +696,20 @@
   }
   // The highest the top of a thing may be put: the ceiling. A sensor may go on up into an attic, to just under the roof.
   function deviceTop(scene, sim, d, x, y) {
-    const R = sim && sim.planRoof;
-    if (d.kind === 'sensor' && R && R.attic) { const c = R.cellAt(x, y); if (c >= 0 && R.cover[c] === 1) return Math.max(scene.depth, scene.depth + R.zAt(c, x, y) - 0.1); }
-    return scene.depth;
+    const R = sim && sim.planRoof, top = heightAt(scene, sim, x, y);      // (the ceiling of the room it is in)
+    if (d.kind === 'sensor' && R && R.attic) { const c = R.cellAt(x, y); if (c >= 0 && R.cover[c] === 1) return Math.max(top, (sim.tall ? R.base[c] : scene.depth) + R.zAt(c, x, y) - 0.1); }
+    return top;
+  }
+  // The ceiling a run of duct passes over: the tallest of the rooms along it (a run above the ceiling lies over that one).
+  function ductOver(scene, sim, k) {
+    if (!sim || !sim.tall) return scene.depth;
+    let h = 0;
+    for (let q = 0; q <= 8; q++) { const x = k.x1 + (k.x2 - k.x1) * q / 8, y = k.y1 + (k.y2 - k.y1) * q / 8, c = sim.cellAt(x, y); if (c >= 0 && sim.roomOf[c] >= 0 && sim.roomHigh[sim.roomOf[c]] > h) h = sim.roomHigh[sim.roomOf[c]]; }
+    return h || topHeight(scene, sim);
   }
   // Is this sensor above the ceiling (reading the attic, not a room)?
-  const inAttic = (scene, d) => d.kind === 'sensor' && d.z != null && d.z + 0.08 >= scene.depth;
+  // (sim: the flat solver object, where rooms can have ceiling heights of their own: the ceiling is the one of the room it is over)
+  const inAttic = (scene, d, sim) => d.kind === 'sensor' && d.z != null && d.z + 0.08 >= (sim ? heightAt(scene, sim, d.x, d.y) : scene.depth);
   // Where a thing is drawn, floor to top, when that is not where it meets the room's air: a rooftop unit stands on the roof.
   const seenSpan = (d, depth) => (lookOf(d) === 'rtu' ? [depth + 0.3, depth + 1.5] : deviceSpan(d, depth));
   function deviceSpanOf(kind, depth) {
@@ -975,6 +1043,7 @@
     solid.fill(0); tag.fill(0); kCond.fill(AIR.k); rhoCp.fill(AIR.rhoCp);
     sim.absorb.fill(0.6); sim.trans.fill(0);
     const gap = new Uint8Array(n);   // cells of open windows and doors
+    const shut = [];                 // cells of shut ones, with what each passes (for rooms taller or lower than the building's ceiling: setHeights)
     const owner = new Int16Array(n).fill(-1);   // which wall each solid cell came from
     const clampI = (v) => Math.max(0, Math.min(nx - 1, v));
     const clampJ = (v) => Math.max(0, Math.min(ny - 1, v));
@@ -1032,6 +1101,7 @@
           kCond[c] = cond * 2 * half * share;
           rhoCp[c] = o.kind === 'door' ? (o.dock ? DOCK.rhoCp : DOOR.rhoCp) : 1.0e5;
           sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, glassOf(o).sun * share) : 0;
+          shut.push({ c, cond: cond * share, wall: 1 / wallR(w0), thick: 2 * half });
         }
       }
     }
@@ -1041,11 +1111,12 @@
     findRooms(sim, gap);
     const roomOf = sim.roomOf;
     sim.clearSources();
+    setHeights(scene, sim, gap, owner, shut);
     // the ceiling over the rooms, and the roof and attic above it (floor plans)
     if (scene.mode === 'plan') {
       let R = sim.planRoof;
       if (!R || R.nx !== nx || R.ny !== ny || R.dx !== dx) R = sim.planRoof = new Roof.Roof(nx, ny, dx);
-      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), depth: scene.depth });
+      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), roomCeil: roomShells(scene, sim).ceil, depth: scene.depth, roomHigh: sim.tall ? sim.roomHigh : null });
       const list = [];
       for (let c = 0; c < n; c++) { const u = R.ceilU[c]; sim.topH[c] = u > 0 ? u / sim.depth : 0; if (u > 0) list.push(c); }
       sim.topCells = Int32Array.from(list);
@@ -1197,7 +1268,8 @@
       // flux, flow x outlet speed). That push is what stirs the room.
       // (a ceiling fan blows down: seen from above there is nowhere for that to go, so it does nothing here)
       // (a fan through a wall moves its rated air through its hole, which here is the full height of the room)
-      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (acrossOf(cells, d.angle, d.h) * sim.depth)) : (d.speed || 0);
+      // (in a room with a ceiling height of its own the push is spread over that height: the flow for each metre of the building's is sqrt(wz) of it)
+      const speed = d.kind === 'ceilfan' && scene.mode === 'plan' ? 0 : defOf(d).through ? (d.thru || 0) / (d.h * sim.depth) : d.thru ? Math.sqrt(d.thru * (d.jet || 3.5) / (acrossOf(cells, d.angle, d.h) * sim.depth)) * Math.sqrt(sim.wz[cells[0]]) : (d.speed || 0);
       let power = d.power || 0;
       if (def.thermostat || d.tstat) {
         const hp = heatPumpSpec(d);      // (a heat pump: what it can give goes by the weather when it has a data sheet)
@@ -1293,7 +1365,7 @@
           if (t.own) { deg = d.angle; across = acrossOf(t.cells, deg, d.h); jet = d.jet || 3.5; }
           else if (t.dev) { deg = t.dev.angle; across = acrossOf(t.cells, deg, t.dev.h); jet = Math.min(t.Q / t.face, 4); }
           else { const pe = t.node.parent; deg = Math.atan2(pe.down.y - pe.up.y, pe.down.x - pe.up.x) * 180 / Math.PI; across = 2 * dx; jet = Math.min(pe.v, 4); }
-          const sp = Math.sqrt(t.Q * jet / (across * sim.depth)), a = deg * Math.PI / 180;
+          const sp = Math.sqrt(t.Q * jet / (across * sim.depth)) * Math.sqrt(sim.wz[t.cells[0]]), a = deg * Math.PI / 180;
           t.throwSpeed = sp;
           blow(t.cells, sp * Math.cos(a), sp * Math.sin(a));
         }
@@ -1315,9 +1387,9 @@
         // the air it conditions: every room with one of its supply registers
         const served = new Set();
         for (const t of supTerms) { const r = roomOf[t.cells[0]]; if (r >= 0) served.add(r); }
-        let cellsServed = 0;
-        for (const r of served) cellsServed += sim.rooms[r].length;
-        u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
+        let cellsServed = 0, volServed = 0;
+        for (const r of served) { cellsServed += sim.rooms[r].length; volServed += airVolume(sim, sim.rooms[r]); }
+        u.heatCap = sim.tall && cellsServed ? AIR.rhoCp * volServed : AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
         u.served = Array.from(served);
         u.sat = supplySetting(sys);
         units.push(u);
@@ -1355,7 +1427,7 @@
     for (const u of units) {
       if (u.ducted) continue;
       const c = sim.cellAt(u.x, u.y); u.room = c >= 0 && roomOf[c] >= 0 ? roomOf[c] : -1;
-      if (u.room >= 0) u.heatCap = AIR.rhoCp * sim.rooms[u.room].length * dx * dx * sim.depth;   // J/K of the air it conditions
+      if (u.room >= 0) u.heatCap = sim.tall ? AIR.rhoCp * airVolume(sim, sim.rooms[u.room]) : AIR.rhoCp * sim.rooms[u.room].length * dx * dx * sim.depth;   // J/K of the air it conditions
     }
     // carry over what each thermostat has learned about its room
     for (const u of units) { const old = (sim.units || []).find((x) => x.id === u.id); if (old) { u.loss = old.loss; u.tPrev = old.tPrev; u.sensePrev = old.sensePrev; u.tmPrev = old.tmPrev; u.ease = old.ease; u.errPrev = old.errPrev; u.run = old.run; u.startAt = old.startAt; u.stopAt = old.stopAt; u.level = old.level; u.lag = old.lag; u.lag1 = old.lag1; } }
@@ -1370,10 +1442,10 @@
       const cls = MASS[scene.env.mass] || MASS.medium, section = scene.mode === 'section';
       const { massH, massC, Tm, T, soakH, soakC, soak, hum } = sim;
       // each room's wall, m2 for every m2 of its floor: the sides of its cells that are wall, floor to ceiling
-      const wallPer = (sim.rooms || []).map((cells) => {
+      const wallPer = (sim.rooms || []).map((cells, r) => {
         let sides = 0;
         for (let k = 0; k < cells.length; k++) { const c = cells[k], i = c % nx, j = (c / nx) | 0; if (i === 0 || solid[c - 1]) sides++; if (i === nx - 1 || solid[c + 1]) sides++; if (j === 0 || solid[c - nx]) sides++; if (j === ny - 1 || solid[c + nx]) sides++; }
-        return cells.length ? sides * sim.depth / (cells.length * dx) : 0;
+        return cells.length ? sides * (sim.tall ? sim.roomHigh[r] : sim.depth) / (cells.length * dx) : 0;
       });
       sim.roomSurface = wallPer.map((w) => STORE_AREA.floor + STORE_AREA.ceiling + w);      // m2 of surface for every m2 of floor, room by room
       let any = false;
@@ -1621,14 +1693,151 @@
   // Pressure of the air at a cell against the outdoors, Pa (nothing where it is open to the outdoors).
   const pressureAt = (sim, c) => (sim.compP && c >= 0 && sim.comp[c] >= 0 && !sim.compOpen[sim.comp[c]] ? sim.compP[sim.comp[c]] : 0);
 
+  // The ceiling height at a point of a floor plan, m: the room's there (its own or the building's); in a wall, the
+  // lower of the rooms it stands between; outdoors, the building's. sim: the flat solver object of the layout.
+  function heightAt(scene, sim, x, y) {
+    if (!sim || !sim.tall) return scene.depth;
+    const c = sim.cellAt(x, y);
+    if (c < 0) return scene.depth;
+    const r = sim.roomOf[c];
+    return r >= 0 ? sim.roomHigh[r] : r === -2 ? scene.depth : sim.wz[c] * scene.depth;
+  }
+  // The tallest ceiling of the layout, m.
+  function topHeight(scene, sim) {
+    if (!sim || !sim.tall) return scene.depth;
+    let top = 0;
+    for (const v of sim.roomHigh) if (v > top) top = v;
+    return top;
+  }
+  // A wall as the rooms beside it make it: stretches along it (s from its start, in metres), each with how high it
+  // stands (top: the ceiling of the taller room beside it) and the height its windows and doors go by (low: the
+  // lower room's). One stretch at the building's height where the rooms do not differ.
+  function wallProfile(scene, sim, w) {
+    const L = wallLen(w), half = rasterHalf(w.t, scene.dx);
+    if (!sim || !sim.tall || !(L > 1e-9)) return [{ s0: -half, s1: L + half, top: scene.depth, low: scene.depth }];
+    const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, reach = half + 0.6 * sim.dx, step = sim.dx / 2;
+    const at = (s, sg) => { const c = sim.cellAt(w.x1 + ux * s - sg * uy * reach, w.y1 + uy * s + sg * ux * reach); return c >= 0 && sim.roomOf[c] >= 0 ? sim.roomHigh[sim.roomOf[c]] : 0; };
+    let out = [];
+    for (let s = step / 2; s < L; s += step) {
+      const a = at(s, 1), b = at(s, -1), top = a || b ? Math.max(a, b) : -1, low = a && b ? Math.min(a, b) : a || b || -1, last = out[out.length - 1];
+      if (last && last.top === top && last.low === low) last.s1 = s + step / 2; else out.push({ s0: s - step / 2, s1: s + step / 2, top, low });
+    }
+    // (no room on either side: at a corner, or where another wall meets this one, it is as its neighbour; a wall with no room at all, the building's height)
+    for (let k = 1; k < out.length; k++) if (out[k].top < 0 && out[k - 1].top >= 0) { out[k].top = out[k - 1].top; out[k].low = out[k - 1].low; }
+    for (let k = out.length - 2; k >= 0; k--) if (out[k].top < 0 && out[k + 1].top >= 0) { out[k].top = out[k + 1].top; out[k].low = out[k + 1].low; }
+    if (!out.length || out[0].top < 0) return [{ s0: -half, s1: L + half, top: scene.depth, low: scene.depth }];
+    const merged = [out[0]];
+    for (let k = 1; k < out.length; k++) { const m = merged[merged.length - 1]; if (m.top === out[k].top && m.low === out[k].low) m.s1 = out[k].s1; else merged.push(out[k]); }
+    merged[0].s0 = -half; merged[merged.length - 1].s1 = L + half;
+    return merged;
+  }
+  // The R-value of the part of wall w that stands above a lower room, as an outside wall of the taller room `tall`
+  // (m2.K/W, without the air films): that of the room's other outside walls, or the wall's own where that is more.
+  const upperR = (sim, w, tall) => Math.max(wallR(w), (sim && sim.shellR && sim.shellR[tall]) || 0);
+  // The air in a set of cells, m3 (a room's cells are as tall as the room: sim.wz).
+  function airVolume(sim, cells) {
+    const cellVol = sim.dx * sim.dx * sim.depth;
+    if (!sim.tall) return cells.length * cellVol;
+    let s = 0;
+    for (let k = 0; k < cells.length; k++) s += sim.wz[cells[k]];
+    return s * cellVol;
+  }
+  // A ceiling height for each room (floor plans). sim.wz is how tall each cell is, as a share of the building's
+  // ceiling height: a room's cells by the room's own height (roomShells), the outdoor air as tall as the tallest
+  // room, and a wall (or the doorway in it) as tall as the lower of the two rooms it stands between. The part of that
+  // wall above the lower room is an outside wall of the taller room that the picture does not draw: the taller
+  // room's cells beside it lose heat through it to the outdoor air (sim.sideH). That part is taken to be built like
+  // the taller room's other outside walls (upperR: their R-value, or the wall's own as drawn where that is more, or
+  // where the room has no outside wall and no other room has one either).
+  // The flat air draws a window or a door the full height of the wall. In a room taller than the building's
+  // ceiling it is that tall and no more, with wall above it; in a lower room it is as tall as the room.
+  function setHeights(scene, sim, gap, owner, shut) {
+    const { nx, ny, n, dx, solid, roomOf, wz } = sim;
+    wz.fill(1); sim.sideH.fill(0); sim.sideCells = new Int32Array(0); sim.tall = false; sim.roomHigh = null; sim.shellR = null;
+    if (scene.mode !== 'plan' || !sim.rooms || !sim.rooms.length) return;
+    const high = roomShells(scene, sim).high, H = scene.depth;
+    sim.roomHigh = high;
+    if (!high.some((h) => h !== H)) return;
+    sim.tall = true;
+    const wr = high.map((h) => h / H);
+    let top = 1;
+    for (const w of wr) if (w > top) top = w;
+    for (let c = 0; c < n; c++) wz[c] = roomOf[c] >= 0 ? wr[roomOf[c]] : top;
+    // walls: across the wall's thickness (the shorter way through it), the lower of the rooms at its two faces
+    const REACH = 8, wall = (c) => solid[c] || gap[c];
+    const run = (i, j, di, dj) => {
+      // how many wall cells lie that way, and the room beyond them (-1: outdoors, the field's edge, or too far)
+      for (let s = 1; s <= REACH + 1; s++) {
+        const a = i + di * s, b = j + dj * s;
+        if (a < 0 || b < 0 || a >= nx || b >= ny) return [s - 1, -1];
+        const c = a + b * nx;
+        if (!wall(c)) return [s - 1, roomOf[c]];
+      }
+      return [Infinity, -1];
+    };
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const c = i + j * nx;
+      if (!wall(c)) continue;
+      const l = run(i, j, -1, 0), r = run(i, j, 1, 0), u = run(i, j, 0, -1), d = run(i, j, 0, 1), rx = l[0] + r[0], ry = u[0] + d[0];
+      let w = Infinity;
+      const take = (e) => { if (e[1] >= 0 && wr[e[1]] < w) w = wr[e[1]]; };
+      if (rx <= ry && rx < REACH) { take(l); take(r); }
+      if (ry <= rx && ry < REACH) { take(u); take(d); }
+      wz[c] = w < Infinity ? w : top;
+    }
+    // each room's outside walls: their R-value, side by side of its cells (a room with none: the building's)
+    {
+      const n1 = new Float64Array(sim.rooms.length), g1 = new Float64Array(sim.rooms.length);
+      let nAll = 0, gAll = 0;
+      for (let r = 0; r < sim.rooms.length; r++) {
+        const cells = sim.rooms[r];
+        for (let k = 0; k < cells.length; k++) {
+          const c = cells[k], i = c % nx, j = (c / nx) | 0;
+          for (const [di, dj] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+            const a = i + di, b = j + dj, s = a + b * nx;
+            if (a < 0 || b < 0 || a >= nx || b >= ny || !solid[s] || owner[s] < 0) continue;
+            const e = run(i, j, di, dj);
+            if (e[1] !== -2 || !(e[0] < REACH)) continue;
+            n1[r]++; g1[r] += 1 / wallR(scene.walls[owner[s]]);
+          }
+        }
+        nAll += n1[r]; gAll += g1[r];
+      }
+      sim.shellR = Array.from(n1, (v, r) => (v > 0 ? v / g1[r] : nAll > 0 ? nAll / gAll : 0));
+    }
+    // the part of a wall above the lower room: an outside wall of the taller room's cells beside it
+    const ho = FILM_STILL + FILM_PER_SPEED * (sim.windSpeed || 0), list = [];
+    for (let r = 0; r < sim.rooms.length; r++) {
+      const cells = sim.rooms[r], w = wr[r];
+      for (let k = 0; k < cells.length; k++) {
+        const c = cells[k], i = c % nx, j = (c / nx) | 0;
+        let g = 0;
+        for (const s of [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1]) {
+          if (s < 0 || !wall(s) || !(wz[s] < w - 1e-9) || owner[s] < 0) continue;
+          g += (w - wz[s]) / (1 / FILM_STILL + upperR(sim, scene.walls[owner[s]], r) + 1 / ho);
+        }
+        if (g > 0) { sim.sideH[c] = g / dx; list.push(c); }
+      }
+    }
+    sim.sideCells = Int32Array.from(list);
+    // shut windows and doors
+    for (const o of shut) {
+      const w = wz[o.c];
+      if (w > 1) sim.kCond[o.c] = (o.cond + (w - 1) * o.wall) / w * o.thick;
+      else if (w < 1) sim.trans[o.c] *= w;
+    }
+  }
+
   // Where the leaks are: the indoor cells along an outside wall (a window or door counts), each by
   // how many of its sides are such a wall. Which floor cells lose heat downward, and how much.
   function shellLosses(scene, sim) {
     const { nx, ny, dx, solid, roomOf } = sim, plan = scene.mode === 'plan';
-    const leak = LEAKS[scene.env.leak] || LEAKS.none, floor = plan ? FLOORS[scene.env.floor] || FLOORS.none : FLOORS.none;
+    const leak = LEAKS[scene.env.leak] || LEAKS.none;
+    // what is under each room's floor (its own, or the building's); a side view has no floor to lose through
+    const floors = plan ? roomShells(scene, sim).floor : (sim.rooms || []).map(() => FLOORS.none), kinds = floors.length ? [...new Set(floors)] : [FLOORS.none];
     sim.vent.fill(0); sim.botH.fill(0);
-    sim.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
-    sim.leakAir = floor.air ? { air: floor.air, share: floor.share } : null;      // (the air that comes up through the floor, and how cold the space under it is)
+    sim.leakAir = floorAir(floors, (sim.rooms || []).map((cells) => cells.length));      // (the air that comes up through the floor, and how cold the space under it is)
+    sim.leakGround = sim.leakAir && scene.env.ground === 'damp' ? { share: sim.leakAir.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
     // is the wall on this side of cell (i, j) an outside wall: solid, with outdoor air beyond it?
     const outside = (i, j, di, dj) => {
       for (let s = 1; s <= 12; s++) {
@@ -1639,42 +1848,52 @@
       }
       return false;
     };
-    const indoor = [], edge = [], faces = [];
+    const indoor = [], edge = [], faces = [], lw = [];      // (lw: what each edge cell's leaks go by: its sides of outside wall, times its height where rooms differ)
     let total = 0;
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       const c = i + j * nx;
       if (!(roomOf[c] >= 0)) continue;
       indoor.push(c);
       const f = (outside(i, j, 1, 0) ? 1 : 0) + (outside(i, j, -1, 0) ? 1 : 0) + (outside(i, j, 0, 1) ? 1 : 0) + (outside(i, j, 0, -1) ? 1 : 0);
-      if (f) { edge.push(c); faces.push(f); total += f; }
+      if (f) { const w = sim.tall ? f * sim.wz[c] : f; edge.push(c); faces.push(f); lw.push(w); total += w; }
     }
     const cellVol = dx * dx * sim.depth;
     sim.indoorCells = Int32Array.from(indoor);
     if (leak.ach50 > 0 && total > 0) {
-      sim.ventCells = Int32Array.from(edge); sim.ventW = Float32Array.from(faces, (f) => f / total / cellVol);
-      sim.leakEla = leakArea(leak.ach50, indoor.length * cellVol);
+      sim.ventCells = Int32Array.from(edge); sim.ventW = Float32Array.from(lw, (f) => f / total / cellVol);
+      sim.leakEla = leakArea(leak.ach50, airVolume(sim, indoor));
     } else { sim.ventCells = new Int32Array(0); sim.ventW = new Float32Array(0); sim.leakEla = 0; sim.leakQ = 0; }
     updateLeak(sim);
-    // the floor
+    // the floor: the rooms over each kind of floor in turn (one kind, where no room has a floor of its own)
     const list = [];
-    if (floor.edge) {
-      // a slab: the strip of floor within FLOOR_STRIP of an outside wall carries the edge loss
-      const dist = new Int16Array(nx * ny).fill(-1), reach = Math.max(1, Math.round(FLOOR_STRIP / dx));
-      let front = edge.slice();
-      for (const c of front) dist[c] = 1;
-      for (let d = 2; d <= reach && front.length; d++) {
-        const next = [];
-        for (const c of front) for (const q of [c - 1, c + 1, c - nx, c + nx]) if (q >= 0 && q < nx * ny && roomOf[q] >= 0 && dist[q] < 0) { dist[q] = d; next.push(q); }
-        front = next;
+    let dist = null;
+    for (const floor of kinds) {
+      const mine = kinds.length > 1 ? (c) => floors[roomOf[c]] === floor : () => true;
+      if (floor.edge) {
+        // a slab: the strip of floor within FLOOR_STRIP of an outside wall carries the edge loss
+        if (!dist) {
+          dist = new Int16Array(nx * ny).fill(-1);
+          const reach = Math.max(1, Math.round(FLOOR_STRIP / dx));
+          let front = edge.slice();
+          for (const c of front) dist[c] = 1;
+          for (let d = 2; d <= reach && front.length; d++) {
+            const next = [];
+            for (const c of front) for (const q of [c - 1, c + 1, c - nx, c + nx]) if (q >= 0 && q < nx * ny && roomOf[q] >= 0 && dist[q] < 0) { dist[q] = d; next.push(q); }
+            front = next;
+          }
+        }
+        const strip = [];
+        let sides = 0;      // (the outside wall of these rooms, in cell sides)
+        for (const c of indoor) if (dist[c] > 0 && mine(c)) strip.push(c);
+        for (let k = 0; k < edge.length; k++) if (mine(edge[k])) sides += faces[k];
+        const u = strip.length ? floor.edge * (sides * dx) / (strip.length * dx * dx) : 0;
+        for (const c of strip) { sim.botH[c] = u / sim.depth; list.push(c); }
+      } else {
+        const u = floorU(floor);
+        if (u > 0) for (const c of indoor) if (mine(c)) { sim.botH[c] = u / sim.depth; list.push(c); }
       }
-      for (const c of indoor) if (dist[c] > 0) list.push(c);
-      const u = list.length ? floor.edge * (total * dx) / (list.length * dx * dx) : 0;
-      for (const c of list) sim.botH[c] = u / sim.depth;
-    } else {
-      const u = floorU(floor);
-      if (u > 0) for (const c of indoor) { sim.botH[c] = u / sim.depth; list.push(c); }
     }
-    sim.botCells = Int32Array.from(list);
+    sim.botCells = kinds.length > 1 ? Int32Array.from(list).sort() : Int32Array.from(list);
   }
   // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
   // (works for the flat solver and for 3D air alike)
@@ -2096,16 +2315,18 @@
       t += T[c]; c2 += co2[c]; q += heat[c]; hw += sim.hum[c];
       const sv = src[c] - sim.crk[c]; if (sv > 0) sup += sv; else exh -= sv;      // (what fans and vents give and take; the air through the cracks has its own line)
     }
-    const volume = n * cellVol, ceil = sim.ceilingHeat(cells);
+    const volume = airVolume(sim, cells), ceil = sim.ceilingHeat(cells), side = sim.sideHeat(cells);
     let lf = 0;
     for (let k = 0; k < n; k++) lf += sim.vent[cells[k]] + sim.mk[cells[k]];
     return {
-      index: r, cells: n, volume,
+      index: r, cells: n, volume, height: sim.roomHigh ? sim.roomHigh[r] : sim.depth,
+      // (sideLoss: out through the part of its walls that stands above a lower room beside it)
+      sideLoss: side,
       // seen from the side, the floor is the room's width times its depth into the picture
       area: scene.mode === 'section' ? (maxI - minI + 1) * dx * sim.depth : n * dx * dx,
       box: [minI * dx, minJ * dx, (maxI + 1) * dx, (maxJ + 1) * dx],
       temp: t / n, hum: hw / n, co2: 420 + c2 / n, supply: sup * cellVol, exhaust: exh * cellVol, heat: q * cellVol,
-      surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
+      surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil + side, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
       // down through the floor and out with the air that leaks (W, negative: losing), and the outdoor air the leaks bring in (m3/s)
       floorLoss: sim.floorHeat(cells), leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
       // how far the room's air sits above (or below) the outdoor air's pressure, Pa: what its fans and its cracks settle at
@@ -2271,7 +2492,7 @@
     for (const o of scene.openings) { o.pos = k(o.pos); o.w = k(o.w); }
     for (const d of scene.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
     for (const d of scene.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
-    for (const t of scene.roomTags || []) { t.x = k(t.x); t.y = k(t.y); }
+    for (const t of scene.roomTags || []) { t.x = k(t.x); t.y = k(t.y); if (t.height > 0) t.height = scene.grid === 'ft' ? Math.round(t.height / FT * 2) / 2 * FT : Math.round(t.height * 10) / 10; }
     if (scene.blueprint) { const b = scene.blueprint, f = to / from; b.cx *= f; b.cy *= f; b.mpp *= f; }
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
@@ -2399,8 +2620,8 @@
     // (a tag holds a room's name, its use where it has one of its own, or both)
     out.roomTags = (Array.isArray(s.roomTags) ? s.roomTags : []).slice(0, 200)
       .filter((t) => t && Number.isFinite(+t.x) && Number.isFinite(+t.y))
-      .map((t) => { const o = { x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: typeof t.name === 'string' ? t.name.trim().slice(0, 24) : '' }, u = cleanRoomUse(t.use); if (u) o.use = u; return o; })
-      .filter((t) => t.name || t.use);
+      .map((t) => { const o = { x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: typeof t.name === 'string' ? t.name.trim().slice(0, 24) : '' }, u = cleanRoomUse(t.use), sh = out.mode === 'plan' ? cleanRoomShell(t) : null; if (u) o.use = u; if (sh) Object.assign(o, sh); return o; })
+      .filter((t) => t.name || t.use || t.ceiling || t.floor || t.height);
     {
       // the place of a blueprint picture (the picture itself is kept by the app)
       const b = s.blueprint;
@@ -2849,7 +3070,7 @@
 
   return {
     SIM_DT, MATERIALS, GLAZING, TYPED, typed, wallR, glassOf, labelU, LABEL_FILMS, ceilingRsi, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
-    newScene, sceneW, sceneH, roomName, nameRoom, roomUse, setRoomUse, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
+    newScene, sceneW, sceneH, roomName, nameRoom, roomUse, setRoomUse, roomShell, setRoomShell, roomShells, floorAir, airVolume, heightAt, topHeight, wallProfile, ductOver, upperR, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, econOf, supplySetting, boxTargets, boxUnits, redo, SAT_USUAL, GAS, burnsGas, makeupGas, gasUse, hoodArea, openShare, curtainDoor, DOCK, openingLabel, OPENING_TOOLS, heatMost, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,

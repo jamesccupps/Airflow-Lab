@@ -97,7 +97,7 @@
           default: return [0.2 * dp, 0.8 * dp];
         }
       }
-      return S.seenSpan(d, dp);      // (a rooftop unit is drawn on the roof)
+      return S.seenSpan(d, this.hAt(d.x, d.y));      // (a rooftop unit is drawn on the roof; the ceiling is its own room's)
     }
     // A box given the way the flat picture gives it: centre, the angle it points, its length
     // along that and width across it, and its span in the third direction.
@@ -152,7 +152,7 @@
       const T = this.T, a = d.angle * Math.PI / 180, q = new T.Quaternion(), e = new T.Euler();
       if (!this.section) {
         q.setFromEuler(e.set(0, -a, 0));
-        return { pos: this.P(d.x, d.y, (t0 + t1) / 2), q, L: d.w, H: t1 - t0, W: d.h, plan: true, upright: true, floor: t0, ceil: Math.max(0, this.depth - t1) };
+        return { pos: this.P(d.x, d.y, (t0 + t1) / 2), q, L: d.w, H: t1 - t0, W: d.h, plan: true, upright: true, floor: t0, ceil: Math.max(0, this.hAt(d.x, d.y) - t1) };
       }
       const pos = this.P(d.x, d.y, (t0 + t1) / 2);
       if (d.kind === 'ceilfan' || d.kind === 'register') {
@@ -222,7 +222,10 @@
       if (this.cloud) { this.cloud.dispose(); this.cloud = null; }
       if (this.floor3) { this.floor3.dispose(); this.floor3 = null; }
       this.section = scene.mode === 'section';
-      this.W = S.sceneW(scene); this.H = S.sceneH(scene); this.depth = scene.depth;
+      // (depth: the tallest ceiling; hAt: the ceiling height at a point, where rooms have their own; openH: the height an opening's wall gives it)
+      this.W = S.sceneW(scene); this.H = S.sceneH(scene); this.depth = S.topHeight(scene, sim);
+      this.hAt = (x, y) => S.heightAt(scene, sim, x, y);
+      this.openH = (o) => { const w = S.wallById(scene, o.wall); if (!w || !sim.tall) return scene.depth; const run = S.wallProfile(scene, sim, w).find((p) => o.pos >= p.s0 && o.pos <= p.s1); return run ? run.low : scene.depth; };
       const W = this.W, H = this.H, dp = this.depth, sec = this.section;
       this.scene.background = new T.Color(sec ? 0x0c1320 : 0x0a0c10);
 
@@ -273,7 +276,7 @@
       this.wallLooks = [];
       const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });
       const doorMat = this.lam(0xb07f4e), ventMat = this.lam(0x59636f), frameMat = this.lam(0xe8edf2);
-      const spanOf = (o) => S.openingSpan(o, dp);
+      const spanOf = (o) => S.openingSpan(o, this.openH(o));
       for (const w0 of scene.walls) {
         // (on the big cells a wall stands where the grid has it: S.rasterLine)
         const w = S.isCoarse(scene) ? Object.assign({}, w0, S.rasterLine(w0, scene.dx)) : w0;
@@ -303,10 +306,13 @@
           return mesh;
         };
         const ops = scene.openings.filter((o) => o.wall === w.id).sort((a, b) => a.pos - b.pos);
+        // (the wall stands as high as the taller room beside it: one stretch, or several where the rooms along it differ)
+        const runs = sec ? [{ s0: -half, s1: L + half, top: dp }] : S.wallProfile(scene, sim, w);
+        const upTo = (s0, s1, t0, material, tg) => { for (const p of runs) piece(Math.max(s0, p.s0), Math.min(s1, p.s1), t0, p.top, material, tg); };
         let s = -half;
         for (const o of ops) {
           const a = o.pos - o.w / 2, b = o.pos + o.w / 2, otag = { type: 'opening', id: o.id };
-          piece(s, a, 0, dp, mat, tag);
+          upTo(s, a, 0, mat, tag);
           s = b;
           if (sec) {
             // seen from the side an opening runs the whole depth of the slice
@@ -317,10 +323,10 @@
           const [sill, head] = spanOf(o), doorTop = head, vent0 = sill, vent1 = head;
           if (o.kind === 'gap') {
             // a way through with nothing in it: the wall below and above, and a thin lining at each side and across the top
-            piece(a, b, 0, sill, mat, tag); piece(a, b, head, dp, mat, tag);
+            piece(a, b, 0, sill, mat, tag); upTo(a, b, head, mat, tag);
             piece(a, a + 0.03, sill, head, frameMat, otag, th + 0.02); piece(b - 0.03, b, sill, head, frameMat, otag, th + 0.02); piece(a, b, head - 0.03, head, frameMat, otag, th + 0.02);
           } else if (o.kind === 'door') {
-            piece(a, b, 0, sill, mat, tag); piece(a, b, doorTop, dp, mat, tag);
+            piece(a, b, 0, sill, mat, tag); upTo(a, b, doorTop, mat, tag);
             if (!o.open) {
               piece(a, b, sill, doorTop, doorMat, otag, 0.05);
               const kx = b - 0.09, kz = sill + Math.min(1, (doorTop - sill) * 0.48);
@@ -331,11 +337,11 @@
               this.box(w.x1 + ux * lx - uy * ly, w.y1 + uy * lx + ux * ly, deg + 90, o.w, 0.05, sill, doorTop, doorMat, otag);
             }
           } else if (o.kind === 'vent') {
-            piece(a, b, 0, vent0, mat, tag); piece(a, b, vent1, dp, mat, tag);
+            piece(a, b, 0, vent0, mat, tag); upTo(a, b, vent1, mat, tag);
             if (!o.open) piece(a, b, vent0, vent1, ventMat, otag, th * 0.6);
             else { piece(a, b, vent0, vent0 + 0.04, frameMat, otag); piece(a, b, vent1 - 0.04, vent1, frameMat, otag); }
           } else {
-            piece(a, b, 0, sill, mat, tag); piece(a, b, head, dp, mat, tag);
+            piece(a, b, 0, sill, mat, tag); upTo(a, b, head, mat, tag);
             piece(a, b, sill - 0.03, sill, frameMat, otag, th + 0.06);
             // the frame all round, and the glass or the open hole
             piece(a, b, head, head + 0.03, frameMat, otag, th + 0.06);
@@ -343,7 +349,7 @@
             if (!o.open) { piece(a, b, sill, head, glass, otag, 0.04); if (b - a > 1.1) piece((a + b) / 2 - 0.015, (a + b) / 2 + 0.015, sill, head, frameMat, otag, 0.06); }
           }
         }
-        piece(s, L + half, 0, dp, mat, tag);
+        upTo(s, L + half, 0, mat, tag);
       }
 
       // equipment and people
@@ -371,7 +377,14 @@
       this.ductMeshes = [];
       const net = sim.ductNet, ducts = scene.ducts || [];
       // (above the ceiling: in it, in the attic, or outside the heated space; hung under it when it runs in the open)
-      const lift = (D, k) => (sec ? dp / 2 : S.ductHeight(k, dp, D));
+      const over = new Map(), overOf = (k) => {
+        if (!sim.tall || k.x1 == null) return dp;
+        let h = over.get(k);
+        if (h == null) { h = 0; for (let q = 0; q <= 8; q++) { const x = k.x1 + (k.x2 - k.x1) * q / 8, y = k.y1 + (k.y2 - k.y1) * q / 8; if (app.roomAt(x, y) >= 0) h = Math.max(h, this.hAt(x, y)); } if (!h) h = dp; over.set(k, h); }
+        return h;
+      };
+      this.ductOver = overOf;
+      const lift = (D, k) => (sec ? dp / 2 : S.ductHeight(k, overOf(k), D));
       let top = sec ? 0 : dp;
       for (const k of ducts) {
         const look = app.ductLook(k), D = look.size, tag = { type: 'duct', id: k.id };
@@ -385,7 +398,7 @@
           this.cyl(p0, p1, D / 2 + 0.035, new T.MeshLambertMaterial({ color: 0xb9a26a, transparent: true, opacity: 0.28, depthWrite: false }), tag);
         }
         this.ductMeshes.push({ k, mesh, map, D });
-        if (!sec) top = Math.max(top, dp + 0.12 + D);
+        if (!sec) top = Math.max(top, overOf(k) + 0.12 + D);
         // where a run ends on a register or an air handler, a short drop joins the two
         if (!sec) {
           for (const [x, y] of [[k.x1, k.y1], [k.x2, k.y2]]) {
@@ -413,9 +426,10 @@
       const roofDrawn = !sec && sim.planRoof && sim.planRoof.cells.length && app.state.roofShow !== 'off';
       if (!sec && !roofDrawn && app.state.ceilingShow !== false && sim.rooms && sim.rooms.length) {
         let n = 0; for (const r of sim.rooms) n += r.length;
-        const pos = new Float32Array(n * 12), idx = new Uint32Array(n * 6), dx = sim.dx, y = dp + 0.004;
+        const pos = new Float32Array(n * 12), idx = new Uint32Array(n * 6), dx = sim.dx;
         let q = 0;
-        for (const r of sim.rooms) for (const c of r) {
+        for (let ri = 0; ri < sim.rooms.length; ri++) for (const c of sim.rooms[ri]) {
+          const y = (sim.tall ? sim.roomHigh[ri] : dp) + 0.004;
           const x0 = (c % sim.nx) * dx, z0 = ((c / sim.nx) | 0) * dx, o = q * 12;
           pos.set([x0, y, z0, x0 + dx, y, z0, x0 + dx, y, z0 + dx, x0, y, z0 + dx], o);
           idx.set([q * 4, q * 4 + 2, q * 4 + 1, q * 4, q * 4 + 3, q * 4 + 2], q * 6); q++;
@@ -491,7 +505,7 @@
     // on a second sheet just above it, redrawn as they change. "See-through" keeps the rooms in view.
     buildRoof(R) {
       const T = this.T, dp = this.depth, dx = R.dx, nx = R.nx, cells = R.cells, n = cells.length;
-      const ghost = this.app.state.roofShow !== 'solid';
+      const ghost = this.app.state.roofShow !== 'solid', stepped = !!this.app.state.sim.tall;
       const pos = new Float32Array(n * 12), idx = new Uint32Array(n * 6), base = new Float32Array(n * 4), uvs = new Float32Array(n * 8);
       const shingle = R.flat ? null : M.surface(T, 'shingle'), tile = shingle ? shingle.userData.tile : [1, 1];
       const wallPos = [];
@@ -499,10 +513,11 @@
         const c = cells[k], i = c % nx, j = (c / nx) | 0, x0 = i * dx, x1 = x0 + dx, y0 = j * dx, y1 = y0 + dx;
         const z = [R.zAt(c, x0, y0), R.zAt(c, x1, y0), R.zAt(c, x1, y1), R.zAt(c, x0, y1)], o = k * 12;
         const xs = [x0, x1, x1, x0], ys = [y0, y0, y1, y1];
+        const bz = stepped ? R.base[c] : dp, low = stepped ? bz - (R.flat ? 0 : R.drop[c]) : dp;      // (bz: where the roof's heights are counted from here; low: the ceiling under it)
         // shingle courses run level along the slope: across by the distance along the eave, up by the distance up the slope
         const gx = R.gx[c], gy = R.gy[c], gl = Math.hypot(gx, gy);
         for (let q = 0; q < 4; q++) {
-          pos[o + 3 * q] = xs[q]; pos[o + 3 * q + 1] = dp + z[q]; pos[o + 3 * q + 2] = ys[q]; base[k * 4 + q] = dp + z[q];
+          pos[o + 3 * q] = xs[q]; pos[o + 3 * q + 1] = bz + z[q]; pos[o + 3 * q + 2] = ys[q]; base[k * 4 + q] = bz + z[q];
           uvs[k * 8 + 2 * q] = (gl > 1e-6 ? (-xs[q] * gy + ys[q] * gx) / gl : xs[q]) / tile[0];
           uvs[k * 8 + 2 * q + 1] = (gl > 1e-6 ? z[q] * R.sec[c] / gl : ys[q]) / tile[1];
         }
@@ -510,10 +525,12 @@
         if (R.cover[c] !== 1) continue;
         // the attic's end walls: where the building stops and the roof stands above the ceiling
         const side = (q0, q1, nb) => {
-          if (nb >= 0 && R.cover[nb] === 1) return;
-          const za = Math.max(0, z[q0]), zb = Math.max(0, z[q1]);
-          if (za + zb < 0.02) return;
-          wallPos.push(xs[q0], dp, ys[q0], xs[q1], dp, ys[q1], xs[q1], dp + zb, ys[q1], xs[q0], dp, ys[q0], xs[q1], dp + zb, ys[q1], xs[q0], dp + za, ys[q0]);
+          // (the building's end, or under a flat roof the step down to a lower room's roof)
+          const step = stepped && R.flat && nb >= 0 && R.cover[nb] && R.base[nb] < bz - 1e-6;
+          if (nb >= 0 && R.cover[nb] === 1 && !step) return;
+          const za = Math.max(0, z[q0]), zb = Math.max(0, z[q1]), from = step ? R.base[nb] + R.heel : low;
+          if (za + zb + (bz - from) < 0.02) return;
+          wallPos.push(xs[q0], from, ys[q0], xs[q1], from, ys[q1], xs[q1], bz + zb, ys[q1], xs[q0], from, ys[q0], xs[q1], bz + zb, ys[q1], xs[q0], bz + za, ys[q0]);
         };
         side(0, 1, j > 0 ? c - nx : -1); side(1, 2, i < nx - 1 ? c + 1 : -1); side(2, 3, j < R.ny - 1 ? c + nx : -1); side(3, 0, i > 0 ? c - 1 : -1);
       }
@@ -676,7 +693,12 @@
       const opening = !!S.OPENING_TOOLS[tool];
       if (opening && ed.opDrag) return this.onWall(e, ed.opDrag.wall);
       // a thing for the ceiling goes where the pointer is on the ceiling
-      if (S.ON_CEILING[tool]) { const pc = this.planeAt(e, this.depth); if (pc) return pc; }
+      if (S.ON_CEILING[tool]) {
+        // (the ceiling of the room under the pointer: found on the tallest ceiling first, then on that room's own)
+        let pc = this.planeAt(e, this.depth);
+        if (pc && this.app.state.sim.tall) { for (let q = 0; q < 3; q++) { const h = this.hAt(pc.x, pc.y), p2 = this.planeAt(e, h); if (!p2) break; pc = p2; } }
+        if (pc) return pc;
+      }
       if (opening || S.DEVICES[tool]) {
         const s = this.setRay(e);
         // the first solid thing the pointer is on: a wall (not one turned to glass) or the floor
@@ -745,7 +767,7 @@
     }
     // Raising or lowering a thing: the pointer's way up the screen, in the thing's own steps.
     beginLift(type, obj, e) {
-      const dp = this.depth, sp = type === 'device' ? this.span(obj) : S.openingSpan(obj, dp);
+      const dp = type === 'device' ? this.hAt(obj.x, obj.y) : this.openH(obj), sp = type === 'device' ? this.span(obj) : S.openingSpan(obj, dp);
       const w = type === 'opening' ? S.wallById(this.app.state.scene, obj.wall) : null;
       const x = w ? (w.x1 + w.x2) / 2 : obj.x, y = w ? (w.y1 + w.y2) / 2 : obj.y;
       this.edit = { kind: 'lift', type, obj, z0: sp[0], z1: sp[1], y0: e.clientY, k: 1 / this.pxPerM(x, (sp[0] + sp[1]) / 2, y), moved: false };
@@ -785,7 +807,7 @@
             if (o.z === nz) return;
             o.z = nz;
           } else {
-            const o = m.obj, z0 = r4(Math.max(0, Math.min(this.depth - tall, m.z0 + dz)));
+            const o = m.obj, z0 = r4(Math.max(0, Math.min(this.hAt(o.x, o.y) - tall, m.z0 + dz)));
             if (o.z0 === z0) return;
             o.z0 = z0; o.z1 = r4(z0 + tall);
           }

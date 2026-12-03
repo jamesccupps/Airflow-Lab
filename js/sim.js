@@ -74,6 +74,14 @@
       const nv = this.nv = nx * (ny + 1);
 
       this.depth = 2.5;        // m, thickness of the slice (turns watts into W/m3)
+      // The rooms of a floor plan can have ceilings of different heights. wz is how tall each cell is, as a share of
+      // `depth` (1 everywhere unless the layout says otherwise: roomHeights in scene.js). The flow stays the air that
+      // crosses a face for each metre of `depth`, and every amount for each m3 stays for each m3 of a cell `depth` tall:
+      // so what goes through a doorway leaves one room and enters the next whole, whatever their heights. A taller
+      // cell holds more air (its heat, vapour, smoke and CO2 change more slowly) and has taller walls: aU and aV
+      // are the height of each face that heat is conducted through, the lower of the two cells beside it.
+      this.wz = new Float64Array(n).fill(1);
+      this.aU = new Float64Array(nu).fill(1); this.aV = new Float64Array(nv).fill(1);
       this.gravity = false;    // true in section view
       this.tout = 0;           // outdoor temperature, also the buoyancy reference
       this.mixing = 0;         // m2/s, extra scalar diffusivity in air (unresolved mixing)
@@ -165,6 +173,9 @@
       this.leakQ = 0; this.leakEla = 0;        // outdoor air coming in now, m3/s; the size of the leaks, cm2
       this.botH = new Float32Array(n);         // W/m3.K between the air cell and what is under its floor
       this.botCells = new Int32Array(0);       // the cells that lose heat through the floor
+      // the part of a taller room's wall that stands above a lower room beside it: an outside wall the picture does not draw
+      this.sideH = new Float32Array(n);        // W/m3.K between the air cell and the outdoor air through that part
+      this.sideCells = new Int32Array(0);
       this.planRoof = null;                    // the roof and attic of a floor plan (roof.js), stepped along with the air
       this.lin = null;
       this.gU = new Float32Array(nu); this.gV = new Float32Array(nv);
@@ -331,13 +342,14 @@
 
       // conduction: conductance per face, W/m2.K. For a solid/air face the
       // array holds the solid half-cell resistance and the film is added live.
-      const { gU, gV, filmU, filmV, kCond } = this;
+      const { gU, gV, filmU, filmV, kCond, wz, aU, aV } = this;
       const gAir = (AIR.k + AIR.rhoCp * this.mixing) / dx;
-      gU.fill(0); gV.fill(0); filmU.fill(0); filmV.fill(0);
+      gU.fill(0); gV.fill(0); filmU.fill(0); filmV.fill(0); aU.fill(1); aV.fill(1);
       for (let j = 0; j < ny; j++) {
         for (let i = 1; i < nx; i++) {
           const f = i + j * NU, c = i + j * nx, a = c - 1;
           const sa = solid[a], sc = solid[c];
+          aU[f] = wz[a] < wz[c] ? wz[a] : wz[c];
           if (!sa && !sc) gU[f] = gAir;
           else if (sa && sc) gU[f] = 1 / (0.5 * dx / kCond[a] + 0.5 * dx / kCond[c]);
           else { filmU[f] = 1; gU[f] = 0.5 * dx / kCond[sa ? a : c]; }
@@ -347,6 +359,7 @@
         for (let i = 0; i < nx; i++) {
           const f = i + j * nx, a = f - nx;
           const sa = solid[a], sc = solid[f];
+          aV[f] = wz[a] < wz[f] ? wz[a] : wz[f];
           if (!sa && !sc) gV[f] = gAir;
           else if (sa && sc) gV[f] = 1 / (0.5 * dx / kCond[a] + 0.5 * dx / kCond[f]);
           else { filmV[f] = 1; gV[f] = 0.5 * dx / kCond[sa ? a : f]; }
@@ -690,7 +703,7 @@
     // more air than it loses leaks the excess out at its own value; one that loses more
     // draws outdoor air in through its shell.
     advectScalar(phi, phiOut, ref, supply, dts, nsub) {
-      const { nx, ny, dx, u, v, FU, FV, solid, nf, fluid, fluidUL, res, src, leak } = this;
+      const { nx, ny, dx, u, v, FU, FV, solid, nf, fluid, fluidUL, res, src, leak, wz } = this;
       const NU = nx + 1, cdt = dts / dx;
       for (let sub = 0; sub < nsub; sub++) {
         for (let j = 0; j < ny; j++) {
@@ -706,7 +719,7 @@
                 face = phi[c - 1];
                 if (i < nx && i >= 2 && !solid[c - 2]) {
                   const d = phi[c] - face;
-                  if (d !== 0) { const rr = (face - phi[c - 2]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 - vel * cdt) * d; }
+                  if (d !== 0) { const rr = (face - phi[c - 2]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 - vel * cdt / wz[c - 1]) * d; }
                 }
               }
             } else {
@@ -715,7 +728,7 @@
                 face = phi[c];
                 if (i > 0 && i + 1 < nx && !solid[c + 1]) {
                   const d = phi[c - 1] - face;
-                  if (d !== 0) { const rr = (face - phi[c + 1]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 + vel * cdt) * d; }
+                  if (d !== 0) { const rr = (face - phi[c + 1]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 + vel * cdt / wz[c]) * d; }
                 }
               }
             }
@@ -733,7 +746,7 @@
                 face = phi[f - nx];
                 if (j < ny && j >= 2 && !solid[f - 2 * nx]) {
                   const d = phi[f] - face;
-                  if (d !== 0) { const rr = (face - phi[f - 2 * nx]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 - vel * cdt) * d; }
+                  if (d !== 0) { const rr = (face - phi[f - 2 * nx]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 - vel * cdt / wz[f - nx]) * d; }
                 }
               }
             } else {
@@ -742,7 +755,7 @@
                 face = phi[f];
                 if (j > 0 && j + 1 < ny && !solid[f + nx]) {
                   const d = phi[f - nx] - face;
-                  if (d !== 0) { const rr = (face - phi[f + nx]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 + vel * cdt) * d; }
+                  if (d !== 0) { const rr = (face - phi[f + nx]) / d; if (rr > 0) face += (rr / (1 + rr)) * (1 + vel * cdt / wz[f]) * d; }
                 }
               }
             }
@@ -755,36 +768,36 @@
           let d = (FU[f] - FU[f + 1] + FV[c] - FV[c + nx]) / dx + ref * (res[c] - lk) + lk * (lk < 0 ? phi[c] : phiOut);
           if (s > 0) d += s * (supply ? supply[c] : 0);
           else if (s < 0) d += s * phi[c];
-          phi[c] += dts * d;
+          phi[c] += dts * d / wz[c];      // (a taller cell holds more: wz)
         }
       }
     }
 
     // Spreading of a tracer in air: background mixing D plus the eddy diffusivity.
     diffuseScalar(phi, D, dt) {
-      const { nx, ny, dx, Q, solid, n, nut } = this;
+      const { nx, ny, dx, Q, solid, n, nut, wz, aU, aV } = this;
       const kt = 0.5 / this.prt;
       Q.fill(0);
       for (let j = 0; j < ny; j++) {
         for (let i = 1; i < nx; i++) {
           const c = i + j * nx, a = c - 1;
           if (solid[a] || solid[c]) continue;
-          const q = (D + kt * (nut[a] + nut[c])) * (phi[c] - phi[a]); Q[a] += q; Q[c] -= q;
+          const q = (D + kt * (nut[a] + nut[c])) * (phi[c] - phi[a]) * aU[c + j]; Q[a] += q; Q[c] -= q;
         }
       }
       for (let j = 1; j < ny; j++) {
         for (let i = 0; i < nx; i++) {
           const c = i + j * nx, a = c - nx;
           if (solid[a] || solid[c]) continue;
-          const q = (D + kt * (nut[a] + nut[c])) * (phi[c] - phi[a]); Q[a] += q; Q[c] -= q;
+          const q = (D + kt * (nut[a] + nut[c])) * (phi[c] - phi[a]) * aV[c]; Q[a] += q; Q[c] -= q;
         }
       }
       const kk = dt / (dx * dx);
-      for (let c = 0; c < n; c++) phi[c] += kk * Q[c];
+      for (let c = 0; c < n; c++) phi[c] += kk * Q[c] / wz[c];
     }
 
     conduct(dt) {
-      const { nx, ny, dx, T, Q, gU, gV, filmU, filmV, solid, spd, rhoCp, heat, n } = this;
+      const { nx, ny, dx, T, Q, gU, gV, filmU, filmV, solid, spd, rhoCp, heat, n, wz, aU, aV } = this;
       const NU = nx + 1;
       // heat carried by unresolved eddies, per unit of eddy viscosity on a face
       const nut = this.nut, kt = AIR.rhoCp / (2 * this.prt * dx);
@@ -796,7 +809,7 @@
           let g = gU[f];
           if (filmU[f]) g = 1 / (1 / (FILM_STILL + FILM_PER_SPEED * (solid[a] ? spd[c] : spd[a])) + g + snowRU[f]);
           else g += kt * (nut[a] + nut[c]);
-          const q = g * (T[c] - T[a]); Q[a] += q; Q[c] -= q;
+          const q = g * (T[c] - T[a]) * aU[f]; Q[a] += q; Q[c] -= q;
         }
       }
       for (let j = 1; j < ny; j++) {
@@ -813,31 +826,37 @@
             }
             g = 1 / (1 / hh + g + snowR[f]);
           } else g += kt * (nut[a] + nut[f]);
-          const q = g * (T[f] - T[a]); Q[a] += q; Q[f] -= q;
+          const q = g * (T[f] - T[a]) * aV[f]; Q[a] += q; Q[f] -= q;
         }
       }
       const solar = this.solar;
-      for (let c = 0; c < n; c++) T[c] += dt * (Q[c] / dx + heat[c] + solar[c]) / rhoCp[c];
+      for (let c = 0; c < n; c++) T[c] += dt * (Q[c] / dx + heat[c] + solar[c]) / rhoCp[c] / wz[c];
       if (this.hasMass) {
         const { massH, massC, massS, Tm } = this;
         for (let c = 0; c < n; c++) {
           const hm = massH[c];
           if (hm <= 0) continue;
           const q = hm * (Tm[c] - T[c]);            // W/m3 from the store to the air
-          T[c] += dt * q / rhoCp[c];
+          T[c] += dt * q / rhoCp[c] / wz[c];
           Tm[c] += dt * (massS[c] + this.massQ[c] - q) / massC[c];
         }
       }
       const tc = this.topCells;
       if (tc.length) {
         const { topH, topT, topJ } = this;
-        for (let k = 0; k < tc.length; k++) { const c = tc[k], q = topH[c] * (T[c] - topT[c]); T[c] -= dt * q / rhoCp[c]; topJ[c] += q * dt; }
+        for (let k = 0; k < tc.length; k++) { const c = tc[k], q = topH[c] * (T[c] - topT[c]); T[c] -= dt * q / rhoCp[c] / wz[c]; topJ[c] += q * dt; }
       }
       // down through the floor, to what is under it (taken at the outdoor temperature; see FLOORS in scene.js)
       const bc = this.botCells;
       if (bc.length) {
         const botH = this.botH, tb = this.tout;
-        for (let k = 0; k < bc.length; k++) { const c = bc[k]; T[c] -= dt * botH[c] * (T[c] - tb) / rhoCp[c]; }
+        for (let k = 0; k < bc.length; k++) { const c = bc[k]; T[c] -= dt * botH[c] * (T[c] - tb) / rhoCp[c] / wz[c]; }
+      }
+      // out through the part of a taller room's wall that stands above a lower room (see sideH)
+      const sc = this.sideCells;
+      if (sc.length) {
+        const sideH = this.sideH, tb = this.tout;
+        for (let k = 0; k < sc.length; k++) { const c = sc[k]; T[c] -= dt * sideH[c] * (T[c] - tb) / rhoCp[c] / wz[c]; }
       }
     }
 
@@ -853,7 +872,7 @@
       const { vent, ventCells, T } = this, tout = this.tLeak == null ? this.tout : this.tLeak, wo = this.humLeak == null ? this.humOut : this.humLeak;      // (by way of damp ground, the leak air is damper: see GROUNDS in scene.js)
       const hum = this.humOn ? this.hum : null, co2 = this.co2Active ? this.co2 : null, smoke = this.smokeActive ? this.smoke : null;
       for (let k = 0; k < ventCells.length; k++) {
-        const c = ventCells[k], f = 1 - Math.exp(-vent[c] * dt);
+        const c = ventCells[k], f = 1 - Math.exp(-vent[c] * dt / this.wz[c]);
         T[c] += (tout - T[c]) * f;
         if (hum) hum[c] += (wo - hum[c]) * f;
         if (co2) co2[c] -= co2[c] * f;
@@ -874,6 +893,13 @@
       for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (botH[c] > 0) w += botH[c] * (this.tout - T[c]); }
       return w * vol;
     }
+    // and through the part of a taller room's wall that stands above a lower room beside it
+    sideHeat(cells) {
+      const { sideH, T } = this, vol = this.dx * this.dx * this.depth;
+      let w = 0;
+      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (sideH[c] > 0) w += sideH[c] * (this.tout - T[c]); }
+      return w * vol;
+    }
 
     // Heat going up through the ceilings of a set of cells right now, W (negative: the rooms are losing it).
     ceilingHeat(cells) {
@@ -884,16 +910,16 @@
     }
 
     transport(dt) {
-      const { nx, dx, nf, fluid, fluidUL, u, v, src, res, spd, T } = this;
+      const { nx, dx, nf, fluid, fluidUL, u, v, src, res, spd, T, wz } = this;
       let maxOut = 0, maxSpd = 0, tsum = 0;
       for (let k = 0; k < nf; k++) {
         const c = fluid[k], f = fluidUL[k];
         const uL = u[f], uR = u[f + 1], vT = v[c], vB = v[c + nx];
         res[c] = (uR - uL + vB - vT) / dx - src[c];
-        const out = (uL < 0 ? -uL : 0) + (uR > 0 ? uR : 0) + (vT < 0 ? -vT : 0) + (vB > 0 ? vB : 0);
+        const out = ((uL < 0 ? -uL : 0) + (uR > 0 ? uR : 0) + (vT < 0 ? -vT : 0) + (vB > 0 ? vB : 0)) / wz[c];
         if (out > maxOut) maxOut = out;
         const cu = 0.5 * (uL + uR), cv = 0.5 * (vT + vB);
-        const sp = Math.sqrt(cu * cu + cv * cv);
+        const sp = Math.sqrt(cu * cu + cv * cv) / wz[c];      // (the air's own speed: the flow over the cell's height)
         spd[c] = sp; if (sp > maxSpd) maxSpd = sp;
         tsum += T[c];
       }
@@ -912,19 +938,19 @@
         this.advectScalar(this.smoke, 0, 0, this.srcS, dts, nsub);
         this.diffuseScalar(this.smoke, this.mixing, dt);
         const a = this.smoke, s = this.smokeSrc;
-        if (this.hasSmokeSrc) for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c]; }
+        if (this.hasSmokeSrc) for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c] / wz[c]; }
       }
       if (this.co2Active) {
         this.advectScalar(this.co2, 0, 0, this.srcC, dts, nsub);
         this.diffuseScalar(this.co2, this.mixing, dt);
         const a = this.co2, s = this.co2Src;
-        if (this.hasCo2Src) for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c]; }
+        if (this.hasCo2Src) for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c] / wz[c]; }
       }
       if (this.humOn) {
         const a = this.hum, s = this.humSrc;
         this.advectScalar(a, this.humOut, 0, this.srcW, dts, nsub);
         this.diffuseScalar(a, this.mixing, dt);
-        for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c]; }
+        for (let k = 0; k < nf; k++) { const c = fluid[k]; a[c] += dt * s[c] / wz[c]; }
         this.surfaceMoisture(dt);
       }
       if (this.leakQ > 0) this.ventStep(dt);
@@ -1065,25 +1091,26 @@
     // (frost below freezing) and gives its latent heat to the surface; where the surface
     // is wet and the air is drier, it evaporates again and cools the surface.
     surfaceMoisture(dt) {
-      const { nx, ny, dx, T, hum, wet, solid, spd, rhoCp, filmU, filmV } = this;
+      const { nx, ny, dx, T, hum, wet, solid, spd, rhoCp, filmU, filmV, wz, aU, aV } = this;
       const NU = nx + 1, rho = AIR.rho;
       if (this.hasSoak) this.soakStep(dt);
       let net = 0;
-      const face = (a, sc) => {
+      // (af: how tall the face is, as a share of `depth`)
+      const face = (a, sc, af) => {
         const ts = T[sc], ws = wSat(ts);
         let g = rho * (FILM_CONV + FILM_PER_SPEED * spd[a]) / AIR.rhoCp * (hum[a] - ws);   // kg/m2.s onto the surface
         if (g < 0) { const avail = wet[sc] / dt; if (!(avail > 0)) return; if (-g > avail) g = -avail; }
-        else { const lim = 0.5 * rho * dx * (hum[a] - ws) / dt; if (g > lim) g = lim; }
-        hum[a] -= g * dt / (rho * dx);
+        else { const lim = 0.5 * rho * dx * (hum[a] - ws) / dt * wz[a] / af; if (g > lim) g = lim; }
+        hum[a] -= g * dt / (rho * dx) * af / wz[a];
         wet[sc] += g * dt; if (wet[sc] < 0) wet[sc] = 0;
-        T[sc] += g * dt * (ts < 0 ? L_SUB : L_VAP) / (rhoCp[sc] * dx);
-        net += g;
+        T[sc] += g * dt * (ts < 0 ? L_SUB : L_VAP) / (rhoCp[sc] * dx) * af / wz[sc];
+        net += g * af;
       };
       for (let j = 0; j < ny; j++) {
         for (let i = 1; i < nx; i++) {
           if (!filmU[i + j * NU]) continue;
           const c = i + j * nx, a = c - 1;
-          if (solid[a]) face(c, a); else face(a, c);
+          if (solid[a]) face(c, a, aU[i + j * NU]); else face(a, c, aU[i + j * NU]);
         }
       }
       for (let j = 1; j < ny; j++) {
@@ -1091,7 +1118,7 @@
           const f = i + j * nx;
           if (!filmV[f]) continue;
           const a = f - nx;
-          if (solid[a]) face(f, a); else face(a, f);
+          if (solid[a]) face(f, a, aV[f]); else face(a, f, aV[f]);
         }
       }
       this.stats.condense = net * dx * this.depth;   // kg/s onto surfaces (negative: drying)
@@ -1102,14 +1129,14 @@
     // that at the rate soakH, and the materials gain or lose the same water. Taking vapour up gives off
     // its latent heat into the heat store, as condensing would; giving it back takes that heat.
     soakStep(dt) {
-      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC } = this, rho = AIR.rho;
+      const { n, hum, T, Tm, soak, soakH, soakC, massH, massC, wz } = this, rho = AIR.rho;
       for (let c = 0; c < n; c++) {
         const g = soakH[c];
         if (!(g > 0)) continue;
-        const st = massH[c] > 0, q = (hum[c] - wSat(st ? Tm[c] : T[c]) * soak[c]) * (1 - Math.exp(-g * dt));   // kg/kg out of the air
+        const st = massH[c] > 0, q = (hum[c] - wSat(st ? Tm[c] : T[c]) * soak[c]) * (1 - Math.exp(-g * dt / wz[c]));   // kg/kg out of the air
         hum[c] -= q;
-        soak[c] += rho * q / soakC[c];
-        if (st) Tm[c] += rho * q * L_VAP / massC[c];
+        soak[c] += rho * q * wz[c] / soakC[c];
+        if (st) Tm[c] += rho * q * wz[c] * L_VAP / massC[c];
       }
     }
     // The same after a long step of the air's humidity (the pair was solved together in assemble).
@@ -1163,7 +1190,7 @@
         const uL = U[f], uR = U[f + 1], vT = V[c], vB = V[c + nx];
         res[c] = (uR - uL + vB - vT) / dx - src[c];
         const cu = 0.5 * (uL + uR), cv = 0.5 * (vT + vB);
-        spd[c] = Math.sqrt(cu * cu + cv * cv);
+        spd[c] = Math.sqrt(cu * cu + cv * cv) / this.wz[c];
         tsum += T[c];
       }
       this.updatePortals();
@@ -1265,8 +1292,8 @@
       const NU = nx + 1, isHeat = kind === 'heat', isHum = kind === 'hum';
       const adv = isHeat ? AIR.rhoCp : 1;
       const kt = isHeat ? AIR.rhoCp / (2 * this.prt * dx) : 0.5 / (this.prt * dx), D = this.mixing / dx;
-      const L = this.lin, { aW, aE, aN, aS, aP, bb } = L;
-      if (isHum) { L.recN = 0; L.avail.set(wet); }
+      const L = this.lin, { aW, aE, aN, aS, aP, bb } = L, { wz, aU, aV } = this;
+      if (isHum) { L.recN = 0; L.avail.set(wet); if (!L.recF) L.recF = new Float64Array(4 * this.n); }
       // conductance of the face between cells a and c (f is its index in g / film)
       const G = (film, g, a, c) => {
         if (isHeat) return film ? 1 / (1 / (FILM_STILL + FILM_PER_SPEED * spd[solid[a] ? c : a]) + g) : g + kt * (nut[a] + nut[c]);
@@ -1290,20 +1317,20 @@
         for (let i = 0; i < nx; i++) {
           const c = i + j * nx, sc = solid[c];
           if (sc && !isHeat) { aW[c] = 0; aE[c] = 0; aN[c] = 0; aS[c] = 0; aP[c] = 0; bb[c] = 0; continue; }
-          const cap = (isHeat ? rhoCp[c] : 1) * dx / Dt;
+          const cap = (isHeat ? rhoCp[c] : 1) * dx / Dt * wz[c];
           let ap = cap, b = cap * phi[c], w = 0, e = 0, nn = 0, ss = 0;
           const fW = i + j * NU;
           let vel = U[fW];
-          if (i > 0) { const g = GU(fW, c - 1, c); w = g + (vel > 0 ? adv * vel : 0); ap += g + (vel < 0 ? -adv * vel : 0); }
+          if (i > 0) { const g = GU(fW, c - 1, c) * aU[fW]; w = g + (vel > 0 ? adv * vel : 0); ap += g + (vel < 0 ? -adv * vel : 0); }
           else if (vel > 0) b += adv * vel * phiOut; else ap -= adv * vel;
           vel = U[fW + 1];
-          if (i < nx - 1) { const g = GU(fW + 1, c, c + 1); e = g + (vel < 0 ? -adv * vel : 0); ap += g + (vel > 0 ? adv * vel : 0); }
+          if (i < nx - 1) { const g = GU(fW + 1, c, c + 1) * aU[fW + 1]; e = g + (vel < 0 ? -adv * vel : 0); ap += g + (vel > 0 ? adv * vel : 0); }
           else if (vel < 0) b -= adv * vel * phiOut; else ap += adv * vel;
           vel = V[c];
-          if (j > 0) { const g = GV(c, c - nx, c, c); nn = g + (vel > 0 ? adv * vel : 0); ap += g + toZero + (vel < 0 ? -adv * vel : 0); }
+          if (j > 0) { const g = GV(c, c - nx, c, c) * aV[c]; nn = g + (vel > 0 ? adv * vel : 0); ap += g + toZero + (vel < 0 ? -adv * vel : 0); }
           else if (vel > 0) b += adv * vel * phiOut; else ap -= adv * vel;
           vel = V[c + nx];
-          if (j < ny - 1) { const g = GV(c + nx, c, c + nx, c); ss = g + (vel < 0 ? -adv * vel : 0); ap += g + toZero + (vel > 0 ? adv * vel : 0); }
+          if (j < ny - 1) { const g = GV(c + nx, c, c + nx, c) * aV[c + nx]; ss = g + (vel < 0 ? -adv * vel : 0); ap += g + toZero + (vel > 0 ? adv * vel : 0); }
           else if (vel < 0) b -= adv * vel * phiOut; else ap += adv * vel;
           if (!sc) {
             const sv = src[c];
@@ -1328,6 +1355,8 @@
             if (th > 0 && !sc) { ap += dx * th; b += dx * th * this.topT[c]; }
             const bh = this.botH[c];
             if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tout; }
+            const sh = this.sideH[c];
+            if (sh > 0 && !sc) { ap += dx * sh; b += dx * sh * this.tout; }
           }
           else if (rate) b += dx * rate[c];
           if (isHum && this.soakH[c] > 0) {
@@ -1341,14 +1370,14 @@
             for (let q = 0; q < 4; q++) {
               const sdx = q === 0 ? (i > 0 ? c - 1 : -1) : q === 1 ? (i < nx - 1 ? c + 1 : -1) : q === 2 ? (j > 0 ? c - nx : -1) : (j < ny - 1 ? c + nx : -1);
               if (sdx < 0 || !solid[sdx]) continue;
-              const ws = wSat(T[sdx]), r = L.recN;
-              if (here > ws) { ap += hm; b += hm * ws; L.recX[r] = -1; }
+              const ws = wSat(T[sdx]), r = L.recN, af = q === 0 ? aU[fW] : q === 1 ? aU[fW + 1] : q === 2 ? aV[c] : aV[c + nx];
+              if (here > ws) { ap += hm * af; b += hm * af * ws; L.recX[r] = -1; }
               else if (L.avail[sdx] > 0) {
                 const could = AIR.rho * hm * (ws - here) * Dt;   // most that could dry off in this step, kg/m2
-                if (could >= L.avail[sdx]) { b += L.avail[sdx] / AIR.rho / Dt; L.recX[r] = L.avail[sdx]; L.avail[sdx] = 0; }
-                else { ap += hm; b += hm * ws; L.recX[r] = -1; L.avail[sdx] -= could; }
+                if (could >= L.avail[sdx]) { b += L.avail[sdx] / AIR.rho / Dt * af; L.recX[r] = L.avail[sdx]; L.avail[sdx] = 0; }
+                else { ap += hm * af; b += hm * af * ws; L.recX[r] = -1; L.avail[sdx] -= could; }
               } else continue;
-              L.recA[r] = c; L.recS[r] = sdx; L.recH[r] = hm; L.recW[r] = ws; L.recN++;
+              L.recA[r] = c; L.recS[r] = sdx; L.recH[r] = hm; L.recW[r] = ws; L.recF[r] = af; L.recN++;
             }
           }
           aW[c] = w; aE[c] = e; aN[c] = nn; aS[c] = ss; aP[c] = ap; bb[c] = b;
@@ -1432,8 +1461,8 @@
         let dm = L.recX[r] >= 0 ? -L.recX[r] : AIR.rho * L.recH[r] * (hum[a] - L.recW[r]) * Dt;   // kg/m2 onto the surface
         if (wet[sc] + dm < 0) dm = -wet[sc];
         wet[sc] += dm;
-        T[sc] += dm * (T[sc] < 0 ? L_SUB : L_VAP) / (rhoCp[sc] * dx);
-        net += dm;
+        T[sc] += dm * (T[sc] < 0 ? L_SUB : L_VAP) / (rhoCp[sc] * dx) * L.recF[r] / this.wz[sc];
+        net += dm * L.recF[r];
       }
       this.stats.condense = net / Dt * dx * this.depth;
     }
@@ -1504,10 +1533,11 @@
               if (trans[c] > 0) { if (!inGlass) { power *= trans[c]; inGlass = true; } continue; }
               if (R && R.top[i] >= 0 && R.swe[i] + R.ice[i] > 0 && c >= R.top[i] && c - R.top[i] <= 2 * nx) { roofSun[i] += this.snowAbsorb * power / dx; total += this.snowAbsorb * power; }
               else {
-                const q = absorb[c] * power / cell, f = into(c, last);
+                // (a wall as tall as its room takes that much more of the sun: wz)
+                const q = absorb[c] * power / cell * this.wz[c], f = into(c, last);
                 solar[c] += q * f;
                 if (last >= 0) solar[last] += q * (1 - f);
-                total += absorb[c] * power;
+                total += absorb[c] * power * this.wz[c];
               }
               break;
             }
@@ -1688,10 +1718,10 @@
 
     // Water in the building, kg: vapour in the air, and water or frost on surfaces.
     totalWater() {
-      const { nf, fluid, hum, wet, solid, n, dx, depth, soak, soakC } = this;
+      const { nf, fluid, hum, wet, solid, n, dx, depth, soak, soakC, wz } = this;
       let vap = 0, onSurf = 0, held = 0;
-      for (let k = 0; k < nf; k++) vap += hum[fluid[k]];
-      for (let c = 0; c < n; c++) { if (solid[c]) onSurf += wet[c]; else if (soakC[c] > 0) held += soakC[c] * soak[c]; }
+      for (let k = 0; k < nf; k++) vap += hum[fluid[k]] * wz[fluid[k]];
+      for (let c = 0; c < n; c++) { if (solid[c]) onSurf += wet[c] * wz[c]; else if (soakC[c] > 0) held += soakC[c] * soak[c]; }
       return { vapour: vap * AIR.rho * dx * dx * depth, surface: onSurf * dx * depth, held: held * dx * dx * depth };
     }
 
@@ -1720,7 +1750,7 @@
     // --- helpers -------------------------------------------------------------
     // Steady temperature profile inside solids for the current air temperatures.
     relaxSolids(iters) {
-      const { nx, ny, T, solid, gU, gV, filmU, filmV } = this;
+      const { nx, ny, T, solid, gU, gV, filmU, filmV, aU, aV } = this;
       const NU = nx + 1, film = (r) => 1 / (1 / FILM_STILL + r);
       for (let it = 0; it < iters; it++) {
         for (let j = 0; j < ny; j++) {
@@ -1728,10 +1758,10 @@
             const c = i + j * nx;
             if (!solid[c]) continue;
             let sg = 0, st = 0, g;
-            if (i > 0) { const f = i + j * NU; g = filmU[f] ? film(gU[f]) : gU[f]; sg += g; st += g * T[c - 1]; }
-            if (i < nx - 1) { const f = i + 1 + j * NU; g = filmU[f] ? film(gU[f]) : gU[f]; sg += g; st += g * T[c + 1]; }
-            if (j > 0) { g = filmV[c] ? film(gV[c]) : gV[c]; sg += g; st += g * T[c - nx]; }
-            if (j < ny - 1) { const f = c + nx; g = filmV[f] ? film(gV[f]) : gV[f]; sg += g; st += g * T[c + nx]; }
+            if (i > 0) { const f = i + j * NU; g = (filmU[f] ? film(gU[f]) : gU[f]) * aU[f]; sg += g; st += g * T[c - 1]; }
+            if (i < nx - 1) { const f = i + 1 + j * NU; g = (filmU[f] ? film(gU[f]) : gU[f]) * aU[f]; sg += g; st += g * T[c + 1]; }
+            if (j > 0) { g = (filmV[c] ? film(gV[c]) : gV[c]) * aV[c]; sg += g; st += g * T[c - nx]; }
+            if (j < ny - 1) { const f = c + nx; g = (filmV[f] ? film(gV[f]) : gV[f]) * aV[f]; sg += g; st += g * T[c + nx]; }
             if (sg > 0) T[c] = st / sg;
           }
         }
@@ -1766,9 +1796,9 @@
 
     // Heat content in joules relative to 0 C.
     totalEnergy(airOnly) {
-      const { T, rhoCp, solid, n, dx, depth } = this;
+      const { T, rhoCp, solid, n, dx, depth, wz } = this;
       let e = 0;
-      for (let c = 0; c < n; c++) if (!airOnly || !solid[c]) e += rhoCp[c] * T[c];
+      for (let c = 0; c < n; c++) if (!airOnly || !solid[c]) e += rhoCp[c] * T[c] * wz[c];
       if (this.hasMass && !airOnly) for (let c = 0; c < n; c++) if (this.massH[c] > 0) e += this.massC[c] * this.Tm[c];
       return e * dx * dx * depth;
     }
@@ -1785,7 +1815,7 @@
           if (!filmU[f]) continue;
           const c = i + j * nx, a = c - 1, air = solid[a] ? c : a, wall = solid[a] ? a : c;
           if (!inRoom(air)) continue;
-          w += (T[wall] - T[air]) / (1 / (FILM_STILL + FILM_PER_SPEED * spd[air]) + gU[f]);
+          w += (T[wall] - T[air]) / (1 / (FILM_STILL + FILM_PER_SPEED * spd[air]) + gU[f]) * this.aU[f];
         }
       }
       for (let j = 1; j < ny; j++) {
@@ -1794,7 +1824,7 @@
           if (!filmV[f]) continue;
           const a = f - nx, air = solid[a] ? f : a, wall = solid[a] ? a : f;
           if (!inRoom(air)) continue;
-          w += (T[wall] - T[air]) / (1 / (FILM_STILL + FILM_PER_SPEED * spd[air]) + gV[f]);
+          w += (T[wall] - T[air]) / (1 / (FILM_STILL + FILM_PER_SPEED * spd[air]) + gV[f]) * this.aV[f];
         }
       }
       return w * dx * this.depth;

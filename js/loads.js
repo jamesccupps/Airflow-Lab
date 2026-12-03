@@ -223,28 +223,46 @@
 
   // What each room is made of, measured off the drawing.
   function takeoff(scene, sim) {
-    const { dx, roomOf } = sim, H = scene.depth;
-    const rooms = sim.rooms.map((cells, r) => ({ index: r, name: roomName(scene, sim, r), area: cells.length * dx * dx, volume: cells.length * dx * dx * H, outside: 0, pieces: [], openOut: 0, use: S.roomUse(scene, sim, r) }));
+    const { dx, roomOf } = sim, H = scene.depth, plan = scene.mode === 'plan';
+    // (ceilR: the R-value of the ceiling over the room; floor: what is under it, an entry of S.FLOORS; each the room's own or the
+    // building's, and `own` says which the room has of its own. A side view has neither.)
+    // (height: the room's ceiling height, its own or the building's; outsideArea: its outside wall, floor to its ceiling, openings and all)
+    const shells = plan ? S.roomShells(scene, sim) : null, HH = (r) => (shells ? shells.high[r] : H);
+    const rooms = sim.rooms.map((cells, r) => ({ index: r, name: roomName(scene, sim, r), area: cells.length * dx * dx, volume: cells.length * dx * dx * HH(r), height: HH(r), outside: 0, outsideArea: 0, pieces: [], openOut: 0, use: S.roomUse(scene, sim, r),
+      ceilR: shells ? shells.ceil[r] : Infinity, floor: shells ? shells.floor[r] : S.FLOORS.none, own: plan ? S.roomShell(scene, sim, r) : null }));
     const side = (x, y) => { const c = sim.cellAt(x, y); return c < 0 ? -2 : roomOf[c]; };
+    const claim = new Map();      // (two rooms drawn side by side each bring a wall on the same line: the part above the lower room is counted once)
     for (const w of scene.walls) {
       const L = S.wallLen(w);
       if (!(L > 1e-6)) continue;
       const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, nx = -uy, ny = ux, reach = S.rasterHalf(w.t, dx) + 0.6 * dx, ds = S.editStep(scene) / 2;      // (measured in steps of half a drawing unit at most, so a window counts by its real width on any cells)
       const ops = scene.openings.filter((o) => o.wall === w.id), g = S.rasterLine(w, dx);
       const found = new Map();      // room -> the piece of this wall that is that room's outside wall
+      const above = new Map();      // room -> the part of this wall that stands above a lower room beside it: an outside wall of the taller room
       for (let s = ds / 2; s < L; s += ds) {
         const px = g.x1 + ux * s, py = g.y1 + uy * s;      // (along the line the wall has on the grid: S.rasterLine)
         const a = side(px + nx * reach, py + ny * reach), b = side(px - nx * reach, py - ny * reach);
         let r, ox, oy;      // the room, and which way is out
-        if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; } else continue;
+        if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; }
+        else {
+          if (a >= 0 && b >= 0 && a !== b && HH(a) !== HH(b)) {
+            const tall = HH(a) > HH(b) ? a : b, low = tall === a ? b : a, key = sim.cellAt(px + (tall === a ? nx : -nx) * reach, py + (tall === a ? ny : -ny) * reach);
+            if (!claim.has(key)) claim.set(key, w.id); else if (claim.get(key) !== w.id) continue;
+            let p = above.get(tall);
+            if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.upperR(sim, w, tall), ox: tall === a ? -nx : nx, oy: tall === a ? -ny : ny, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, above: true }; above.set(tall, p); rooms[tall].pieces.push(p); }
+            p.length += ds; p.wallArea += ds * (HH(tall) - HH(low));
+          }
+          continue;
+        }
+        const Hr = HH(r);
         let p = found.get(r);
         // (r: the wall's R-value, typed or its material's; windows: m2 of glass by kind, a kind with typed figures apart; glass: what each kind passes)
         if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
-        p.length += ds; rooms[r].outside += ds;
+        p.length += ds; rooms[r].outside += ds; rooms[r].outsideArea += ds * Hr;
         const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
-        if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * H; continue; }
-        const z = S.openingSpan(o, H), tall = Math.max(0, Math.min(H, z[1]) - Math.max(0, z[0]));
-        p.wallArea += ds * (H - tall);
+        if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * Hr; continue; }
+        const z = S.openingSpan(o, Hr), tall = Math.max(0, Math.min(Hr, z[1]) - Math.max(0, z[0]));
+        p.wallArea += ds * (Hr - tall);
         if (o.kind === 'window') { const g = (S.GLAZING[o.glazing] ? o.glazing : 'double') + (o.u > 0 || o.shgc > 0 ? '|' + (o.u || '') + '|' + (o.shgc || '') : ''); p.windows[g] = (p.windows[g] || 0) + ds * tall; p.glass[g] = p.glass[g] || S.glassOf(o); if (o.open) rooms[r].openOut += ds * tall; }
         else if (o.kind === 'door') { p.doorArea += ds * tall; p.doorC += ds * tall * (o.dock ? S.DOCK.c : S.DOOR.c); if (o.open) rooms[r].openOut += ds * tall; }
         else rooms[r].openOut += ds * tall;      // a vent standing open, or an opening with no door, to outdoors: a hole
@@ -278,16 +296,23 @@
     return [Math.max(0, d.power || 0), 0];
   }
 
+  // What a room's ceiling passes for each m2 and kelvin (W/m2.K, still air on both sides), and what its floor passes
+  // for each kelvin to outdoors (W/K: a slab by the length of the room's outside wall, the rest by its floor area).
+  const uCeilOf = (rm) => (rm.ceilR < Infinity ? 1 / (rm.ceilR + 2 / FILM_STILL) : 0);
+  const floorOf = (rm) => (rm.floor.edge ? rm.floor.edge * rm.outside : S.floorU(rm.floor) * rm.area);
+
   // The loads. `design` as cleanDesign gives it; sim is the flat solver object of the layout (it holds the rooms).
   function report(scene, sim, design) {
     const D = cleanDesign(design), env = scene.env, H = scene.depth, plan = scene.mode === 'plan';
     const rooms = takeoff(scene, sim), notes = [];
-    const ceilR = S.ceilingRsi(env), floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
-    const uCeil = plan && ceilR < Infinity ? 1 / (ceilR + 2 / FILM_STILL) : 0;
+    const leak = S.LEAKS[env.leak] || S.LEAKS.none;
     const volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
+    // (where the rooms differ in height, the leak air is shared out by each room's outside wall area, not its length)
+    const byArea = rooms.some((r) => r.height !== H), outsideArea = rooms.reduce((a, r) => a + r.outsideArea, 0);
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? sim.mechLeak || 0 : 0;
     // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
-    const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
+    // (one figure for the building, as in the moving air: where the rooms stand over different things, each by its floor area)
+    const under = S.floorAir(rooms.map((r) => r.floor), rooms.map((r) => r.area)), viaFloor = under ? 1 - under.air * (1 - under.share) : 1;
     // outdoor air for ventilation: shared out to the rooms by their floor area, and counted on top of the leaks
     // people, lights and plugs by the floor area: shared out the same way, on top of what is drawn (or in its place);
     // a room with a use of its own has that use's figures, and that use's ventilation air
@@ -300,17 +325,17 @@
       const a = (S.COMPASS[d.sunFrom] || 0) * Math.PI / 180, e = (d.sunHeight || 0) * Math.PI / 180, lx = -Math.sin(a), ly = Math.cos(a);
       const sunOn = (ox, oy) => (heating || !(d.sun > 0) ? 0 : d.sun * Math.cos(e) * Math.max(0, -(lx * ox + ly * oy)));
       const wOut = heating ? 0 : psy.wFromRh(d.tout, d.rhOut / 100), wIn = heating ? 0 : psy.wFromRh(d.tin, d.rhIn / 100);
-      const ground = floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null;
+      const ground = under && env.ground === 'damp' ? { share: under.air, t: env.tground == null ? 10 : env.tground } : null;
       return rooms.map((rm, i) => {
-        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
+        const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeilOf(rm) * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
           const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
           L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
           L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + ud * p.doorArea * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
           for (const g of Object.keys(p.windows)) { L.windows += U(1 / p.glass[g].c) * p.windows[g] * dT; L.sunGlass += p.glass[g].sun * p.windows[g] * sun; }
         }
-        L.floor = floor.edge ? floor.edge * rm.outside * dT : S.floorU(floor) * rm.area * dT;
-        const share = outside > 0 ? rm.outside / outside : 0;
+        L.floor = floorOf(rm) * dT;
+        const share = byArea ? (outsideArea > 0 ? rm.outsideArea / outsideArea : 0) : outside > 0 ? rm.outside / outside : 0;
         L.leaks = AIR.rhoCp * q * share * dT * viaFloor;
         L.leakFlow = q * share;
         L.ventFlow = vent.rooms[i];
@@ -331,7 +356,7 @@
     const sum = (list) => { const t = {}; for (const k of KEYS) t[k] = list.reduce((a, x) => a + (x[k] || 0), 0); return t; };
     const out = rooms.map((rm, i) => {
       const units = rm.units.map((d) => { const m = unitMost(d, D); return { id: d.id, label: S.defOf(d).label, heat: m[0], cool: m[1], ducted: d.kind === 'ahu' }; });
-      return { index: rm.index, name: rm.name, area: rm.area, volume: rm.volume, outside: rm.outside, openOut: rm.openOut, heat: heat[i], cool: cool[i], units,
+      return { index: rm.index, name: rm.name, area: rm.area, volume: rm.volume, height: rm.height, outside: rm.outside, openOut: rm.openOut, heat: heat[i], cool: cool[i], units,
         canHeat: units.reduce((a, u) => a + u.heat, 0), canCool: units.reduce((a, u) => a + u.cool, 0) };
     });
     if (!plan) notes.push('This layout is a side view: the sums are for a building drawn from above.');
@@ -340,7 +365,7 @@
     if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
     if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
     if (ins.on && !ins.skip && (ins.over.people > 0 || ins.over.equipment > 0)) notes.push('People or equipment are drawn in the layout as well, and are counted on top of the figures by the floor area: set them to be left out (above) if those figures already cover them.');
-    if (uCeil > 0 && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
+    if (rooms.some((rm) => uCeilOf(rm) > 0) && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
       canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent, inside: ins,
@@ -357,8 +382,7 @@
   function shell(scene, sim, design) {
     const D = cleanDesign(design), env = scene.env, plan = scene.mode === 'plan';
     const rooms = takeoff(scene, sim);
-    const ceilR = S.ceilingRsi(env), floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
-    const uCeil = plan && ceilR < Infinity ? 1 / (ceilR + 2 / FILM_STILL) : 0;
+    const leak = S.LEAKS[env.leak] || S.LEAKS.none, under = S.floorAir(rooms.map((r) => r.floor), rooms.map((r) => r.area));
     const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0;
     const faces = [], units = [];
@@ -377,8 +401,8 @@
     let store = AIR.rhoCp * volume;
     if (sim.massC && sim.roomOf) { const cell = sim.dx * sim.dx * scene.depth; for (let c = 0; c < sim.massC.length; c++) if (sim.roomOf[c] >= 0 && sim.massC[c] > 0) store += sim.massC[c] * cell; }
     return {
-      design: D, faces, still: uCeil * area + (floor.edge ? floor.edge * outside : S.floorU(floor) * area), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
-      viaFloor: floor.air ? 1 - floor.air * (1 - floor.share) : 1, ground: floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null,
+      design: D, faces, still: rooms.reduce((a, rm) => a + uCeilOf(rm) * rm.area + floorOf(rm), 0), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
+      viaFloor: under ? 1 - under.air * (1 - under.share) : 1, ground: under && env.ground === 'damp' ? { share: under.air, t: env.tground == null ? 10 : env.tground } : null,
       vent: ventilation(rooms, D, sim, ins), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
       byArea: { people: ins.people, water: ins.water, lights: ins.lights, plugs: ins.plugs }, inside: ins,
     };

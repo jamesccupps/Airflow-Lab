@@ -181,6 +181,45 @@ known limit. This file is what to keep in mind when changing or publishing it.
   typing the usual figure back removes the typed one (`typedOr`); the boxes are in the wall's and the window's panel,
   in the tool options of new walls and new windows (`toolOpts.wallR`, `winU`, `winShgc`) and under the ceiling choice
   (`labelFields`, `CONV.rvalue`, `CONV.uvalue`). Checks: group L19.
+- A room can have a ceiling and a floor of its own. They are kept on the room's tag, beside its name and its use:
+  `{ x, y, name, use, ceiling, ceilingR, floor }` (`ceiling` a key of `CEILINGS`, with `'set'` and `ceilingR` for a typed
+  R-value; `floor` a key of `FLOORS`; a missing one is the building's, `env.ceiling` / `env.floor`). `S.roomShell(scene,
+  sim, r)` gives a room's own (or null), `S.setRoomShell` sets them (`tagRoom` keeps the name, the use and these
+  together), and **`S.roomShells(scene, sim)` is what everything asks**: `ceil[r]` (the R-value over room r) and
+  `floor[r]` (an entry of `FLOORS`), each the room's own or the building's. Never read `env.ceiling` or `env.floor` for
+  a room's loss. The roof model takes `opts.roomCeil`; `shellLosses` and its twin in `rasterize3` go through the rooms
+  one kind of floor at a time (with one kind the sums are the same as they were, to the last bit); `Loads.takeoff`
+  gives each room `ceilR`, `floor` and `own`. The leak air that comes up through the floor is one figure for the
+  building, `S.floorAir(floors, areas)`: each room by its floor area (`sim.leakAir`, the report's `viaFloor`). Page:
+  the room's panel (`data-k` `roomceiling`, `roomfloor`), a line under the two Conditions settings when rooms have
+  their own (`ownShells`), and the Side view draws each room's insulation as thick as its own R-value. Checks: group L20.
+- A room can have a ceiling height of its own: `height` (m) on the same tag, `S.roomShells(..).high[r]` (the room's own
+  or `scene.depth`), set through `S.setRoomShell`. **The roof follows the rooms**: a flat roof lies on each room's own
+  ceiling; a roof with an attic has its eaves at the tallest ceiling and its attic reaches down to each room's
+  (`R.eave`, `R.drop`, `R.base` in `roof.js`, from `opts.roomHigh`). The part of a wall that stands above the lower of
+  two rooms is an outside wall of the taller one, taken as built like that room's other outside walls (`S.upperR`,
+  `sim.shellR`). Never use `scene.depth` for a height where a room is: ask `S.heightAt(scene, sim, x, y)` (the room's
+  ceiling there), `S.topHeight` (the tallest), `S.wallProfile(scene, sim, w)` (stretches of a wall: `top`, how high it
+  stands, the taller room's; `low`, what its windows and doors go by, the lower room's), `S.ductOver`, `S.deviceTop`,
+  `S.airVolume(sim, cells)`. `sim.tall` says that rooms differ; `sim.roomHigh` is each room's height.
+  - Flat air: `sim.wz` is how tall each cell is as a share of `scene.depth` (`setHeights` in `scene.js`: a room's
+    cells, the outdoor air as tall as the tallest room, a wall or doorway as tall as the lower room beside it), and
+    `sim.aU` / `aV` the height of each face heat is conducted through. **The flow stays the air crossing a face for
+    each metre of `depth`, and every per-m3 array stays per m3 of a cell `depth` tall** (so nothing in the layout
+    code that makes a source or a loss changes); the solver divides what changes a cell by its `wz` and multiplies
+    what crosses a solid face by its `aU` / `aV`. A new term in the flat solver must do the same, in the plain step
+    and in `assemble`: the check is CO2 through a doorway between a tall and a low room adding up. With every `wz`
+    1 all results are the same to the last bit. `sim.sideH` / `sideCells` is the loss through the wall above a lower
+    room (to the outdoor air; `sim.sideHeat`). In a room taller than the building's ceiling a window or door is no
+    taller than that ceiling, with wall above it.
+  - 3D air: the grid reaches the tallest ceiling; `s3.roomLevels[r]` and `s3.colLevels[q]` are the levels a room and
+    a column have (`s3.stepped`: they differ). Above a lower room's ceiling (a blocked face) the column is outdoor
+    air, or attic where an attic is part of the air (it begins at the column's own ceiling). Walls are faces up to
+    the taller room's ceiling; anything by height in `rasterize3` goes by the room's own (`depthOf`, `depthAt`).
+  - Loads: a room has `height` and `outsideArea`; the wall above a lower room is a piece with `above: true` (counted
+    once where two rooms each bring a wall on the same line); the leak air is shared out by outside wall area where
+    heights differ. Views: `view3d.js` (`hAt`, `openH`, the wall's stretches), `cutview.js` (`g.hAt`, `profile`,
+    `openH`), page: the room's panel (`data-k` `roomheight`). Checks: group L21.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

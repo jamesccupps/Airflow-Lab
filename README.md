@@ -33,7 +33,10 @@ draw is sent anywhere.
 - **Draw a building.** Walls in twelve constructions and glass in four, each
   with its real R-value; windows, doors, vents and openings with no door, at
   their own heights. Or type the figures you have: a wall's R-value, the
-  U-factor and solar heat gain on a window's label, the ceiling's R-value. In feet and inches or in metres. Select, move, turn,
+  U-factor and solar heat gain on a window's label, the ceiling's R-value. A
+  room can have a ceiling and a floor of its own: a slab under the shop, a
+  crawl space under the offices. And a ceiling height of its own: a high bay
+  beside offices. In feet and inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
   and paste them, into another layout too.
 - **Put things in it**, by the names you know them by. Radiators, electric and
@@ -256,7 +259,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-555 checks run on every change (`npm test`), among them the energy books of a
+600 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

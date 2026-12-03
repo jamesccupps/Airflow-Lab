@@ -90,6 +90,9 @@
       this.sunQ = F32();                        // W per m2 of plan that the sun brings to this cell
       this.ceilU = F32(); this.aboveT = F32();  // ceiling: W/m2.K to what is above, and its temperature
       this.cellCeil = F64();                    // W arriving through the ceiling under each cell (flat roofs)
+      // ceiling heights (rooms can have their own): eave is the tallest ceiling; drop is how far below it the ceiling
+      // under a cell is; base is the height the roof's own heights (zs, zAt) are counted from at a cell
+      this.eave = 2.5; this.drop = F32(); this.base = F32();
       this.cells = new Int32Array(0); this.order = new Int32Array(0);
       this.zones = []; this.zoneT = new Float64Array(0); this.zoneCeil = new Float64Array(0); this.ductW = new Float64Array(0);
       this.acc = 0; this.every = 1; this.maxSub = 30;
@@ -113,7 +116,7 @@
       const overCells = kind === 'none' ? 0 : Math.max(0, Math.round(c0.over / dx));
       this.overM = overCells * dx;
       this.heel = this.flat ? HEEL_FLAT : HEEL;
-      const ceilRsi = opts.ceilRsi, hasCeil = ceilRsi < Infinity;
+      const roomCeil = opts.roomCeil || null;      // (the ceiling's R-value over each room, where the rooms do not all have the building's)
 
       // the building: its rooms, and the walls and openings that close them in
       const roomOf = sim.roomOf, inRoom = new Uint8Array(n);
@@ -132,6 +135,29 @@
         if (cover[c] && !was) { this.Td[c] = sim.tout; this.swe[c] = 0; this.ice[c] = 0; this.water[c] = 0; }
         else if (!cover[c]) { this.swe[c] = 0; this.ice[c] = 0; this.water[c] = 0; }
         zone[c] = -1; this.canFreeze[c] = 0; this.ceilU[c] = 0; this.cellCeil[c] = 0;
+      }
+      // Ceiling heights. The eaves of a roof with an attic are at the tallest ceiling, and the attic reaches down to
+      // each room's own ceiling. A flat roof lies on each room's own ceiling: it steps down over a lower room (over a
+      // wall or an overhang it is as high as over the nearest room).
+      {
+        const high = opts.roomHigh || null, drop = this.drop, base = this.base;
+        let eave = opts.depth, stepped = false;
+        if (high && high.length) { eave = 0; for (const v of high) if (v > eave) eave = v; stepped = high.some((v) => v !== eave); }
+        this.eave = eave;
+        for (let c = 0; c < n; c++) { drop[c] = stepped && inRoom[c] && roomOf[c] < high.length ? Math.max(0, eave - high[roomOf[c]]) : 0; base[c] = eave; }
+        if (stepped && this.flat) {
+          const seen = new Uint8Array(n);
+          let front = [];
+          for (let c = 0; c < n; c++) if (inRoom[c]) { base[c] = eave - drop[c]; seen[c] = 1; front.push(c); }
+          while (front.length) {
+            const next = [];
+            for (const c of front) {
+              const i = c % nx, j = (c / nx) | 0;
+              for (const q of [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1]) if (q >= 0 && !seen[q] && cover[q]) { seen[q] = 1; base[q] = base[c]; next.push(q); }
+            }
+            front = next;
+          }
+        }
       }
       this.cells = Int32Array.from(list);
       this.ridge = c0.ridge === 'x' || c0.ridge === 'y' ? c0.ridge : (bx1 - bx0 >= by1 - by0 ? 'x' : 'y');
@@ -181,7 +207,7 @@
           }
           let vol = 0, top = 0, ends = 0, sx = 0, sy = 0;
           for (const c of cells) {
-            const z = Math.max(0, zs[c]), i = c % nx, j = (c / nx) | 0;
+            const z = Math.max(0, zs[c]) + this.drop[c], i = c % nx, j = (c / nx) | 0;      // (down to the ceiling of a lower room)
             vol += z * dx * dx; if (z > top) top = z; sx += i; sy += j;
             // upright walls of the attic: wherever the building ends and the roof stands above the ceiling
             if (i === 0 || cover[c - 1] !== 1) ends += z * dx;
@@ -206,7 +232,9 @@
       // the ceiling of every room cell: how well it passes heat to what is above it
       const film = 1 / FILM_STILL;
       for (let c = 0; c < n; c++) {
-        if (!inRoom[c] || !hasCeil) continue;
+        if (!inRoom[c]) continue;
+        const ceilRsi = roomCeil && roomOf[c] < roomCeil.length ? roomCeil[roomOf[c]] : opts.ceilRsi;
+        if (!(ceilRsi < Infinity)) continue;
         if (kind === 'none' || !cover[c]) this.ceilU[c] = 1 / (ceilRsi + 2 * film);                 // to outdoor air
         else if (this.flat) this.ceilU[c] = 1 / (ceilRsi + film + DECK.rsi / 2);                  // to the roof deck
         else this.ceilU[c] = 1 / (ceilRsi + 2 * film);                                              // to the attic air

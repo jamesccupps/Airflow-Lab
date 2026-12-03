@@ -206,12 +206,24 @@
     const facts = [];
     const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0);
     if (plan) {
-      const ceil = env.ceiling === 'set' ? { label: 'Insulation of ' + F.rvalue(S.ceilingRsi(env)) + ' (typed)' } : S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = S.FLOORS[env.floor] || S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none, mass = S.MASS[env.mass] || S.MASS.medium;
+      const leak = S.LEAKS[env.leak] || S.LEAKS.none, mass = S.MASS[env.mass] || S.MASS.medium;
+      // the ceiling and what is under the floor: the building's, and the rooms that have their own, named together under what they have
+      const ceilLab = (o) => (o.ceiling === 'set' ? 'Insulation of ' + F.rvalue(S.ceilingRsi(o)) + ' (typed)' : (S.CEILINGS[o.ceiling] || S.CEILINGS.r38).label);
+      const floorLab = (o) => { const f = S.FLOORS[o.floor] || S.FLOORS.none; return f.label + (f.air && S.GROUNDS[env.ground] ? ', over ' + S.GROUNDS[env.ground].label.toLowerCase() : ''); };
+      const part = (key, name, each, lab) => {
+        const by = new Map();
+        for (const rm of rooms) if (rm.own && rm.own[key]) { const l = lab(rm.own); if (!by.has(l)) by.set(l, []); by.get(l).push(rm.name); }
+        const others = rooms.length - [...by.values()].reduce((a, l) => a + l.length, 0);
+        if (others > 0 || !by.size) facts.push([name, lab(env) + (by.size ? ', where a room has no other' : '')]);
+        for (const [l, names] of by) facts.push([each + names.join(', '), l]);
+      };
       const roof = scene.roof && AirRoof && AirRoof.KINDS && AirRoof.KINDS[scene.roof.kind] ? scene.roof : null;
-      facts.push(['Floor area', F.area(area)], ['Ceiling height', F.len(H)], ['Volume of the rooms', F.volume(volume)]);
-      facts.push(['Ceiling', ceil.label]);
+      facts.push(['Floor area', F.area(area)]);
+      part('height', 'Ceiling height', 'Ceiling height of ', (o) => F.len(o.height || H));
+      facts.push(['Volume of the rooms', F.volume(volume)]);
+      part('ceiling', 'Ceiling', 'Ceiling over ', ceilLab);
       if (roof && roof.kind !== 'none') facts.push(['Roof', AirRoof.KINDS[roof.kind].label + (AirRoof.KINDS[roof.kind].attic ? ', ' + roof.pitch + ' in 12' : '')]);
-      facts.push(['Under the floor', floor.label + (floor.air && S.GROUNDS[env.ground] ? ', over ' + S.GROUNDS[env.ground].label.toLowerCase() : '')]);
+      part('floor', 'Under the floor', 'Under the floor of ', floorLab);
       facts.push(['Air leaks', leak.label + (leak.ach50 > 0 ? ' (' + leak.ach50 + ' air changes an hour at 50 Pa in a blower-door test)' : '')]);
       facts.push(['What the rooms hold', mass.label]);
       facts.push(['Glass in the outside walls', F.area(glass)], ['Doors in the outside walls', F.area(doors)]);

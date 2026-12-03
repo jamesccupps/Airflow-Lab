@@ -169,7 +169,7 @@
     rec.accAt = now;
     for (const d of sensors()) {
       // a room sensor's own temperature moves on by the time that has passed
-      if (d.reads === 'room' && !S.inAttic(state.scene, d)) rec.slow.set(d.id, S.sensorFollow(rec.slow.get(d.id), sensorNow(d, 'temp'), sensorSurface(d), w));
+      if (d.reads === 'room' && !S.inAttic(state.scene, d, state.sim)) rec.slow.set(d.id, S.sensorFollow(rec.slow.get(d.id), sensorNow(d, 'temp'), sensorSurface(d), w));
       let a = rec.acc.get(d.id);
       if (!a) { a = {}; for (const q of QS) a[q] = { s: 0, w: 0, lo: Infinity, hi: -Infinity }; rec.acc.set(d.id, a); }
       for (const q of QS) { const v = sensorRead(d, q); if (v !== v) continue; const g = a[q]; g.s += v * w; g.w += w; if (v < g.lo) g.lo = v; if (v > g.hi) g.hi = v; }
@@ -179,23 +179,27 @@
   // What a sensor shows: the air where it sits, or for one set to read like a room sensor, its slower temperature
   // (rec.slow, kept up to date while the model runs; see S.SENSOR_READS).
   function sensorRead(d, q) {
-    if (q === 'temp' && d.reads === 'room' && !S.inAttic(state.scene, d)) { const v = rec.slow.get(d.id); return v != null && v === v ? v : S.sensorFollow(null, sensorNow(d, q), sensorSurface(d), 0); }
+    if (q === 'temp' && d.reads === 'room' && !S.inAttic(state.scene, d, state.sim)) { const v = rec.slow.get(d.id); return v != null && v === v ? v : S.sensorFollow(null, sensorNow(d, q), sensorSurface(d), 0); }
     return sensorNow(d, q);
   }
+  // the ceiling height the 3D air has where a thing stands: its own room's
+  const depth3 = (s3, d) => { const i = Math.floor(d.x / s3.h), j = Math.floor(d.y / s3.h); return (s3.colLevels && i >= 0 && j >= 0 && i < s3.nx && j < s3.ny ? s3.colLevels[i + s3.nx * j] : s3.nzR) * s3.h; };
+  // the height the wall an opening is in gives it: the ceiling of the lower room beside it
+  const openHigh = (o) => { const sc = state.scene, w = S.wallById(sc, o.wall); if (!w || !state.sim.tall) return sc.depth; const run = S.wallProfile(sc, state.sim, w).find((p) => o.pos >= p.s0 && o.pos <= p.s1); return run ? run.low : sc.depth; };
   // the surfaces of the room a sensor is in (their mean temperature), or null
   function sensorSurface(d) {
     const sim = state.sim, s3 = state.sim3;
-    if (s3) { const sp = S.deviceSpan(d, s3.nzR * s3.h); return S.roomSurfaceT(s3, s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2)); }
+    if (s3) { const sp = S.deviceSpan(d, depth3(s3, d)); return S.roomSurfaceT(s3, s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2)); }
     return S.roomSurfaceT(sim, sim.cellAt(d.x, d.y));
   }
   function sensorNow(d, q) {
     const sim = state.sim, s3 = state.sim3;
     const read3 = (c) => (q === 'temp' ? s3.T[c] : q === 'rh' ? 100 * psy.rhOf(s3.T[c], s3.hum[c]) : q === 'speed' ? s3.spd[c] : q === 'co2' ? 420 + s3.co2[c] : s3.smoke[c]);
-    if (S.inAttic(state.scene, d)) {
+    if (S.inAttic(state.scene, d, state.sim)) {
       const R = sim.planRoof;
       if (s3 && R && R.airy) {
         // the attic is part of the 3D air: the sensor reads the air where it sits
-        const sp = S.deviceSpan(d, s3.nzR * s3.h), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
+        const sp = S.deviceSpan(d, depth3(s3, d)), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
         if (c >= 0 && s3.roomOf[c] >= s3.atticBase) return read3(c);
       }
       // otherwise the attic's air has one temperature, which is all the roof model keeps
@@ -204,7 +208,7 @@
     }
     if (s3) {
       // 3D air: at the sensor's own height
-      const sp = S.deviceSpan(d, s3.nzR * s3.h), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
+      const sp = S.deviceSpan(d, depth3(s3, d)), c = s3.cellAt(d.x, d.y, (sp[0] + sp[1]) / 2);
       if (c < 0) return NaN;
       return read3(c);
     }
@@ -809,6 +813,7 @@
       env.ceiling = v; redo();
     } });
     if (env.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: S.ceilingRsi(env), min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => { env.ceilingR = v; redo(); } });
+    { const n = ownShells().ownCeil; if (n) body.append(el('p', 'hintline', (n === 1 ? 'One room has' : n + ' rooms have') + ' a ceiling of ' + (n === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.')); }
     if (on && K.attic) selectField(body, { label: 'Attic vents', wide: true, value: rf.vent, options: Object.entries(RF.VENTS).map(([k, m]) => [k, m.label]), onChange: (v) => { rf.vent = v; redo(); } });
     // with 3D air, the attic's air is part of it (it moves, and is warmer at the ridge); or it can be kept at one temperature
     if (on && K.attic && sc.air3d) selectField(body, { label: 'Attic air', wide: true, value: rf.air === 'still' ? 'still' : 'moves', options: [['moves', 'Moves: part of the 3D air'], ['still', 'One temperature (fewer cells)']], onChange: (v) => { rf.air = v; redo(); } });
@@ -1205,7 +1210,27 @@
         const row = selectField(body, { label: 'Used as', wide: true, value: kind, options: roomUseOptions(), onChange: (v) => { S.setRoomUse(sc, state.sim, obj.room, v ? { kind: v } : null); commit(); } });
         row.querySelector('select').dataset.k = 'roomuse'; row.title = 'For the loads report (the Loads button): the room\'s people, lights and plugs by its floor area, and its ventilation air.';
       }
-      body.append(el('p', 'hintline', 'The air closed in by these walls. ' + (plan ? 'Volume uses the ceiling height under Conditions.' : 'Seen from the side: floor area and volume use the room depth under Conditions.')));
+      const mine0 = (plan && S.roomShell(sc, sim, obj.room)) || {};
+      if (plan) {
+        // its own ceiling and what is under its own floor, where they are not the building's (which are under Conditions)
+        const mine = mine0, env = sc.env;
+        const set = (change) => { S.setRoomShell(sc, state.sim, obj.room, Object.assign({}, S.roomShell(sc, state.sim, obj.room), change)); commit(); };
+        const asCeil = env.ceiling === 'set' ? fmt.rvalue(S.ceilingRsi(env)) + ', typed' : (S.CEILINGS[env.ceiling] || S.CEILINGS.r38).label, asFloor = (S.FLOORS[env.floor] || S.FLOORS.none).label;
+        const c = selectField(body, { label: 'Ceiling insulation', wide: true, value: mine.ceiling || '', options: [['', 'As the building: ' + asCeil]].concat(Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label])), onChange: (v) => {
+          // (an R-value to type begins at the one the room had)
+          if (v === 'set') { const was = S.roomShells(sc, state.sim).ceil[obj.room]; set({ ceiling: 'set', ceilingR: was < Infinity ? was : S.CEILINGS.set.rsi }); }
+          else set({ ceiling: v || undefined, ceilingR: undefined });
+        } });
+        c.querySelector('select').dataset.k = 'roomceiling'; c.title = 'The ceiling over this room, where it is not the one the building has (under Conditions).';
+        if (mine.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: mine.ceilingR, min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => set({ ceilingR: v }) });
+        const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined }) });
+        f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
+        // its own ceiling height: typing the building's height back makes it the building's again
+        const hc = CONV.height(), hf = numField(body, { label: 'Ceiling height', conv: hc, value: mine.height || sc.depth, min: S.TYPED.height[0], max: S.TYPED.height[1], onChange: (v) => set({ height: typedOr(hc, v, sc.depth) || undefined }) });
+        hf.querySelector('input').dataset.k = 'roomheight'; hf.title = 'How high this room\'s ceiling is, where it is not the height the building has (under Conditions): a shop floor with a high bay beside offices.';
+        body.append(el('p', 'hintline', mine.height ? 'This room has a ceiling height of its own. The building\'s is ' + fmt.len(sc.depth) + ' (under Conditions): type that to go by it again.' : 'As the building (under Conditions). Type another height to give this room its own.'));
+      }
+      body.append(el('p', 'hintline', 'The air closed in by these walls. ' + (plan ? (mine0.height ? 'Volume uses this room\'s own ceiling height.' : 'Volume uses the ceiling height under Conditions.') : 'Seen from the side: floor area and volume use the room depth under Conditions.')));
       const dl = el('dl', 'readings');
       dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
       body.append(dl);
@@ -1318,9 +1343,9 @@
         },
       });
       if (plan) {
-        const sp = S.openingSpan(obj, sc.depth), hc = smallConv(0.0508);
-        numField(body, { label: 'Bottom above the floor', conv: hc, value: sp[0], min: 0, max: sc.depth - 0.1, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = Math.min(v, cur[1] - 0.1); obj.z1 = cur[1]; commit(); renderSel(); } });
-        numField(body, { label: 'Top above the floor', conv: hc, value: sp[1], min: 0.1, max: sc.depth, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = cur[0]; obj.z1 = Math.max(v, cur[0] + 0.1); commit(); renderSel(); } });
+        const oh = openHigh(obj), sp = S.openingSpan(obj, oh), hc = smallConv(0.0508);
+        numField(body, { label: 'Bottom above the floor', conv: hc, value: sp[0], min: 0, max: oh - 0.1, onChange: (v) => { const cur = S.openingSpan(obj, oh); obj.z0 = Math.min(v, cur[1] - 0.1); obj.z1 = cur[1]; commit(); renderSel(); } });
+        numField(body, { label: 'Top above the floor', conv: hc, value: sp[1], min: 0.1, max: oh, onChange: (v) => { const cur = S.openingSpan(obj, oh); obj.z0 = cur[0]; obj.z1 = Math.max(v, cur[0] + 0.1); commit(); renderSel(); } });
       }
       if (obj.kind === 'window') {
         selectField(body, { label: 'Glass', wide: true, value: obj.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { obj.glazing = v; delete obj.u; delete obj.shgc; commit(); renderSel(); } });      // (a kind of glass brings its own figures)
@@ -1412,10 +1437,10 @@
     // how high it sits (floor-plan layouts): shown by the Side view and 3D, and used by 3D air
     const heightField = () => {
       if (!plan) return;
-      const sp = S.deviceSpan(obj, sc.depth), tall = sp[1] - sp[0], centre = obj.kind === 'sensor';
+      const sp = S.deviceSpan(obj, S.heightAt(sc, sim, obj.x, obj.y)), tall = sp[1] - sp[0], centre = obj.kind === 'sensor';
       const top = S.deviceTop(sc, sim, obj, obj.x, obj.y);
       numField(body, { label: centre ? 'Height above the floor' : 'Bottom above the floor', conv: smallConv(0.0508), value: centre ? (sp[0] + sp[1]) / 2 : sp[0], min: 0, max: top, onChange: (v) => { obj.z = Math.max(0, Math.min(top - tall, centre ? v - tall / 2 : v)); commit(); renderSel(); } });
-      if (S.inAttic(sc, obj)) body.append(el('p', 'hintline', sim.planRoof && sim.planRoof.airy ? 'Above the ceiling: it reads the attic air where it sits.' : 'Above the ceiling: it reads the attic air (temperature only).'));
+      if (S.inAttic(sc, obj, state.sim)) body.append(el('p', 'hintline', sim.planRoof && sim.planRoof.airy ? 'Above the ceiling: it reads the attic air where it sits.' : 'Above the ceiling: it reads the attic air (temperature only).'));
     };
     if (obj.kind === 'sensor') {
       textField(body, 'Name', obj.name, (v) => { if (v) { obj.name = v; commit(); } else renderSel(); });
@@ -1428,7 +1453,7 @@
         const g = getSelected(); if (!g) return;
         for (const q of QS) set(q, fmt.q(q, sensorRead(g, q)));
         const c = state.sim.cellAt(g.x, g.y);
-        set('dew', c >= 0 && !state.sim.solid[c] && !S.inAttic(state.scene, g) ? fmt.temp(psy.dewPoint(state.sim.hum[c])) : '–');
+        set('dew', c >= 0 && !state.sim.solid[c] && !S.inAttic(state.scene, g, state.sim) ? fmt.temp(psy.dewPoint(state.sim.hum[c])) : '–');
       };
       liveSel();
       actionRow(body, [['Show chart', () => setDock(true)], ['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
@@ -1646,17 +1671,18 @@
       if (sc.air3d) {
         const g = S3.grid3(sc, state.sim), s3 = state.sim3, onCard = !!(s3 && s3.gpu && !s3.gpu.lost);
         selectField(body, { label: '3D air runs on', wide: true, value: state.gpu3 ? 'gpu' : 'cpu', options: [['gpu', 'The graphics card (fast)'], ['cpu', 'The processor']], onChange: (v) => { state.gpu3 = v === 'gpu'; savePrefs(); makeSim(); state.dirty = false; refreshAll(); } });
-        body.append(el('p', 'hintline', '3D air uses ' + fmt.cell(g.h) + ' cells, ' + g.nzR + ' layers from floor to ceiling (' + fmt.len(g.nzR * g.h) + ')' + (g.nzA ? ' and ' + g.nzA + ' more above it for the attic and the air over the roof' : '') + ': ' + commas(g.nx * g.ny * g.nz) + ' cells. Windows, doors and devices sit at their real heights.'
+        body.append(el('p', 'hintline', '3D air uses ' + fmt.cell(g.h) + ' cells, ' + g.nzR + (state.sim.tall ? ' layers from floor to the highest ceiling (' : ' layers from floor to ceiling (') + fmt.len(g.nzR * g.h) + ')' + (g.nzA ? ' and ' + g.nzA + ' more above it for the attic and the air over the roof' : '') + ': ' + commas(g.nx * g.ny * g.nz) + ' cells. Windows, doors and devices sit at their real heights.'
           + (state.gpu3 && !onCard ? ' This browser cannot run it on the graphics card, so the processor does the work.' : '')));
       }
       roofFields(body);
       body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
       selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; commit(); renderEnv(); } });
-      const fl = S.FLOORS[env.floor] || S.FLOORS.none;
+      const fl = S.FLOORS[env.floor] || S.FLOORS.none, ownFl = ownShells();
+      if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
       else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
-      if (fl.air) {
-        // damp earth under the floor wets the air that leaks in through it
+      if (fl.air || ownFl.floor.some((x) => x.air)) {
+        // damp earth under the floor wets the air that leaks in through it (a room of its own over a crawl space counts)
         selectField(body, { label: 'Ground under it', wide: true, value: env.ground || 'dry', options: Object.entries(S.GROUNDS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ground = v; commit(); renderEnv(); } });
         if (env.ground === 'damp') {
           numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });
@@ -1697,6 +1723,7 @@
     selectField(body, { label: 'Rooms hold heat and moisture like', wide: true, value: env.mass || 'medium', options: Object.entries(S.MASS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.mass = v; commit(); } });
     body.append(el('p', 'hintline', (env.mass || 'medium') === 'none' ? 'Bare air: temperature and humidity change in minutes.' : 'Floors, walls and furnishings hold heat and water vapour, so the air changes over hours, as in a lived-in room.'));
     numField(body, { label: section ? 'Room depth' : 'Ceiling height', conv: CONV.height(), value: sc.depth, min: 0.5, max: 20, onChange: (v) => { sc.depth = v; commit(); } });
+    { const n = ownShells().ownHigh; if (n) body.append(el('p', 'hintline', (n === 1 ? 'One room has' : n + ' rooms have') + ' a ceiling height of ' + (n === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.')); }
     if (section) {
       // weather on a roof drawn in the slice (a building drawn from above has these with its roof settings)
       numField(body, { label: 'Snow on the roof at start', conv: CONV.snow(), value: env.snowStart || 0, min: 0, max: 2, onChange: (v) => { env.snowStart = v; commit(); toast('The starting snow applies when you press Restart.'); } });
@@ -2054,6 +2081,8 @@
       numField(row, { label: c.dir === 'x' ? 'Cut, from the top' : 'Cut, from the left', conv: CONV.height(), value: c.at, min: sc.dx / 2, max: span - sc.dx / 2, slider: true, sliderStep: sc.dx, onChange: (v, final) => { sc.cut = { dir: c.dir, at: S.snapCut(sc, v) }; cutChanged(); if (final) commit(); } });
     }
   }
+  // the ceiling and floor of every room as the layout has them now (S.roomShells), or nothing of their own before there are rooms
+  const ownShells = () => (state.sim && state.sim.rooms && state.scene.mode === 'plan' ? S.roomShells(state.scene, state.sim) : { ceil: [], floor: [], high: [], ownCeil: 0, ownFloor: 0, ownHigh: 0 });
   function refreshAll() { refreshTop(); renderSel(); renderEnv(); refreshRangeInputs(); refreshNote(); renderSlice(); renderLoads(); if (state.tool === 'blueprint' || state.tool === 'room') renderToolOpts(); }
 
   // "Whole layout" numbers on the right

@@ -26,7 +26,10 @@
   // ridge and two levels of outdoor air over it (unless the layout asks for an attic at one temperature).
   function grid3(scene, sim2) {
     const f = S.isCoarse(scene) ? 2 : Math.max(1, Math.round((scene.air3dFine ? 1 : 2) * S.unitOf(scene) / scene.dx)), h = scene.dx * f;
-    const nzR = Math.max(3, Math.round(scene.depth / h)), R = sim2 && sim2.planRoof;
+    // (floor to ceiling: to the ceiling of the tallest room, where rooms have ceiling heights of their own)
+    let tall = scene.depth;
+    if (sim2 && sim2.rooms && sim2.rooms.length && scene.mode === 'plan') { tall = 0; for (const v of S.roomShells(scene, sim2).high) if (v > tall) tall = v; }
+    const nzR = Math.max(3, Math.round(tall / h)), R = sim2 && sim2.planRoof;
     const airy = !!(R && R.attic && R.zones.length && !(scene.roof && scene.roof.air === 'still'));
     let nzA = 0;
     if (airy) { let top = 0; for (const Z of R.zones) top = Math.max(top, Z.height); nzA = Math.min(30, Math.ceil(top / h) + 2); }
@@ -109,10 +112,22 @@
       if (best < 0) { best = roomCols.length; roomCols.push([]); }
       for (const c of reg.cells) { colRoom[c] = best; roomCols[best].push(c); }
     }
+    // A ceiling height for each room: kr is the levels room r has from its floor to its own ceiling (at least three,
+    // and no more than the grid has to the tallest ceiling), kc the same for each column (all the levels where it is
+    // not a room). Above a lower room's ceiling the column is outdoor air, or attic where an attic is part of this air.
+    const high = S.roomShells(scene, sim2).high;
+    const kr = roomCols.map((_, r) => (r < high.length ? Math.max(3, Math.min(nz, Math.round(high[r] / h))) : nz)), stepped = kr.some((k) => k !== nz);
+    const kc = new Int16Array(nx * ny).fill(nz);
+    for (let c = 0; c < nx * ny; c++) if (colRoom[c] >= 0) kc[c] = kr[colRoom[c]];
+    const depthAt = (x, y) => { const i = Math.floor(x / h), j = Math.floor(y / h); return i >= 0 && j >= 0 && i < nx && j < ny ? kc[i + nx * j] * h : depth; };
     const roomOf = s3.roomOf;
-    for (let k = 0; k < nzAll; k++) for (let c = 0; c < nx * ny; c++) roomOf[c + sz * k] = k < nz ? colRoom[c] : -2;
-    s3.rooms = roomCols.map((cols) => { const out = new Int32Array(cols.length * nz); let q = 0; for (let k = 0; k < nz; k++) for (const c of cols) out[q++] = c + sz * k; return out; });
-    s3.colRoom = colRoom;
+    for (let k = 0; k < nzAll; k++) for (let c = 0; c < nx * ny; c++) roomOf[c + sz * k] = k < kc[c] ? colRoom[c] : -2;
+    s3.rooms = roomCols.map((cols, r) => { const out = new Int32Array(cols.length * kr[r]); let q = 0; for (let k = 0; k < kr[r]; k++) for (const c of cols) out[q++] = c + sz * k; return out; });
+    s3.colRoom = colRoom; s3.colLevels = kc; s3.roomLevels = kr; s3.stepped = stepped;
+    // the ceiling over each room and what is under its floor: the room's own, or the building's (S.roomShells)
+    // (a room only the 3D air finds, numbered after the flat picture's, has the building's)
+    const shells = ((got) => ({ ceil: roomCols.map((_, r) => (r < got.ceil.length ? got.ceil[r] : S.ceilingRsi(scene.env))), floor: roomCols.map((_, r) => (r < got.floor.length ? got.floor[r] : S.FLOORS[scene.env.floor] || S.FLOORS.none)) }))(S.roomShells(scene, sim2));
+    const ceilOf = (q) => (colRoom[q] >= 0 ? shells.ceil[colRoom[q]] : Infinity);
 
     // ---- an attic that is part of this air ---------------------------------------------------
     // Above the ceiling, a column of the building holds attic air up to the roof (as many whole cells
@@ -120,6 +135,7 @@
     // own here, numbered after the real rooms.
     const R = sim2.planRoof, airy = nzAll > nz && !!(R && R.attic && R.zones.length);
     const nAt = new Int16Array(nx * ny), colZone = new Int16Array(nx * ny).fill(-1), colFoot = new Uint8Array(nx * ny);
+    const ab = kc;      // the level a column's attic begins at: its room's ceiling (the top of the grid's room levels where it is not a room)
     const colSec = new Float32Array(nx * ny).fill(1), colZ = new Float32Array(nx * ny), colGx = new Float32Array(nx * ny), colGy = new Float32Array(nx * ny);
     s3.atticCells = []; s3.atticBase = s3.rooms.length; s3.atticVents = [];
     s3.gain.fill(0);
@@ -136,8 +152,8 @@
         }
         if (!cnt || (2 * cnt <= f * f && colRoom[q] < 0)) continue;       // not (mostly) under the building's roof
         colFoot[q] = 1; colZone[q] = zn; colSec[q] = ss / cnt; colZ[q] = sz2 / cnt; colGx[q] = gx / cnt; colGy[q] = gy / cnt;
-        nAt[q] = zn < 0 ? 0 : Math.max(0, Math.min(nzAll - nz - 1, Math.floor(colZ[q] / h + 0.5)));
-        for (let k = 0; k < nAt[q]; k++) { const c = q + sz * (nz + k); roomOf[c] = s3.atticBase + zn; lists[zn].push(c); }
+        nAt[q] = zn < 0 ? 0 : nz - ab[q] + Math.max(0, Math.min(nzAll - nz - 1, Math.floor(colZ[q] / h + 0.5)));
+        for (let k = 0; k < nAt[q]; k++) { const c = q + sz * (ab[q] + k); roomOf[c] = s3.atticBase + zn; lists[zn].push(c); }
       }
       for (const l of lists) { const arr = Int32Array.from(l); s3.atticCells.push(arr); s3.rooms.push(arr); }
     }
@@ -145,7 +161,14 @@
     // ---- wall faces in 3D, with windows, doors and vents at their heights ------------------
     const prevT = s3.wallKeyT || new Map(), prevW = s3.wallKeyW || new Map(), keyT = new Map(), list = [], sunWin = [];
     // (the hole of a fan set through a wall comes first: it is open even where a shut window is)
-    const holes = S.throughOpenings(scene, depth).concat(scene.openings);
+    const holeDepth = (d) => {
+      // (the lower of the rooms at the wall the fan is in)
+      const i0 = Math.floor(d.x / h), j0 = Math.floor(d.y / h);
+      let k = 0;
+      for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) if (i >= 0 && j >= 0 && i < nx && j < ny && colRoom[i + nx * j] >= 0 && (!k || kc[i + nx * j] < k)) k = kc[i + nx * j];
+      return (k || nz) * h;
+    };
+    const holes = S.throughOpenings(scene, stepped ? holeDepth : depth).concat(scene.openings);
     const byWall = scene.walls.map((w) => holes.filter((o) => o.wall === w.id));
     const holeArea = new Map();           // how much open wall each through-wall fan really has on this grid (by its device's id)
     // On the big cells an opening can be smaller than a face, or fall between the middles of two: there it takes
@@ -185,13 +208,17 @@
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
       const A = h * h / (ux + uy);                 // a slanted wall is drawn as steps: scale its faces back to its true area
       const rWall = S.wallR(w), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
-      for (let k = 0; k < nz; k++) {
+      // (ka, kb: the levels of room air on each side, none outdoors. The wall stands as high as the taller room; its
+      // windows and doors go by its own height, which is the lower room's. A wall with no room beside it: every level.)
+      const ka = colRoom[a2] >= 0 ? kc[a2] : 0, kb = colRoom[b2c] >= 0 ? kc[b2c] : 0, kTop = ka || kb ? Math.max(ka, kb) : nz;
+      const wallH = stepped ? (ka && kb ? Math.min(ka, kb) : ka || kb || nz) * h : depth;
+      for (let k = 0; k < kTop; k++) {
         const z = (k + 0.5) * h;
         let op = null, share = 1;
         if (pick) { for (const e of pick.get(wi + ':' + sKey(s)) || []) if (e.ks.has(k)) { op = e.o; share = e.share; break; } }
         else for (const o of byWall[wi]) {
           if (s < o.pos - o.w / 2 - EPS || s >= o.pos + o.w / 2 - EPS) continue;     // from its start up to, not including, its end
-          const [z0, z1] = S.openingSpan(o, depth);
+          const [z0, z1] = S.openingSpan(o, wallH);
           if (z > z0 && z < z1) { op = o; break; }
         }
         // glass, and anything standing open, lets the sun in (see sun3)
@@ -199,6 +226,8 @@
         const curtained = op && op.open && part(op) < 1 && Math.abs(s - op.pos) >= Math.max(part(op) * op.w / 2, 0.51 * h);
         if (op && op.open && !curtained) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
+        // (above the lower of two rooms the wall is an outside wall of the taller one, built like that room's other outside walls: S.upperR)
+        if (stepped && ka && kb && k >= Math.min(ka, kb)) r = S.upperR(sim2, w, colRoom[ka > kb ? a2 : b2c]);
         if (op) {
           r = 1 / (op.kind === 'door' ? (op.dock ? S.DOCK.c : S.DOOR.c) : op.kind === 'vent' ? S.GLAZING.single.c : S.glassOf(op).c);
           cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
@@ -212,9 +241,9 @@
     };
     for (let j = 0; j < ny; j++) for (let i = 1; i < nx; i++) { const q = i + NU * j; if (wu[q] >= 0) addFaces(true, q, wu[q], su[q], (i - 1) + nx * j, i + nx * j); }
     for (let j = 1; j < ny; j++) for (let i = 0; i < nx; i++) { const q = i + nx * j; if (wv[q] >= 0) addFaces(false, q, wv[q], sv[q], i + nx * (j - 1), i + nx * j); }
+    if (stepped) for (let q = 0; q < nx * ny; q++) if (colRoom[q] >= 0 && kc[q] < nz) s3.fw[q + sz * kc[q]] = BLOCKED;      // the ceiling of a room lower than the tallest
     if (airy) {
-      const ceilRsi = S.ceilingRsi(scene.env), hasCeil = ceilRsi < Infinity;
-      const isAt = (i, j, k) => i >= 0 && j >= 0 && i < nx && j < ny && k - nz < nAt[i + nx * j];
+      const isAt = (i, j, k) => i >= 0 && j >= 0 && i < nx && j < ny && k >= ab[i + nx * j] && k - ab[i + nx * j] < nAt[i + nx * j];
       const foot = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && colFoot[i + nx * j] === 1;
       const uFace = (i, j, k) => i + NU * (j + ny * k), vFace = (i, j, k) => i + nx * (j + (ny + 1) * k);
       // vents first: low ones in the sides of the lowest attic cells where the roof comes down to the
@@ -224,10 +253,11 @@
       R.zones.forEach((Z, z) => {
         const low = [], high = [];
         let most = 0;
-        for (let q = 0; q < nx * ny; q++) if (colZone[q] === z && nAt[q] > most) most = nAt[q];
+        for (let q = 0; q < nx * ny; q++) if (colZone[q] === z && nAt[q] && ab[q] + nAt[q] > most) most = ab[q] + nAt[q];
         for (let q = 0; q < nx * ny; q++) {
           if (colZone[q] !== z || !nAt[q]) continue;
           const i = q % nx, j = (q / nx) | 0, c = q + sz * nz;
+          if (!isAt(i, j, nz)) continue;      // (the low vents are at the eaves, which are at the tallest ceiling)
           const side = (ex, ey, key, fi, sign) => {
             // (beyond it: outdoor air, or the low edge of the roof where no attic cell fits and outdoor air stands in for the gap at the eave)
             if (isAt(i + ex, j + ey, nz) || !(-(colGx[q] * ex + colGy[q] * ey) > 1e-6)) return;
@@ -236,7 +266,7 @@
           };
           side(-1, 0, 'u', uFace(i, j, nz), 1); side(1, 0, 'u', uFace(i + 1, j, nz), -1);
           side(0, -1, 'v', vFace(i, j, nz), 1); side(0, 1, 'v', vFace(i, j + 1, nz), -1);
-          if (nAt[q] === most) { const top = q + sz * (nz + nAt[q] - 1); high.push({ key: 'w' + (top + sz), arr: 'w', f: top + sz, sign: -1, cell: top, out: top + sz }); }
+          if (ab[q] + nAt[q] === most) { const top = q + sz * (ab[q] + nAt[q] - 1); high.push({ key: 'w' + (top + sz), arr: 'w', f: top + sz, sign: -1, cell: top, out: top + sz }); }
         }
         const face = h * h, sealed = R.vent === 'sealed';
         const nLow = sealed || !low.length ? 0 : Math.min(low.length, Math.max(2, Math.round(Z.ventArea / 2 / face)));
@@ -249,15 +279,16 @@
       });
       for (let q = 0; q < nx * ny; q++) {
         if (!colFoot[q]) continue;
-        const i = q % nx, j = (q / nx) | 0, low = q + sz * (nz - 1);
+        const i = q % nx, j = (q / nx) | 0, low = q + sz * (ab[q] - 1);
         // the ceiling (or, where the roof comes right down, the roof itself): nothing passes
-        s3.fw[q + sz * nz] = BLOCKED;
-        if (nAt[q] > 0 && colRoom[q] >= 0 && hasCeil) {
+        s3.fw[q + sz * ab[q]] = BLOCKED;
+        const ceilRsi = ceilOf(q);
+        if (nAt[q] > 0 && colRoom[q] >= 0 && ceilRsi < Infinity) {
           const A = h * h, g = A / (ceilRsi / 2 + 1 / FILM_STILL), key = 'c' + q, wt = prevW.get(key);
           list.push({ a: low, b: low + sz, ga: g, gb: g, c: 1.2e4 * A, t: prevT.has(key) ? prevT.get(key) : null, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU: false, rs: ceilRsi, absorb: 0, kind: 1 });
         }
         for (let k = 0; k < nAt[q]; k++) {
-          const kk = nz + k, c = q + sz * kk;
+          const kk = ab[q] + k, c = q + sz * kk;
           // an upright face of this cell that is not open to more attic: the roof coming down past it
           // (nothing through it here; the roof's heat goes through the tops of the columns), or, where
           // the building ends, an end wall of the attic
@@ -266,7 +297,8 @@
             if (isU) s3.fu[fi] = BLOCKED; else s3.fv[fi] = BLOCKED;
             if (foot(i + ex, j + ey)) return;
             const inBox = i + ex >= 0 && j + ey >= 0 && i + ex < nx && j + ey < ny, nb = inBox ? c + ex + nx * ey : -1;
-            const A = h * h * Math.max(0.15, Math.min(1, colZ[q] / h - k)), rs = 0.35, g = A / (rs / 2 + 1 / FILM_STILL), kq = 'e' + key + fi, wt = prevW.get(kq);
+            if (nb >= 0 && roomOf[nb] >= 0 && roomOf[nb] < s3.atticBase) return;      // (a taller room's air: its own wall is there already)
+            const A = h * h * Math.max(0.15, Math.min(1, colZ[q] / h - (kk - nz))), rs = 0.35, g = A / (rs / 2 + 1 / FILM_STILL), kq = 'e' + key + fi, wt = prevW.get(kq);
             const a = nb >= 0 && nb < c ? nb : c, b = nb >= 0 && nb < c ? c : nb;
             list.push({ a, b, ga: g, gb: g, c: 1.0e4 * A, t: prevT.has(kq) ? prevT.get(kq) : null, key: kq, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs, absorb: 0.6, kind: 2 });
           };
@@ -291,12 +323,12 @@
     for (let c = 0; c < nx * ny; c++) {
       const inRoom = colRoom[c] >= 0;
       s3.topG[c] = inRoom && colRoom[c] < uRoom.length ? h * h * uRoom[colRoom[c]] : 0;
-      s3.topCell[c] = c + sz * (nz - 1);
+      s3.topCell[c] = c + sz * (kc[c] - 1);
       if (airy && colFoot[c]) {
         // under a roof whose attic is part of this air: the highest attic cell of the column trades heat
         // with the roof deck over it; where no attic cell fits, the ceiling does, through its insulation
-        const DK = S.Roof.DECK, ceilRsi = S.ceilingRsi(scene.env);
-        if (nAt[c] > 0) { s3.topCell[c] = c + sz * (nz + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
+        const DK = S.Roof.DECK, ceilRsi = ceilOf(c);
+        if (nAt[c] > 0) { s3.topCell[c] = c + sz * (ab[c] + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
         else s3.topG[c] = inRoom && ceilRsi < Infinity ? h * h / (ceilRsi + 1 / FILM_STILL + DK.rsi / 2) : 0;
       }
       if (inRoom && cls.c > 0) any = true;
@@ -315,7 +347,7 @@
       for (const f of list) {
         if (f.kind) continue;                 // (ceilings and roof decks are not walls)
         for (const c of [f.a, f.b]) {
-          if (!(c >= 0) || c >= sz * nz) continue;
+          if (!(c >= 0) || c >= sz * kc[c % sz]) continue;
           const r = colRoom[c % sz];
           if (r < 0 || r >= nR) continue;
           wallA[r] += f.area; wallAt.set(c, (wallAt.get(c) || 0) + f.area);
@@ -326,8 +358,8 @@
         const r = colRoom[c];
         if (r < 0 || r >= nR) continue;
         const per = floorA[r] / ((SA.floor + SA.ceiling) * floorA[r] + wallA[r]);      // m2 of floor that each m2 of surface stands for
-        for (let k = 0; k < nz; k++) {
-          const q = c + sz * k, area = (k === 0 ? SA.floor * h2 : 0) + (k === nz - 1 ? SA.ceiling * h2 : 0) + (wallAt.get(q) || 0);
+        for (let k = 0; k < kc[c]; k++) {
+          const q = c + sz * k, area = (k === 0 ? SA.floor * h2 : 0) + (k === kc[c] - 1 ? SA.ceiling * h2 : 0) + (wallAt.get(q) || 0);
           if (!(area > 0)) continue;
           if (!had[q]) { s3.Tm[q] = s3.T[q]; s3.soak[q] = Math.min(1, s3.hum[q] / psy.wSat(s3.T[q])); }
           s3.massH[q] = area * FILM_STILL / h3; s3.massC[q] = area * per * cls.c / h3;
@@ -339,9 +371,10 @@
 
     // ---- leaks in the shell, and the floor (as in the flat model: shellLosses in scene.js) -------------
     {
-      const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, floor = S.FLOORS[scene.env.floor] || S.FLOORS.none, atBase = s3.atticBase;
-      s3.leakGround = floor.air && scene.env.ground === 'damp' ? { share: floor.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
-      s3.leakAir = floor.air ? { air: floor.air, share: floor.share } : null;
+      const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, atBase = s3.atticBase;
+      const floors = shells.floor, kinds = floors.length ? [...new Set(floors)] : [S.FLOORS.none];
+      s3.leakAir = S.floorAir(floors, roomCols.map((cols) => cols.length));
+      s3.leakGround = s3.leakAir && scene.env.ground === 'damp' ? { share: s3.leakAir.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
       const isIn = (c) => c >= 0 && roomOf[c] >= 0 && roomOf[c] < atBase, isOut = (c) => c < 0 || roomOf[c] === -2;
       // the outside walls: faces with a room on one side and outdoor air on the other (windows and doors are such faces too)
       const area = new Map();
@@ -350,6 +383,7 @@
         if (f.kind) continue;                               // (not the ceiling under an attic, nor an attic's end wall)
         const c = isIn(f.a) && isOut(f.b) ? f.a : isIn(f.b) && isOut(f.a) ? f.b : -1;
         if (c < 0) continue;
+        if (stepped) { const o = c === f.a ? f.b : f.a; if (o >= 0 && colRoom[o % sz] >= 0) continue; }      // (outdoor air over a lower room's roof)
         area.set(c, (area.get(c) || 0) + f.area); total += f.area;
       }
       const indoor = [];
@@ -366,21 +400,34 @@
       s3.botG.fill(0);
       const cols = [];
       for (let q = 0; q < nx * ny; q++) if (colRoom[q] >= 0) cols.push(q);
-      if (floor.edge) {
-        // a slab: the strip of floor along the outside walls carries the edge loss
-        const dist = new Int16Array(nx * ny).fill(-1), reach = Math.max(1, Math.round(S.FLOOR_STRIP / h));
-        let front = [];
-        for (const c of area.keys()) { const q = c % sz; if (dist[q] < 0) { dist[q] = 1; front.push(q); } }
-        for (let d = 2; d <= reach && front.length; d++) {
-          const next = [];
-          for (const q of front) for (const p of [q - 1, q + 1, q - nx, q + nx]) if (p >= 0 && p < nx * ny && colRoom[p] >= 0 && dist[p] < 0) { dist[p] = d; next.push(p); }
-          front = next;
+      // (the rooms over each kind of floor in turn: one kind, where no room has a floor of its own)
+      let dist = null;
+      for (const floor of kinds) {
+        const mine = kinds.length > 1 ? (q) => floors[colRoom[q]] === floor : () => true;
+        if (floor.edge) {
+          // a slab: the strip of floor along the outside walls carries the edge loss
+          if (!dist) {
+            dist = new Int16Array(nx * ny).fill(-1);
+            const reach = Math.max(1, Math.round(S.FLOOR_STRIP / h));
+            let front = [];
+            for (const c of area.keys()) { const q = c % sz; if (dist[q] < 0) { dist[q] = 1; front.push(q); } }
+            for (let d = 2; d <= reach && front.length; d++) {
+              const next = [];
+              for (const q of front) for (const p of [q - 1, q + 1, q - nx, q + nx]) if (p >= 0 && p < nx * ny && colRoom[p] >= 0 && dist[p] < 0) { dist[p] = d; next.push(p); }
+              front = next;
+            }
+          }
+          let wall = 0;      // m2 of these rooms' outside wall
+          if (kinds.length > 1) { for (const [c, a] of area) if (mine(c % sz)) wall += a; } else wall = total;
+          // (its length: the area over the height; room by room where they differ in height)
+          let along = wall / depth;
+          if (stepped) { along = 0; for (const [c, a] of area) if (mine(c % sz)) along += a / (kc[c % sz] * h); }
+          const strip = cols.filter((q) => dist[q] > 0 && mine(q)), u = strip.length ? floor.edge * along / (strip.length * h * h) : 0;
+          for (const q of strip) s3.botG[q] = u * h * h;
+        } else {
+          const u = S.floorU(floor);
+          if (u > 0) for (const q of cols) if (mine(q)) s3.botG[q] = u * h * h;
         }
-        const strip = cols.filter((q) => dist[q] > 0), u = strip.length ? floor.edge * (total / depth) / (strip.length * h * h) : 0;
-        for (const q of strip) s3.botG[q] = u * h * h;
-      } else {
-        const u = S.floorU(floor);
-        if (u > 0) for (const q of cols) s3.botG[q] = u * h * h;
       }
     }
     if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
@@ -438,8 +485,10 @@
       if (!ks.length) ks.push(Math.max(0, Math.min(nz - 1, Math.floor((t0 + t1) / 2 / h))));
       return ks;
     };
+    // the ceiling height where a device is: its own room's
+    const depthOf = (d) => { if (!stepped) return depth; const cols = columnsOf(d); return cols.length ? kc[cols[0]] * h : depth; };
     const cellsOf = (d) => {
-      const cols = columnsOf(d), [t0, t1] = S.deviceSpan(d, depth), ks = layersOf(t0, t1), out = [];
+      const cols = columnsOf(d), [t0, t1] = S.deviceSpan(d, depthOf(d)), ks = layersOf(t0, t1), out = [];
       for (const k of ks) for (const c of cols) out.push(c + sz * k);
       return out;
     };
@@ -550,7 +599,7 @@
       }
       const flow = recirc ? 0 : d.flow || 0, smoke = d.smoke || 0, co2 = d.co2 || 0, moist = d.moist || 0;
       // a unit given by its air flow and outlet speed blows at the speed that carries the same push through the face it has here
-      const [t0, t1] = S.deviceSpan(d, depth), face = (coarse ? Math.max(d.h, h) : d.h) * Math.max(h, Math.min(t1, depth) - t0);      // (on the big cells, no narrower than a cell)
+      const [t0, t1] = S.deviceSpan(d, depthOf(d)), face = (coarse ? Math.max(d.h, h) : d.h) * Math.max(h, Math.min(t1, depthOf(d)) - t0);      // (on the big cells, no narrower than a cell)
       // (a fan through a wall moves its rated air through the hole it has on this grid)
       const speed = S.defOf(d).through ? (d.thru || 0) / (holeArea.get(d.id) || face) : d.thru ? Math.min(d.jet || 3.5, Math.sqrt(d.thru * (d.jet || 3.5) / face)) : (d.speed || 0);
       let power = d.power || 0;
@@ -597,7 +646,7 @@
       const pathCells = (e) => {
         const steps = Math.max(1, Math.ceil(2 * e.len / h)), seen = new Set();
         for (let k = 0; k <= steps; k++) {
-          const c = s3.cellAt(e.a.x + (e.b.x - e.a.x) * k / steps, e.a.y + (e.b.y - e.a.y) * k / steps, depth - 0.5 * h);
+          const px = e.a.x + (e.b.x - e.a.x) * k / steps, py = e.a.y + (e.b.y - e.a.y) * k / steps, c = s3.cellAt(px, py, (stepped ? depthAt(px, py) : depth) - 0.5 * h);
           if (c >= 0) seen.add(c);
         }
         return Int32Array.from(seen);
@@ -609,9 +658,9 @@
           else if (t.dev) {
             // a register or grille is in the ceiling unless it has been put at a height of its own
             const kz = t.dev.z == null ? topK : sz * Math.max(0, Math.min(nz - 1, Math.floor((t.dev.z + 0.03) / h)));
-            t.cells = columnsOf(t.dev).map((c) => c + kz);
+            t.cells = columnsOf(t.dev).map((c) => c + (stepped ? Math.min(kz, sz * (kc[c] - 1)) : kz));
           }
-          else { const c = s3.cellAt(t.node.x, t.node.y, depth - 0.5 * h); t.cells = c >= 0 ? [c] : []; }
+          else { const c = s3.cellAt(t.node.x, t.node.y, (stepped ? depthAt(t.node.x, t.node.y) : depth) - 0.5 * h); t.cells = c >= 0 ? [c] : []; }
           if (!t.cells.length) t.open = false;
         }
         S.boxTargets(sys, s3.units);
@@ -631,7 +680,7 @@
           if (!(t.Q > 0)) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) { s3.src[c] += t.Q / vol; s3.srcT[c] = scene.env.tinit; s3.srcW[c] = s3.humOut; }
-          if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / ((coarse ? Math.max(d.h, h) : d.h) * Math.max(h, S.deviceSpan('ahu', depth)[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
+          if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / ((coarse ? Math.max(d.h, h) : d.h) * Math.max(h, S.deviceSpan('ahu', depthOf(d))[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
           else {
             // A ceiling register blows straight down. Its real opening is much smaller than the cells it
             // fills here, so its air leaves fast: the cells are given the speed that carries the same
@@ -653,7 +702,7 @@
         const out = Math.max(-capC, Math.min(capH, old ? old.out : 0));
         const u = { id: d.id, cells: Int32Array.from(own), vol: own.length * cellVol, out, cap: Math.max(mostH, mostC, 1e-3), capH, capC, airH: sys.capH, airC: sys.capC, mostH, mostC, hp, gas, mode: d.mode, setpoint: d.setpoint, x: d.x, y: d.y, room: -1, sense: NaN, heatCap: 0, ducted: true, senseCells: null };
         const sensor = d.sense >= 0 ? scene.devices.find((x) => x.kind === 'sensor' && x.slot === d.sense) : null;
-        const sc = sensor ? s3.cellAt(sensor.x, sensor.y, 0.5 * (S.deviceSpan(sensor, depth)[0] + S.deviceSpan(sensor, depth)[1])) : -1;
+        const sc = sensor ? s3.cellAt(sensor.x, sensor.y, 0.5 * (S.deviceSpan(sensor, depthOf(sensor))[0] + S.deviceSpan(sensor, depthOf(sensor))[1])) : -1;
         if (sc >= 0) u.senseCells = Int32Array.of(sc);
         else { const all = []; for (const t of retTerms) for (const c of t.cells) all.push(c); if (all.length) u.senseCells = Int32Array.from(all); }
         const served = new Set();
@@ -899,7 +948,7 @@
     const { T, heat, hum, h, sz, roomOf } = s3, nz = s3.nzR, vol = h * h * h;
     let t = 0, q = 0, w = 0;
     for (let m = 0; m < cells.length; m++) { const c = cells[m]; t += T[c]; q += heat[c]; w += hum[c]; }
-    const lay = s3.layerTemps(cells).slice(0, nz);
+    const top = s3.roomLevels && r < s3.roomLevels.length ? s3.roomLevels[r] : nz, lay = s3.layerTemps(cells).slice(0, top);
     // through its walls, and up through its ceiling (to an attic that is part of this air, or to what the roof model says is above)
     let surf = 0, up = 0;
     for (let m = 0; m < s3.wallN; m++) {
@@ -917,7 +966,7 @@
       if (vn > 0) { lk -= vn * (T[c] - (s3.tLeak == null ? s3.tout : s3.tLeak)); lf += vn; }
     }
     return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol, pressure: S.pressureAt(s3, cells[0]), crack: (() => { let q = 0; for (let m = 0; m < cells.length; m++) q += s3.crk[cells[m]]; return q * vol; })(),
-      tempFloor: lay[0], tempCeil: lay[nz - 1], layers: lay });
+      tempFloor: lay[0], tempCeil: lay[top - 1], layers: lay, sideLoss: 0 });
   }
 
   return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3 };
