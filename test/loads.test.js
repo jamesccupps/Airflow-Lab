@@ -1322,5 +1322,129 @@ console.log('L18. a use for each room: its people, lights, plugs and ventilation
   }
 }
 
+console.log('L19. constructions typed in: a wall by its R-value, a window by its label, a ceiling by its R-value');
+{
+  const Report = require(path.join(__dirname, '..', 'js', 'report.js')), Cmp = require(path.join(__dirname, '..', 'js', 'compare.js')), S3 = require(path.join(__dirname, '..', 'js', 'scene3.js'));
+  const LF = 1 / FILM_STILL + 1 / (FILM_STILL + FILM_PER_SPEED * 5.5);      // the air films of a window's rating: still air indoors, a 5.5 m/s wind outdoors
+  const cOf = (u) => 1 / (1 / u - LF), Ustill = (r) => 1 / (film2 + r);
+  // the two rooms of these checks; `set` gives walls and windows their typed figures: (scene, walls of A, walls of B)
+  const mk = (env, set) => { const scene = build(env || {}, (s, a, b) => { openings(s, a, b); if (set) set(s, a, b); }); return { scene, sim: S.createSim(scene) }; };
+  const north = (s) => s.openings.find((o) => o.glazing === 'double'), west = (s) => s.openings.find((o) => o.glazing === 'single');
+
+  // where the figures are kept, and what is let in
+  {
+    const s = S.newScene('plan');
+    const w1 = S.addWall(s, 2, 2, 7, 2, 'stud2x4', 0.2, 3.7), w2 = S.addWall(s, 2, 6, 7, 6, 'brick', 0.2), w3 = S.addWall(s, 2, 2, 2, 6, 'brick', 0.2, 2.5), w4 = S.addWall(s, 7, 2, 7, 6, 'insulated', 0.2, -3);
+    const o1 = S.addOpening(s, w1, 2.5, 1.2, 'window', false, 'lowe', { u: 1.5, shgc: 0.25 }), o2 = S.addOpening(s, w2, 2.5, 1.2, 'window', false, 'double', { u: 1.9 });
+    const o3 = S.addOpening(s, w3, 2, 0.9, 'door', false, null, { u: 1.5, shgc: 0.25 }), o4 = S.addOpening(s, w4, 2, 1.2, 'window', false, 'triple');
+    const thin = Object.assign({}, w3, { t: 0.1 }), g1 = S.glassOf(o1), g2 = S.glassOf(o2), g4 = S.glassOf(o4);
+    check('a typed R-value is the wall\'s, whatever it is built from and however thick; without one, the material\'s; a window\'s label gives its U-factor and the share of the sun, each alone or both; a door takes none',
+      S.wallR(w1) === 3.7 && near(S.wallR(w2), 0.2 / 0.72, 1e-9) && S.wallR(w3) === 2.5 && S.wallR(thin) === 2.5 && w4.r === undefined && S.wallR(w4) === 2.8
+      && near(g1.c, cOf(1.5), 1e-9) && g1.sun === 0.25 && near(g2.c, cOf(1.9), 1e-9) && g2.sun === 0.7 && g4.c === 1.2 && g4.sun === 0.5 && o3.u === undefined && o3.shgc === undefined,
+      `walls R ${[w1, w2, w3, w4].map((w) => S.wallR(w).toFixed(2)).join(', ')}; glass passes ${g1.c.toFixed(2)}, ${g2.c.toFixed(2)}, ${g4.c.toFixed(2)} W/m2.K without its films`);
+    // saved and opened again; figures out of range, and junk
+    s.env.ceiling = 'set'; s.env.ceilingR = 8.63;
+    const back = S.normalize(JSON.parse(JSON.stringify(s)));
+    const bad = JSON.parse(JSON.stringify(s));
+    bad.walls[0].r = 999; bad.walls[1].r = 'thick'; bad.walls[2].r = 0.001; bad.openings[0].u = 40; bad.openings[0].shgc = 7; bad.openings[1].u = 0.01; bad.openings[1].shgc = 'dark'; bad.openings[2].u = 2; bad.env.ceilingR = -4;
+    const fixed = S.normalize(bad), other = JSON.parse(JSON.stringify(s)); other.env.ceiling = 'r19';
+    const plainCeil = S.normalize(other);
+    check('saved and opened again the figures are there; ones out of range are brought into it, and what is not a figure is dropped; a ceiling by the list keeps no typed R-value',
+      back.walls[0].r === 3.7 && back.walls[1].r === undefined && back.walls[2].r === 2.5 && back.openings[0].u === 1.5 && back.openings[0].shgc === 0.25 && back.openings[1].u === 1.9 && back.openings[1].shgc === undefined && back.env.ceilingR === 8.63 && S.ceilingRsi(back.env) === 8.63
+      && fixed.walls[0].r === 17.6 && fixed.walls[1].r === undefined && fixed.walls[2].r === 0.05 && fixed.openings[0].u === 5.8 && fixed.openings[0].shgc === 0.9 && fixed.openings[1].u === 0.5 && fixed.openings[1].shgc === undefined && fixed.openings[2].u === undefined
+      && fixed.env.ceilingR === 6.7 && plainCeil.env.ceilingR === undefined && S.ceilingRsi(plainCeil.env) === 3.3 && S.ceilingRsi({ ceiling: 'none', ceilingR: 5 }) === Infinity);
+  }
+  // the kinds of glass in the list, read as a label would give them
+  {
+    const got = ['single', 'double', 'lowe', 'triple'].map((k) => S.labelU(S.GLAZING[k].c)), want = [5.8, 2.8, 1.7, 1.0];
+    check('the glass in the list, as its label would read: U-factors of about 5.8, 2.8, 1.7 and 1.0 W/m2.K (1.02, 0.49, 0.30 and 0.18 in US units)', got.every((u, i) => near(u, want[i], 0.015)), got.map((u) => u.toFixed(2) + ' (' + (u / 5.678).toFixed(2) + ')').join(', '));
+  }
+  // a wall: the west wall of room A at R-21 (3.7 m2.K/W)
+  {
+    const base = mk(), m = mk({}, (s, a) => { a[3].r = 3.7; });
+    const A0 = Loads.report(base.scene, base.sim, { heat: WINTER }).rooms[0].heat, A = Loads.report(m.scene, m.sim, { heat: WINTER }).rooms[0].heat;
+    const westArea = 3.8 * 2.5 - glass, restArea = (4.8 + 4.8) * 2.5 - glass, hand = (Ustill(3.7) * westArea + Uwall * restArea) * dT;
+    check('a wall with a typed R-value loses heat by that: its area x U x the difference, the other walls as before', near(A.walls, hand, 0.002) && near(A0.walls, Uwall * (westArea + restArea) * dT, 0.002) && A.windows === A0.windows && A.ceiling === A0.ceiling,
+      `room A's walls ${A.walls.toFixed(0)} W (by hand ${hand.toFixed(0)}); ${A0.walls.toFixed(0)} W with every wall at the list's R 2.0`);
+  }
+  // a window by its label: the north window of room A at U-0.30 (1.7 W/m2.K)
+  {
+    const m = mk({}, (s) => { north(s).u = 1.7; });
+    const still = Loads.report(m.scene, m.sim, { heat: WINTER }).rooms[0].heat, rated = Loads.report(m.scene, m.sim, { heat: Object.assign({}, WINTER, { wind: 5.5 }) }).rooms[0].heat;
+    const ho = FILM_STILL + FILM_PER_SPEED * 5.5, handStill = (1 / (film2 + 1 / cOf(1.7)) + Usingle) * glass * dT, handRated = (1.7 + 1 / (1 / FILM_STILL + 1 / 55 + 1 / ho)) * glass * dT;
+    check('a window with a typed U-factor: in the wind of its rating it passes just that, area x U-factor x the difference; in still air a little less', near(rated.windows, handRated, 0.002) && near(still.windows, handStill, 0.002) && still.windows < rated.windows,
+      `the two windows of room A: ${rated.windows.toFixed(1)} W in a 5.5 m/s wind (by hand ${handRated.toFixed(1)}, the typed one ${(1.7 * glass * dT).toFixed(1)} of it), ${still.windows.toFixed(1)} W in still air (${handStill.toFixed(1)})`);
+  }
+  // the sun through it: the west window at a solar heat gain of 0.25
+  {
+    const SUMMER = { tout: 35, tin: 24, rhOut: 50, rhIn: 50, wind: 0, sun: 800, sunFrom: 'W', sunHeight: 30 }, I = 800 * Math.cos(Math.PI / 6);
+    const m = mk({}, (s) => { west(s).shgc = 0.25; }), both = mk({}, (s) => { west(s).shgc = 0.25; west(s).u = 2.0; });
+    const A = Loads.report(m.scene, m.sim, { cool: SUMMER }).rooms[0].cool, B = Loads.report(both.scene, both.sim, { cool: SUMMER }).rooms[0].cool;
+    check('a typed solar heat gain is the share of the sun on the glass that comes in; typed alone, the glass passes heat as its kind does; with a U-factor typed too, by that',
+      near(A.sunGlass, 0.25 * glass * I, 0.002) && near(A.windows, (Udouble + Usingle) * glass * 11, 0.002) && near(B.sunGlass, A.sunGlass, 1e-9) && near(B.windows, (Udouble + 1 / (film2 + 1 / cOf(2.0))) * glass * 11, 0.002),
+      `${A.sunGlass.toFixed(0)} W of sun through the west window (by hand ${(0.25 * glass * I).toFixed(0)}; ${(0.85 * glass * I).toFixed(0)} as single pane)`);
+  }
+  // the ceiling at R-49 (8.63 m2.K/W)
+  {
+    const m = mk({ ceiling: 'set', ceilingR: 8.63 }), usual = mk({ ceiling: 'set' }), list = mk({ ceiling: 'r38' });
+    const A = Loads.report(m.scene, m.sim, { heat: WINTER }).rooms[0].heat, U0 = Loads.report(usual.scene, usual.sim, { heat: WINTER }).rooms[0].heat, L0 = Loads.report(list.scene, list.sim, { heat: WINTER }).rooms[0].heat;
+    const hand = areaA * dT / (8.63 + film2);
+    check('a ceiling with a typed R-value: its area x the difference, over that R-value and two still-air films; with nothing typed yet it is the R-38 of the list', near(A.ceiling, hand, 0.002) && U0.ceiling === L0.ceiling && A.walls === L0.walls,
+      `room A's ceiling ${A.ceiling.toFixed(1)} W (by hand ${hand.toFixed(1)}); ${L0.ceiling.toFixed(1)} W at R-38`);
+  }
+  // all of it together: the year's sums go by the same shell
+  {
+    const set = (s, a) => { a[3].r = 3.7; north(s).u = 1.7; west(s).shgc = 0.25; };
+    const m = mk({ ceiling: 'set', ceilingR: 8.63, mass: 'medium' }, set), rep = Loads.report(m.scene, m.sim, {}), sh = Loads.shell(m.scene, m.sim, {}), D = rep.design;
+    const dTh = D.heat.tin - D.heat.tout, dTc = D.cool.tout - D.cool.tin, Lh = Loads.shellLoss(sh, dTh, D.heat.wind), Lc = Loads.shellLoss(sh, dTc, D.cool.wind);
+    const sun = Loads.shellSun(sh, D.cool.sun, S.COMPASS[D.cool.sunFrom], D.cool.sunHeight, 0, D.cool.wind);
+    const base = mk({ ceiling: 'r38', mass: 'medium' }), rep0 = Loads.report(base.scene, base.sim, {});
+    check('the shell the year\'s sums use has the typed figures too: it gives the report\'s own winter loss and summer gain, both less than with the list\'s',
+      near(Lh.total * dTh, rep.heat.total, 1e-9) && near(Lc.total * dTc + sun + sh.people + sh.equipment, rep.cool.total, 1e-9) && rep.heat.total < rep0.heat.total && rep.cool.total < rep0.cool.total,
+      `winter ${rep.heat.total.toFixed(0)} W (${rep0.heat.total.toFixed(0)} with the list's), summer ${rep.cool.total.toFixed(0)} W (${rep0.cool.total.toFixed(0)})`);
+  }
+  // the moving air has them too: flat air (what the wall and the glass conduct, and the sun the glass lets by) and 3D air
+  {
+    const base = mk(), m = mk({}, (s, a) => { a[3].r = 3.7; west(s).u = 2.0; west(s).shgc = 0.25; });
+    const wallCell = base.sim.cellAt(1.95, 2.75), glassCell = base.sim.cellAt(1.95, 4.05), other = base.sim.cellAt(4.05, 1.95);
+    const kw = m.sim.kCond[wallCell] / base.sim.kCond[wallCell], kg = m.sim.kCond[glassCell] / base.sim.kCond[glassCell], tr = m.sim.trans[glassCell] / base.sim.trans[glassCell];
+    check('flat air: the wall conducts by its typed R-value and the glass by its typed U-factor, and the glass lets by the typed share of the sun; other walls are as they were',
+      base.sim.solid[wallCell] === 1 && base.sim.trans[glassCell] > 0 && near(kw, 2.0 / 3.7, 1e-4) && near(kg, cOf(2.0) / 55, 1e-4) && near(tr, 0.25 / 0.85, 1e-4) && m.sim.kCond[other] === base.sim.kCond[other],
+      `the wall conducts ${kw.toFixed(3)} of what it did (by hand ${(2.0 / 3.7).toFixed(3)}), the glass ${kg.toFixed(4)} (${(cOf(2.0) / 55).toFixed(4)}), and lets by ${tr.toFixed(3)} of the sun it did (${(0.25 / 0.85).toFixed(3)})`);
+    // 3D air: each face of wall trades heat through half the wall and a still-air film, g = area / (R / 2 + film). With the
+    // same wall at two typed R-values, what all the faces together lose against the list's goes as g does.
+    const sumG = (set) => { const x = mk({}, set), air = S3.create3(x.scene, x.sim); let t = 0; for (let k = 0; k < air.wallN; k++) t += air.wallGa[k]; return t; };
+    const g = (r) => 1 / (r / 2 + 1 / FILM_STILL);
+    const G0 = sumG(), G1 = sumG((s, a) => { a[3].r = 3.7; }), G2 = sumG((s, a) => { a[3].r = 8; }), W1 = sumG((s) => { west(s).u = 2.0; }), W2 = sumG((s) => { west(s).u = 1.0; });
+    const wallHand = (g(2.0) - g(3.7)) / (g(2.0) - g(8)), glassHand = (g(1 / 55) - g(1 / cOf(2.0))) / (g(1 / 55) - g(1 / cOf(1.0)));
+    check('3D air: the faces of a wall with a typed R-value, and of a window with a typed U-factor, trade heat by it', G1 < G0 && G2 < G1 && W2 < W1 && W1 < G0 && near((G0 - G1) / (G0 - G2), wallHand, 1e-3) && near((G0 - W1) / (G0 - W2), glassHand, 1e-3),
+      `R 3.7 against R 8: ${((G0 - G1) / (G0 - G2)).toFixed(4)} of the saving (by hand ${wallHand.toFixed(4)}); U 2.0 against U 1.0: ${((G0 - W1) / (G0 - W2)).toFixed(4)} (${glassHand.toFixed(4)})`);
+  }
+  // what the building is made of, in the report to print
+  {
+    const m = mk({ ceiling: 'set', ceilingR: 8.63 }, (s, a) => { a[3].r = 3.7; north(s).u = 1.7; north(s).shgc = 0.3; });
+    const made = Report.constructions(m.scene, m.sim, {}, false), us = Report.constructions(m.scene, m.sim, {}, true);
+    const typedWall = made.walls.find((w) => w.typed), listWall = made.walls.find((w) => !w.typed), win = made.openings.find((o) => o.typed), single = made.openings.find((o) => /single/.test(o.what));
+    const winUs = us.openings.find((o) => o.typed), ceil = made.facts.find((f) => f[0] === 'Ceiling'), ceilUs = us.facts.find((f) => f[0] === 'Ceiling');
+    check('the list of what the building is made of has the typed wall as a kind of its own, with its length and outside area; the window says what its label says; the ceiling its R-value',
+      made.walls.length === 2 && near(typedWall.rsi, 3.7, 1e-9) && near(typedWall.length, 4, 1e-9) && near(typedWall.outside, 3.8 * 2.5 - glass, 0.02) && /R-value typed/.test(typedWall.what) && near(listWall.rsi, 2.0, 1e-9) && near(listWall.length, 30, 1e-9)
+      && /from its label: U-factor 1\.70 W\/m²K, solar heat gain 0\.30/.test(win.what) && win.shgc === 0.3 && /from its label: U-factor 0\.30, solar heat gain 0\.30/.test(winUs.what) && !single.typed && single.shgc === 0.85
+      && /8\.63 m²K\/W \(typed\)/.test(ceil[1]) && /R-49 \(typed\)/.test(ceilUs[1]),
+      `${typedWall.what}; ${win.what}; ${ceilUs[1]}`);
+  }
+  // two versions side by side: what is different
+  {
+    const a = mk({ ceiling: 'r19' }), lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text);
+    const b = mk({ ceiling: 'set', ceilingR: 8.63 }, (s, w) => { w[3].r = 3.7; north(s).u = 1.7; north(s).shgc = 0.3; west(s).shgc = 0.25; });
+    const c = mk({ ceiling: 'set', ceilingR: 5 }, (s, w) => { w[3].r = 3.7; north(s).u = 1.7; north(s).shgc = 0.3; west(s).shgc = 0.25; });
+    const ab = lines(a, b), bc = lines(b, c), ba = lines(b, a);
+    check('what is different between two versions names the typed figures: the wall\'s R-value, the window\'s U-factor and solar heat gain, the ceiling\'s R-value; the same figures say nothing',
+      ab.includes('1 wall, R-value: R 2.00 m²K/W → R 3.70 m²K/W') && ab.includes('1 window, U-factor 2.79 W/m²K → 1.70 W/m²K, solar heat gain 0.70 → 0.30') && ab.includes('1 window, solar heat gain 0.85 → 0.25')
+      && ab.includes('Ceiling: R-19 insulation → Insulation of R 8.63 m²K/W (typed)') && ab.length === 4 && bc.length === 1 && bc[0] === 'Ceiling, R-value: R 8.63 m²K/W → R 5.00 m²K/W'
+      && ba.includes('1 wall, R-value: R 3.70 m²K/W → R 2.00 m²K/W') && ba.length === 4 && lines(b, b).length === 0,
+      ab.join(' | ') + ' | ' + bc.join(' | '));
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

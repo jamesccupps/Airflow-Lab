@@ -184,7 +184,7 @@
       const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
       const A = h * h / (ux + uy);                 // a slanted wall is drawn as steps: scale its faces back to its true area
-      const rWall = S.wallRsi(w.mat, w.t), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
+      const rWall = S.wallR(w), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
       for (let k = 0; k < nz; k++) {
         const z = (k + 0.5) * h;
         let op = null, share = 1;
@@ -195,12 +195,12 @@
           if (z > z0 && z < z1) { op = o; break; }
         }
         // glass, and anything standing open, lets the sun in (see sun3)
-        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : (S.GLAZING[op.glazing] || S.GLAZING.double).sun });
+        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : S.glassOf(op).sun });
         const curtained = op && op.open && part(op) < 1 && Math.abs(s - op.pos) >= Math.max(part(op) * op.w / 2, 0.51 * h);
         if (op && op.open && !curtained) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
         if (op) {
-          r = 1 / (op.kind === 'door' ? (op.dock ? S.DOCK.c : S.DOOR.c) : op.kind === 'vent' ? S.GLAZING.single.c : (S.GLAZING[op.glazing] || S.GLAZING.double).c);
+          r = 1 / (op.kind === 'door' ? (op.dock ? S.DOCK.c : S.DOOR.c) : op.kind === 'vent' ? S.GLAZING.single.c : S.glassOf(op).c);
           cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
         }
         const g = (op ? A * share : A) / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
@@ -213,7 +213,7 @@
     for (let j = 0; j < ny; j++) for (let i = 1; i < nx; i++) { const q = i + NU * j; if (wu[q] >= 0) addFaces(true, q, wu[q], su[q], (i - 1) + nx * j, i + nx * j); }
     for (let j = 1; j < ny; j++) for (let i = 0; i < nx; i++) { const q = i + nx * j; if (wv[q] >= 0) addFaces(false, q, wv[q], sv[q], i + nx * (j - 1), i + nx * j); }
     if (airy) {
-      const ceilRsi = (S.CEILINGS[scene.env.ceiling] || S.CEILINGS.r38).rsi, hasCeil = ceilRsi < Infinity;
+      const ceilRsi = S.ceilingRsi(scene.env), hasCeil = ceilRsi < Infinity;
       const isAt = (i, j, k) => i >= 0 && j >= 0 && i < nx && j < ny && k - nz < nAt[i + nx * j];
       const foot = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && colFoot[i + nx * j] === 1;
       const uFace = (i, j, k) => i + NU * (j + ny * k), vFace = (i, j, k) => i + nx * (j + (ny + 1) * k);
@@ -295,7 +295,7 @@
       if (airy && colFoot[c]) {
         // under a roof whose attic is part of this air: the highest attic cell of the column trades heat
         // with the roof deck over it; where no attic cell fits, the ceiling does, through its insulation
-        const DK = S.Roof.DECK, ceilRsi = (S.CEILINGS[scene.env.ceiling] || S.CEILINGS.r38).rsi;
+        const DK = S.Roof.DECK, ceilRsi = S.ceilingRsi(scene.env);
         if (nAt[c] > 0) { s3.topCell[c] = c + sz * (nz + nAt[c] - 1); s3.topG[c] = h * h * colSec[c] / (DK.rsi / 2 + 1 / FILM_STILL); }
         else s3.topG[c] = inRoom && ceilRsi < Infinity ? h * h / (ceilRsi + 1 / FILM_STILL + DK.rsi / 2) : 0;
       }

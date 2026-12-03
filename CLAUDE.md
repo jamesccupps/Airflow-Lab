@@ -168,6 +168,19 @@ known limit. This file is what to keep in mind when changing or publishing it.
   of the floor and `flow` is all of it. The hours are the building's. Page: the table `#useRooms` in `loadsInto`
   (`data-k` `roomuse`, `roompeople`, `roomlights`, `roomplugs`, each with `data-room`) and "Used as" in the room's
   panel; `roomUseOptions`. Checks: group L18.
+- Constructions typed in. A wall may carry `r` (its R-value, m2.K/W: the whole wall without its air films), a window
+  `u` and `shgc` (the U-factor and solar heat gain of its label; `u` in W/m2.K with the rating's films, `S.LABEL_FILMS`),
+  and `env.ceilingR` goes with `env.ceiling === 'set'`. Each is there only when it was typed; the lists (`MATERIALS`,
+  `GLAZING`, `CEILINGS`) give the rest, and a wall's material still gives its heat capacity and its look. Never read
+  `MATERIALS[..].rsi`, `GLAZING[..].c` or `.sun`, or `CEILINGS[..].rsi` for a thing in a layout: use `S.wallR(w)`,
+  `S.glassOf(o)` (`{ c, sun }`) and `S.ceilingRsi(env)`, which the flat air, the 3D air, the loads, the year and the
+  report all go by (`S.labelU(c)` turns a conductance back into a label's U-factor; `S.TYPED` holds the ranges and
+  `S.typed(k, v)` brings a figure into its range). `addWall(.., r)` and `addOpening(.., glazing, { u, shgc })` take them;
+  in `Loads.takeoff` a piece has `r`, and its `windows` are keyed by the kind of glass with typed figures apart, with
+  `glass[key] = { c, sun }`. Page: picking from a list clears what was typed (the list brings its own figures), and
+  typing the usual figure back removes the typed one (`typedOr`); the boxes are in the wall's and the window's panel,
+  in the tool options of new walls and new windows (`toolOpts.wallR`, `winU`, `winShgc`) and under the ceiling choice
+  (`labelFields`, `CONV.rvalue`, `CONV.uvalue`). Checks: group L19.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

@@ -345,7 +345,7 @@
       const tempCol = (t) => { let q = (t - lo) * kk; q = q < 0 ? 0 : q > 255 ? 255 : q | 0; const v = lut[q]; return `rgb(${v & 255},${(v >> 8) & 255},${(v >> 16) & 255})`; };
       // stretches of the cut under the roof
       let i = 0, x0 = Infinity, x1 = -Infinity, zTop = dp;
-      const ceil = (S.CEILINGS[state.scene.env.ceiling] || S.CEILINGS.r38).rsi, insul = ceil === Infinity ? 0 : Math.min(0.4, ceil * 0.045);
+      const ceil = S.ceilingRsi(state.scene.env), insul = ceil === Infinity ? 0 : Math.min(0.4, ceil * 0.045);
       while (i < nAlong) {
         if (!R.cover[cellOf(i)]) { i++; continue; }
         let e = i; while (e + 1 < nAlong && R.cover[cellOf(e + 1)]) e++;

@@ -9,7 +9,7 @@
   else root.AirScene = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (AirSim, Ducts, Roof) {
   'use strict';
-  const { Sim, AIR, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, psy } = AirSim;
+  const { Sim, AIR, BC_CLOSED, BC_OPEN, BC_INFLOW, FILM_STILL, FILM_PER_SPEED, psy } = AirSim;
 
   const SIM_DT = 0.05;   // s, one simulation step
   const EPS = 1e-6;      // m, keeps cells that sit exactly on a shape's edge out, every time
@@ -78,6 +78,12 @@
   const SOAK = { cap: 0.6, g: 1.0e-3 };
   // Thermal resistance of a wall of this material and thickness, m2.K/W, without air films.
   const wallRsi = (mat, t) => { const m = MATERIALS[mat] || MATERIALS.insulated; return m.rsi != null ? m.rsi : t / m.k; };
+  // A wall whose R-value has been typed keeps it in `r` (m2.K/W: the whole wall, framing and all, without its air
+  // films), whatever it is built from and however thick it is drawn; what it is built from still says how much
+  // heat it stores and how it looks. TYPED holds the range of each figure that can be typed.
+  const TYPED = { r: [0.05, 17.6], u: [0.5, 5.8], shgc: [0.05, 0.9], ceilingR: [0.1, 17.6] };
+  const typed = (k, v) => (v !== null && v !== '' && Number.isFinite(+v) && +v > 0 ? Math.max(TYPED[k][0], Math.min(TYPED[k][1], +v)) : null);
+  const wallR = (w) => (w.r > 0 ? w.r : wallRsi(w.mat, w.t));
   // Conductance of a closed window without its surface films, W/m2.K, and the share of sunlight it lets through
   // (from whole-window U-factors of about 5.8, 2.8, 1.7 and 1.0 W/m2.K).
   const GLAZING = {
@@ -86,6 +92,13 @@
     lowe: { label: 'Double pane, low-e', c: 2.3, sun: 0.4 },
     triple: { label: 'Triple pane', c: 1.2, sun: 0.5 },
   };
+  // A window by the figures on its label: the U-factor (`u`, W/m2.K: the whole window, frame and all, with the air
+  // films of the rating, still air indoors and a wind of 5.5 m/s outdoors) and the solar heat gain coefficient
+  // (`shgc`, the share of the sun on it that ends up indoors). Each is used when it has been typed; the kind of
+  // glass gives the rest. glassOf gives what the sums need: the conductance without the films, and the share of sun.
+  const LABEL_FILMS = 1 / FILM_STILL + 1 / (FILM_STILL + FILM_PER_SPEED * 5.5);      // m2.K/W
+  const labelU = (c) => 1 / (1 / c + LABEL_FILMS);
+  const glassOf = (o) => { const g = GLAZING[o.glazing] || GLAZING.double; return { c: o.u > 0 ? 1 / (1 / o.u - LABEL_FILMS) : g.c, sun: o.shgc > 0 ? o.shgc : g.sun }; };
   const DOOR = { c: 3.0, rhoCp: 3.0e5 };
   const gridOf = (s) => (s.grid === 'ft' ? 'ft' : 'm');
   const unitOf = (s) => GRID_UNIT[gridOf(s)];
@@ -510,18 +523,21 @@
     return Math.abs(lx) <= b.pw * b.mpp / 2 && Math.abs(ly) <= b.ph * b.mpp / 2;
   }
 
-  function addWall(scene, x1, y1, x2, y2, mat, t) {
+  function addWall(scene, x1, y1, x2, y2, mat, t, r) {
     const w = { id: scene.seq++, x1, y1, x2, y2, mat: mat || 'insulated', t: t || 0.2 };
+    if (typed('r', r)) w.r = typed('r', r);
     scene.walls.push(w); return w;
   }
-  function addRoom(scene, x1, y1, x2, y2, mat, t) {
+  function addRoom(scene, x1, y1, x2, y2, mat, t, r) {
     return [
-      addWall(scene, x1, y1, x2, y1, mat, t), addWall(scene, x2, y1, x2, y2, mat, t),
-      addWall(scene, x2, y2, x1, y2, mat, t), addWall(scene, x1, y2, x1, y1, mat, t),
+      addWall(scene, x1, y1, x2, y1, mat, t, r), addWall(scene, x2, y1, x2, y2, mat, t, r),
+      addWall(scene, x2, y2, x1, y2, mat, t, r), addWall(scene, x1, y2, x1, y1, mat, t, r),
     ];
   }
-  function addOpening(scene, wall, pos, w, kind, open, glazing) {
+  // (label: a window's typed figures, { u, shgc })
+  function addOpening(scene, wall, pos, w, kind, open, glazing, label) {
     const o = { id: scene.seq++, wall: wall.id, pos, w, kind: kind || 'window', open: kind === 'gap' ? true : !!open, glazing: glazing || 'double' };
+    if (label && o.kind === 'window') { if (typed('u', label.u)) o.u = typed('u', label.u); if (typed('shgc', label.shgc)) o.shgc = typed('shgc', label.shgc); }
     scene.openings.push(o); return o;
   }
   function addDevice(scene, kind, x, y, angle, over) {
@@ -701,8 +717,11 @@
     r38: { label: 'R-38 insulation', rsi: 6.7 },
     r19: { label: 'R-19 insulation', rsi: 3.3 },
     bare: { label: 'No insulation (bare drywall)', rsi: 0.35 },
+    set: { label: 'An R-value I type', rsi: 6.7 },
     none: { label: 'A heated room above (loses nothing)', rsi: Infinity },
   };
+  // (with 'set', the R-value typed is env.ceilingR, m2.K/W)
+  const ceilingRsi = (env) => { const k = env && CEILINGS[env.ceiling] ? env.ceiling : 'r38'; return k === 'set' && env.ceilingR > 0 ? env.ceilingR : CEILINGS[k].rsi; };
   // How leaky the shell of the building is. Leaks are sized the way a blower-door test sizes them:
   // the air changes an hour it takes to hold the building 50 Pa below outdoors (ACH50). That gives a
   // leakage area (at 4 Pa, with the usual flow exponent of 0.65), and the air that really passes
@@ -968,7 +987,7 @@
       const drawn = 2 * half;
       const rcEff = m.rsi != null ? m.cap / drawn : m.rho * m.cp * w.t / drawn;
       // (the cap keeps the explicit conduction step stable for thin, very conductive walls)
-      const kEff = Math.min(drawn / wallRsi(w0.mat, w.t), 0.1 * rcEff * dx * dx / SIM_DT);
+      const kEff = Math.min(drawn / wallR(w0), 0.1 * rcEff * dx * dx / SIM_DT);
       const i0 = clampI(Math.floor((Math.min(w.x1, w.x2) - half) / dx)), i1 = clampI(Math.ceil((Math.max(w.x1, w.x2) + half) / dx));
       const j0 = clampJ(Math.floor((Math.min(w.y1, w.y2) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(w.y1, w.y2) + half) / dx));
       const ex = w.x2 - w.x1, ey = w.y2 - w.y1, L2 = ex * ex + ey * ey;
@@ -996,7 +1015,7 @@
       const half = rasterHalf(w.t, dx);
       const isOpen = o.open && !opts.forceClosed;
       // a shut vent is a thin louvre: it stops air but hardly insulates
-      const cond = o.kind === 'door' ? (o.dock ? DOCK.c : DOOR.c) : o.kind === 'vent' ? GLAZING.single.c : (GLAZING[o.glazing] || GLAZING.double).c;
+      const cond = o.kind === 'door' ? (o.dock ? DOCK.c : DOOR.c) : o.kind === 'vent' ? GLAZING.single.c : glassOf(o).c;
       // (share: on the big cells an opening is whole cells; shut, it passes the heat and the sun of its real width)
       const { cells, share } = openingCells(sim, w, o, half);
       // an air curtain over an open doorway: only the middle part of it passes air (openShare), at least one cell
@@ -1012,7 +1031,7 @@
           solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
           kCond[c] = cond * 2 * half * share;
           rhoCp[c] = o.kind === 'door' ? (o.dock ? DOCK.rhoCp : DOOR.rhoCp) : 1.0e5;
-          sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, (GLAZING[o.glazing] || GLAZING.double).sun * share) : 0;
+          sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, glassOf(o).sun * share) : 0;
         }
       }
     }
@@ -1026,7 +1045,7 @@
     if (scene.mode === 'plan') {
       let R = sim.planRoof;
       if (!R || R.nx !== nx || R.ny !== ny || R.dx !== dx) R = sim.planRoof = new Roof.Roof(nx, ny, dx);
-      R.build(scene.roof, sim, { ceilRsi: (CEILINGS[scene.env.ceiling] || CEILINGS.r38).rsi, depth: scene.depth });
+      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), depth: scene.depth });
       const list = [];
       for (let c = 0; c < n; c++) { const u = R.ceilU[c]; sim.topH[c] = u > 0 ? u / sim.depth : 0; if (u > 0) list.push(c); }
       sim.topCells = Int32Array.from(list);
@@ -2301,6 +2320,7 @@
       ground: GROUNDS[s.env && s.env.ground] ? s.env.ground : 'dry', tground: num(s.env && s.env.tground, 10, -5, 30),
       weather: normWeather(s.env && s.env.weather),
     };
+    if (out.env.ceiling === 'set') out.env.ceilingR = typed('ceilingR', s.env.ceilingR) || CEILINGS.set.rsi;
     let seq = 1;
     const W = sceneW(out), H = sceneH(out), ids = new Map();
     for (const w of Array.isArray(s.walls) ? s.walls : []) {
@@ -2308,6 +2328,7 @@
         id: seq++, x1: num(w.x1, 0, -5, W + 5), y1: num(w.y1, 0, -5, H + 5), x2: num(w.x2, 0, -5, W + 5), y2: num(w.y2, 0, -5, H + 5),
         mat: MATERIALS[w.mat] ? w.mat : 'insulated', t: nearest(wallThicknesses(out), Number(w.t), 1),
       };
+      if (typed('r', w.r)) nw.r = typed('r', w.r);
       ids.set(w.id, nw.id); out.walls.push(nw);
     }
     for (const o of Array.isArray(s.openings) ? s.openings : []) {
@@ -2317,6 +2338,7 @@
         kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: o.kind === 'gap' ? true : !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
       };
       if (o.dock && no.kind === 'door') no.dock = true;
+      if (no.kind === 'window') { if (typed('u', o.u)) no.u = typed('u', o.u); if (typed('shgc', o.shgc)) no.shgc = typed('shgc', o.shgc); }
       // its bottom and top above the floor, when they have been set by hand
       if (Number.isFinite(o.z0) && Number.isFinite(o.z1) && o.z1 > o.z0) { no.z0 = num(o.z0, 0, 0, 50); no.z1 = num(o.z1, 1, 0, 50); }
       out.openings.push(no);
@@ -2826,7 +2848,7 @@
   ];
 
   return {
-    SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
+    SIM_DT, MATERIALS, GLAZING, TYPED, typed, wallR, glassOf, labelU, LABEL_FILMS, ceilingRsi, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
     newScene, sceneW, sceneH, roomName, nameRoom, roomUse, setRoomUse, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, econOf, supplySetting, boxTargets, boxUnits, redo, SAT_USUAL, GAS, burnsGas, makeupGas, gasUse, hoodArea, openShare, curtainDoor, DOCK, openingLabel, OPENING_TOOLS, heatMost, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,

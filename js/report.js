@@ -170,19 +170,20 @@
   // kind and size of window, door, vent and opening, and the settings the drawing does not show.
   function constructions(scene, sim, design, us) {
     const F = formats(us), D = Loads.cleanDesign(design), plan = scene.mode === 'plan', H = scene.depth, env = scene.env || {};
-    const rooms = Loads.takeoff(scene, sim), keyOf = (mat, t) => (S.MATERIALS[mat] ? mat : 'insulated') + '|' + Math.round(t * 1e4);
+    const rooms = Loads.takeoff(scene, sim), keyOf = (mat, t, r) => (S.MATERIALS[mat] ? mat : 'insulated') + '|' + Math.round(t * 1e4) + '|' + Math.round(r * 1e3);
     const U = (r) => 1 / (1 / FILM_STILL + r + 1 / (FILM_STILL + FILM_PER_SPEED * D.heat.wind));      // with the winter design day's wind
     const walls = new Map();
     for (const w of scene.walls) {
       const L = S.wallLen(w);
       if (!(L > 1e-6)) continue;
-      const k = keyOf(w.mat, w.t), mat = k.split('|')[0];
-      if (!walls.has(k)) walls.set(k, { mat, what: S.MATERIALS[mat].label, t: w.t, rsi: S.wallRsi(mat, w.t), length: 0, outside: 0 });
+      // (a wall with a typed R-value is a kind of its own)
+      const rsi = S.wallR(w), k = keyOf(w.mat, w.t, rsi), mat = k.split('|')[0];
+      if (!walls.has(k)) walls.set(k, { mat, what: S.MATERIALS[mat].label + (w.r > 0 ? ' (its R-value typed)' : ''), t: w.t, rsi, typed: w.r > 0, length: 0, outside: 0 });
       walls.get(k).length += L;
     }
     let glass = 0, doors = 0;
     for (const rm of rooms) for (const p of rm.pieces) {
-      const g = walls.get(keyOf(p.mat, p.t));
+      const g = walls.get(keyOf(p.mat, p.t, p.r));
       if (g) g.outside += p.wallArea;
       for (const q of Object.keys(p.windows)) glass += p.windows[q];
       doors += p.doorArea;
@@ -190,10 +191,14 @@
     const openings = new Map();
     for (const o of scene.openings) {
       const z = S.openingSpan(o, H), glazing = o.kind === 'window' ? (S.GLAZING[o.glazing] ? o.glazing : 'double') : '';
-      const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing].join('|');
+      const lab = glazing && (o.u > 0 || o.shgc > 0), gl = glazing ? S.glassOf(o) : null;
+      const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing, lab ? (o.u || '') + '/' + (o.shgc || '') : ''].join('|');
       if (!openings.has(k)) {
-        openings.set(k, { kind: o.kind, what: S.openingLabel(o) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : ''), w: o.w, h: z[1] - z[0], sill: z[0],
-          u: o.kind === 'window' ? U(1 / S.GLAZING[glazing].c) : o.kind === 'door' ? U(1 / (o.dock ? S.DOCK.c : S.DOOR.c)) : null, count: 0 });
+        // (a window with figures typed from its label says so: the U-factor of the label, and the share of the sun)
+        openings.set(k, { kind: o.kind, what: S.openingLabel(o) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : '')
+          + (lab ? ' (from its label: ' + [o.u > 0 ? 'U-factor ' + (us ? (o.u / 5.678).toFixed(2) : o.u.toFixed(2) + ' W/m²K') : '', o.shgc > 0 ? 'solar heat gain ' + o.shgc.toFixed(2) : ''].filter(Boolean).join(', ') + ')' : ''), w: o.w, h: z[1] - z[0], sill: z[0],
+          typed: !!lab, shgc: gl ? gl.sun : null,
+          u: o.kind === 'window' ? U(1 / gl.c) : o.kind === 'door' ? U(1 / (o.dock ? S.DOCK.c : S.DOOR.c)) : null, count: 0 });
       }
       openings.get(k).count++;
     }
@@ -201,7 +206,7 @@
     const facts = [];
     const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0);
     if (plan) {
-      const ceil = S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = S.FLOORS[env.floor] || S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none, mass = S.MASS[env.mass] || S.MASS.medium;
+      const ceil = env.ceiling === 'set' ? { label: 'Insulation of ' + F.rvalue(S.ceilingRsi(env)) + ' (typed)' } : S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = S.FLOORS[env.floor] || S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none, mass = S.MASS[env.mass] || S.MASS.medium;
       const roof = scene.roof && AirRoof && AirRoof.KINDS && AirRoof.KINDS[scene.roof.kind] ? scene.roof : null;
       facts.push(['Floor area', F.area(area)], ['Ceiling height', F.len(H)], ['Volume of the rooms', F.volume(volume)]);
       facts.push(['Ceiling', ceil.label]);

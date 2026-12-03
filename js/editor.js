@@ -338,7 +338,7 @@
         } else if (this.wall.chain) {
           const end = this.wallEnd({ x: this.wall.x1, y: this.wall.y1 }, p, e);
           if (Math.hypot(end.x - this.wall.x1, end.y - this.wall.y1) >= 2 * scene.dx - 1e-6) {
-            S.addWall(scene, this.wall.x1, this.wall.y1, end.x, end.y, opts.wallMat, this.app.newWallT());
+            S.addWall(scene, this.wall.x1, this.wall.y1, end.x, end.y, opts.wallMat, this.app.newWallT(), opts.wallR);
             app.commit();
             this.wall = { x1: end.x, y1: end.y, x2: end.x, y2: end.y, chain: true, pressed: false };
           }
@@ -364,7 +364,7 @@
           // a room of a typed size: one click puts it down
           this.updateGhost(p, e);
           const g = this.ghost;
-          if (g && g.type === 'room') { S.addRoom(scene, g.x1, g.y1, g.x2, g.y2, opts.wallMat, this.app.newWallT()); app.commit(); }
+          if (g && g.type === 'room') { S.addRoom(scene, g.x1, g.y1, g.x2, g.y2, opts.wallMat, this.app.newWallT(), opts.wallR); app.commit(); }
           return;
         }
         const sp = this.snapPt(p, e);
@@ -629,7 +629,7 @@
         this.wall.pressed = false;
         const w = this.wall;
         if (Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 2 * scene.dx - 1e-6) {
-          S.addWall(scene, w.x1, w.y1, w.x2, w.y2, opts.wallMat, this.app.newWallT());
+          S.addWall(scene, w.x1, w.y1, w.x2, w.y2, opts.wallMat, this.app.newWallT(), opts.wallR);
           app.commit();
           this.wall = null;
         } else w.chain = true;   // a plain click: keep going point to point
@@ -653,13 +653,13 @@
       if (this.room) {
         const r = this.room; this.room = null;
         const x1 = Math.min(r.x1, r.x2), x2 = Math.max(r.x1, r.x2), y1 = Math.min(r.y1, r.y2), y2 = Math.max(r.y1, r.y2);
-        if (x2 - x1 >= 4 * scene.dx - 1e-6 && y2 - y1 >= 4 * scene.dx - 1e-6) { S.addRoom(scene, x1, y1, x2, y2, opts.wallMat, this.app.newWallT()); app.commit(); }
+        if (x2 - x1 >= 4 * scene.dx - 1e-6 && y2 - y1 >= 4 * scene.dx - 1e-6) { S.addRoom(scene, x1, y1, x2, y2, opts.wallMat, this.app.newWallT(), opts.wallR); app.commit(); }
         this.ghost = null;
       }
       if (this.opDrag) {
         const g = this.ghost; this.opDrag = null;
         if (g && g.type === 'opening' && g.valid) {
-          const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, g.kind === 'vent', opts.glazing);      // a vent is there to let air through: a new one is open
+          const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, g.kind === 'vent', opts.glazing, { u: opts.winU, shgc: opts.winShgc });      // a vent is there to let air through: a new one is open
           if (g.dock) o.dock = true;
           app.commit();
           app.select({ type: 'opening', id: o.id });
@@ -708,7 +708,7 @@
       const st = S.editStep(scene), sn = (v, from) => r4(from + Math.round((v - from) / st) * st);      // (the length is kept to the step, from the wall's start)
       const x2 = this.clampX(sn(w.x1 + ux * len, w.x1)), y2 = this.clampY(sn(w.y1 + uy * len, w.y1)), got = Math.hypot(x2 - w.x1, y2 - w.y1);
       if (got < 2 * dx - 1e-6) return false;
-      S.addWall(scene, w.x1, w.y1, x2, y2, app.state.toolOpts.wallMat, app.newWallT());
+      S.addWall(scene, w.x1, w.y1, x2, y2, app.state.toolOpts.wallMat, app.newWallT(), app.state.toolOpts.wallR);
       app.commit();
       this.wall = { x1: x2, y1: y2, x2, y2, chain: true, pressed: false };
       if (this.last) this.updateGhost(this.last.p, { altKey: false, shiftKey: false });

@@ -119,7 +119,7 @@
   // are written in SI. Only what the loads and the year's sums go by is spelled out; the rest is counted.
   const SI = {
     temp: (c) => +c.toFixed(1) + ' °C', heat: (w) => Math.round(w) + ' W', flow: (q) => +q.toFixed(3) + ' m³/s', len: (m) => +m.toFixed(2) + ' m', wind: (v) => +v.toFixed(1) + ' m/s',
-    money: (v) => '$' + v.toFixed(2),
+    money: (v) => '$' + v.toFixed(2), rvalue: (r) => 'R ' + r.toFixed(2) + ' m²K/W', uvalue: (u) => u.toFixed(2) + ' W/m²K',
   };
   const ARROW = ' → ';
   const near = (x, y) => Math.abs(x - y) < 1e-6 * Math.max(1, Math.abs(x), Math.abs(y));
@@ -184,30 +184,35 @@
     // the settings that are not drawn
     const ea = a.env || {}, eb = b.env || {};
     for (const [key, name, table] of [['ceiling', 'Ceiling', S.CEILINGS], ['leak', 'Air leaks', S.LEAKS], ['floor', 'Under the floor', S.FLOORS], ['ground', 'The ground under it', S.GROUNDS], ['mass', 'What is in the rooms', S.MASS]]) {
-      if (ea[key] !== eb[key]) add('env', name + ': ' + label(table, ea[key]) + ARROW + label(table, eb[key]));
+      const lab = (e) => (key === 'ceiling' && e.ceiling === 'set' ? 'Insulation of ' + fmt.rvalue(S.ceilingRsi(e)) + ' (typed)' : label(table, e[key]));
+      if (ea[key] !== eb[key]) add('env', name + ': ' + lab(ea) + ARROW + lab(eb));
     }
+    if (ea.ceiling === 'set' && eb.ceiling === 'set' && pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue)) add('env', 'Ceiling, R-value: ' + pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue));
     if (!near(a.depth, b.depth)) add('env', 'Ceiling height: ' + fmt.len(a.depth) + ARROW + fmt.len(b.depth));
     if (a.mode !== b.mode || !near(S.sceneW(a), S.sceneW(b)) || !near(S.sceneH(a), S.sceneH(b)) || !near(a.dx, b.dx)) add('field', 'The field the layout is drawn on');
     if (JSON.stringify(a.roof || null) !== JSON.stringify(b.roof || null)) add('roof', 'The roof');
     // walls
     {
-      const A = byId(a.walls), B = byId(b.walls), mats = new Map();
+      const A = byId(a.walls), B = byId(b.walls), mats = new Map(), rs = new Map();
       let added = 0, gone = 0, moved = 0;
       for (const [id, w] of B) {
         const o = A.get(id);
         if (!o) { added++; continue; }
         if (o.mat !== w.mat) { const k = o.mat + '|' + w.mat; mats.set(k, (mats.get(k) || 0) + 1); }
+        // an R-value typed, changed or taken back (a wall built another way says so above, unless its R-value was typed)
+        if ((o.r > 0 || w.r > 0) && !near(S.wallR(o), S.wallR(w))) { const k = pair(S.wallR(o), S.wallR(w), fmt.rvalue); if (k) rs.set(k, (rs.get(k) || 0) + 1); }
         if (!(near(o.x1, w.x1) && near(o.y1, w.y1) && near(o.x2, w.x2) && near(o.y2, w.y2) && near(o.t, w.t))) moved++;
       }
       for (const id of A.keys()) if (!B.has(id)) gone++;
       for (const [k, n] of mats) { const [from, to] = k.split('|'); add('walls', count(n, 'wall', 'walls') + ': ' + label(S.MATERIALS, from) + ARROW + label(S.MATERIALS, to)); }
+      for (const [k, n] of rs) add('walls', count(n, 'wall', 'walls') + ', R-value: ' + k);
       if (moved) add('walls', count(moved, 'wall', 'walls') + ' moved or made thicker or thinner');
       if (added) add('walls', count(added, 'wall', 'walls') + ' added');
       if (gone) add('walls', count(gone, 'wall', 'walls') + ' taken out');
     }
     // windows, doors and other openings
     {
-      const A = byId(a.openings), B = byId(b.openings), glass = new Map(), names = (list) => { const m = new Map(); for (const o of list) { const n = S.openingLabel(o).toLowerCase(); m.set(n, (m.get(n) || 0) + 1); } return [...m].map(([n, c]) => (c === 1 ? 'a ' + n : c + ' ' + n + 's')).join(', '); };
+      const A = byId(a.openings), B = byId(b.openings), glass = new Map(), labels = new Map(), names = (list) => { const m = new Map(); for (const o of list) { const n = S.openingLabel(o).toLowerCase(); m.set(n, (m.get(n) || 0) + 1); } return [...m].map(([n, c]) => (c === 1 ? 'a ' + n : c + ' ' + n + 's')).join(', '); };
       const added = [], gone = [];
       let sized = 0, kind = 0;
       for (const [id, o] of B) {
@@ -215,10 +220,17 @@
         if (!p) { added.push(o); continue; }
         if (p.kind !== o.kind || !!p.dock !== !!o.dock) { kind++; continue; }
         if (o.kind === 'window' && p.glazing !== o.glazing) { const k = p.glazing + '|' + o.glazing; glass.set(k, (glass.get(k) || 0) + 1); }
+        // the figures of its label, typed, changed or taken back
+        if (o.kind === 'window' && (p.u > 0 || o.u > 0 || p.shgc > 0 || o.shgc > 0)) {
+          const x = S.glassOf(p), y = S.glassOf(o), u = pair(S.labelU(x.c), S.labelU(y.c), fmt.uvalue), g = pair(x.sun, y.sun, (v) => v.toFixed(2));
+          const k = [u ? 'U-factor ' + u : '', g ? 'solar heat gain ' + g : ''].filter(Boolean).join(', ');
+          if (k) labels.set(k, (labels.get(k) || 0) + 1);
+        }
         if (!(near(p.w, o.w) && near(p.pos, o.pos) && p.wall === o.wall && near(p.z0 == null ? -1 : p.z0, o.z0 == null ? -1 : o.z0) && near(p.z1 == null ? -1 : p.z1, o.z1 == null ? -1 : o.z1))) sized++;
       }
       for (const [id, o] of A) if (!B.has(id)) gone.push(o);
       for (const [k, n] of glass) { const [from, to] = k.split('|'); add('openings', count(n, 'window', 'windows') + ': ' + label(S.GLAZING, from).toLowerCase() + ARROW + label(S.GLAZING, to).toLowerCase()); }
+      for (const [k, n] of labels) add('openings', count(n, 'window', 'windows') + ', ' + k);
       if (kind) add('openings', count(kind, 'opening', 'openings') + ' changed to another kind');
       if (sized) add('openings', count(sized, 'window or door', 'windows or doors') + ' moved or resized');
       if (added.length) add('openings', 'Added: ' + names(added));

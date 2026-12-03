@@ -238,13 +238,14 @@
         let r, ox, oy;      // the room, and which way is out
         if (a >= 0 && b === -2) { r = a; ox = -nx; oy = -ny; } else if (b >= 0 && a === -2) { r = b; ox = nx; oy = ny; } else continue;
         let p = found.get(r);
-        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, ox, oy, length: 0, wallArea: 0, windows: {}, doorArea: 0, doorC: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
+        // (r: the wall's R-value, typed or its material's; windows: m2 of glass by kind, a kind with typed figures apart; glass: what each kind passes)
+        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
         p.length += ds; rooms[r].outside += ds;
         const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
         if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * H; continue; }
         const z = S.openingSpan(o, H), tall = Math.max(0, Math.min(H, z[1]) - Math.max(0, z[0]));
         p.wallArea += ds * (H - tall);
-        if (o.kind === 'window') { const g = S.GLAZING[o.glazing] ? o.glazing : 'double'; p.windows[g] = (p.windows[g] || 0) + ds * tall; if (o.open) rooms[r].openOut += ds * tall; }
+        if (o.kind === 'window') { const g = (S.GLAZING[o.glazing] ? o.glazing : 'double') + (o.u > 0 || o.shgc > 0 ? '|' + (o.u || '') + '|' + (o.shgc || '') : ''); p.windows[g] = (p.windows[g] || 0) + ds * tall; p.glass[g] = p.glass[g] || S.glassOf(o); if (o.open) rooms[r].openOut += ds * tall; }
         else if (o.kind === 'door') { p.doorArea += ds * tall; p.doorC += ds * tall * (o.dock ? S.DOCK.c : S.DOOR.c); if (o.open) rooms[r].openOut += ds * tall; }
         else rooms[r].openOut += ds * tall;      // a vent standing open, or an opening with no door, to outdoors: a hole
       }
@@ -281,8 +282,8 @@
   function report(scene, sim, design) {
     const D = cleanDesign(design), env = scene.env, H = scene.depth, plan = scene.mode === 'plan';
     const rooms = takeoff(scene, sim), notes = [];
-    const ceil = S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
-    const uCeil = plan && ceil.rsi < Infinity ? 1 / (ceil.rsi + 2 / FILM_STILL) : 0;
+    const ceilR = S.ceilingRsi(env), floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
+    const uCeil = plan && ceilR < Infinity ? 1 / (ceilR + 2 / FILM_STILL) : 0;
     const volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? sim.mechLeak || 0 : 0;
     // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
@@ -303,10 +304,10 @@
       return rooms.map((rm, i) => {
         const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
-          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
+          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
           L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
           L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + ud * p.doorArea * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
-          for (const g of Object.keys(p.windows)) { L.windows += U(1 / S.GLAZING[g].c) * p.windows[g] * dT; L.sunGlass += S.GLAZING[g].sun * p.windows[g] * sun; }
+          for (const g of Object.keys(p.windows)) { L.windows += U(1 / p.glass[g].c) * p.windows[g] * dT; L.sunGlass += p.glass[g].sun * p.windows[g] * sun; }
         }
         L.floor = floor.edge ? floor.edge * rm.outside * dT : S.floorU(floor) * rm.area * dT;
         const share = outside > 0 ? rm.outside / outside : 0;
@@ -356,8 +357,8 @@
   function shell(scene, sim, design) {
     const D = cleanDesign(design), env = scene.env, plan = scene.mode === 'plan';
     const rooms = takeoff(scene, sim);
-    const ceil = S.CEILINGS[env.ceiling] || S.CEILINGS.r38, floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
-    const uCeil = plan && ceil.rsi < Infinity ? 1 / (ceil.rsi + 2 / FILM_STILL) : 0;
+    const ceilR = S.ceilingRsi(env), floor = plan ? S.FLOORS[env.floor] || S.FLOORS.none : S.FLOORS.none, leak = S.LEAKS[env.leak] || S.LEAKS.none;
+    const uCeil = plan && ceilR < Infinity ? 1 / (ceilR + 2 / FILM_STILL) : 0;
     const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0;
     const faces = [], units = [];
@@ -366,9 +367,9 @@
     for (const rm of rooms) {
       for (const p of rm.pieces) {
         const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
-        if (p.wallArea > 0) faces.push({ r: S.wallRsi(p.mat, p.t), area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
+        if (p.wallArea > 0) faces.push({ r: p.r, area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
         if (p.doorArea > 0) faces.push({ r: p.doorArea / p.doorC, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
-        for (const g of Object.keys(p.windows)) faces.push({ r: 1 / S.GLAZING[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: S.GLAZING[g].sun, takes: 0 });
+        for (const g of Object.keys(p.windows)) faces.push({ r: 1 / p.glass[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: p.glass[g].sun, takes: 0 });
       }
       for (const d of rm.units) units.push(d);
     }

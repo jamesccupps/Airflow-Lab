@@ -14,7 +14,7 @@
     scene: null, sim: null, playing: true, speed: 1, tool: 'select', sel: null,
     layer: 'temp', particles: true, labels: true, units: 'us', noteHidden: false,
     view: { x: 0, y: 0, scale: 60 }, range: { auto: true, lo: 0, hi: 30 },
-    toolOpts: { wallMat: 'insulated', wallTU: 2, angle: 0, glazing: 'double', duct: { size: 0, kind: 'metal', ins: 'r6', where: 'auto' } },
+    toolOpts: { wallMat: 'insulated', wallTU: 2, wallR: null, angle: 0, glazing: 'double', winU: null, winShgc: null, duct: { size: 0, kind: 'metal', ins: 'r6', where: 'auto' } },
     cursor: null, dirty: false, chartQ: 'temp', dockOpen: false, dims: true, ff: false,
     show: 'plan', view3d: false, cutView: false,     // which view of the layout is on screen: 'plan', 'side' or '3d'
     sim3: null, slice: 1.5,     // 3D air (when the layout asks for it), and the height of the slice the flat picture shows, m
@@ -59,6 +59,11 @@
     rainRate: () => us() ? { unit: 'in/h', to: (mm) => mm / 25.4, from: (v) => v * 25.4, step: 0.05, d: 2 } : { unit: 'mm/h', to: same, from: same, step: 1, d: 1 },
   };
   const plain = (unit, step, d) => ({ unit, to: same, from: same, step, d });
+  // insulation: an R-value (ft2.F.h/BTU, or m2.K/W) and a U-factor (BTU/h.ft2.F, or W/m2.K)
+  CONV.rvalue = () => (us() ? { unit: 'R', to: (r) => r * 5.678, from: (v) => v / 5.678, step: 1, d: 1 } : { unit: 'm²K/W', to: same, from: same, step: 0.1, d: 2 });
+  CONV.uvalue = () => (us() ? { unit: '', to: (u) => u / 5.678, from: (v) => v * 5.678, step: 0.01, d: 2 } : { unit: 'W/m²K', to: same, from: same, step: 0.05, d: 2 });
+  // A figure typed over the usual one: kept, unless it reads the same as the usual one in the box (then the usual one is used again).
+  const typedOr = (k, v, usual) => (k.to(v).toFixed(k.d) === k.to(usual).toFixed(k.d) ? null : v);
   // Sizes of small things (inches or metres) that step by a given length on the grid.
   const smallConv = (stepM) => Object.assign(CONV.small(), { step: us() ? Math.max(1, Math.round(stepM / 0.0254)) : stepM });
   // The layout lives on the grid that matches the units: feet for US units, metres otherwise.
@@ -78,6 +83,7 @@
     area(m2) { return us() ? commas(m2 * 10.7639) + ' sq ft' : m2.toFixed(1) + ' m²'; },
     volume(m3) { return us() ? commas(m3 * 35.3147) + ' cu ft' : m3.toFixed(1) + ' m³'; },
     rvalue(rsi) { return us() ? 'R-' + (rsi * 5.678).toFixed(1) : 'R ' + rsi.toFixed(2) + ' m²K/W'; },
+    uvalue(u) { return us() ? 'U-' + (u / 5.678).toFixed(2) : u.toFixed(2) + ' W/m²K'; },
     // 3.25 m, or 10′ 8″
     len(m) {
       if (!us()) return (Math.round(m * 100) / 100) + ' m';
@@ -598,7 +604,7 @@
       if (near) fit = app.editor.openingAt(wall, near.s + (o.pos - first.pos) * k, wd, null);
       else for (const side of [1, -1, 2, -2, 3, -3]) { const g = app.editor.openingAt(wall, src.pos + side * (wd + 2 * sc.dx), wd, null); if (g.valid && Math.abs(g.w - wd) < 1e-6) { fit = g; break; } }
       if (!fit || !fit.valid || Math.abs(fit.w - wd) > 1e-6) { left++; continue; }
-      const no = S.addOpening(sc, wall, fit.pos, fit.w, o.kind, o.open, o.glazing);
+      const no = S.addOpening(sc, wall, fit.pos, fit.w, o.kind, o.open, o.glazing, o);
       if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; }
       if (o.dock) no.dock = true;
       made.push({ type: 'opening', id: no.id });
@@ -629,8 +635,8 @@
     let left = 0;
     for (const { w, ops } of data.walls) {
       const t = thick.reduce((b, x) => (Math.abs(x - w.t * k) < Math.abs(b - w.t * k) ? x : b), thick[0]);
-      const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t);
-      for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } if (o.dock) no.dock = true; }
+      const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t, w.r);
+      for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing, o); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } if (o.dock) no.dock = true; }
       made.push({ type: 'wall', id: nw.id });
     }
     for (const d of data.devices) {
@@ -797,7 +803,12 @@
       if (rf.kind !== 'hip') selectField(body, { label: rf.kind === 'shed' ? 'Low edge' : 'Ridge runs', value: rf.ridge, options: rf.kind === 'shed' ? [['x', 'Along the bottom'], ['y', 'Along the right']] .concat(rf.ridge === 'auto' ? [['auto', 'Picked for you']] : []) : [['auto', 'Along the long side'], ['x', 'Left to right'], ['y', 'Top to bottom']], onChange: (v) => { rf.ridge = v; redo(); } });
     }
     if (on) numField(body, { label: 'Eaves past the walls', conv: smallConv(sc.dx), value: rf.over, min: 0, max: 1.3, onChange: (v) => { rf.over = Math.round(v / sc.dx) * sc.dx; redo(); } });
-    selectField(body, { label: 'Ceiling insulation', wide: true, value: env.ceiling || 'r38', options: Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ceiling = v; redo(); } });
+    selectField(body, { label: 'Ceiling insulation', wide: true, value: env.ceiling || 'r38', options: Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label]), onChange: (v) => {
+      // (an R-value to type begins at the one it had)
+      if (v === 'set') { const was = S.ceilingRsi(env); env.ceilingR = was < Infinity ? was : S.CEILINGS.set.rsi; } else delete env.ceilingR;
+      env.ceiling = v; redo();
+    } });
+    if (env.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: S.ceilingRsi(env), min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => { env.ceilingR = v; redo(); } });
     if (on && K.attic) selectField(body, { label: 'Attic vents', wide: true, value: rf.vent, options: Object.entries(RF.VENTS).map(([k, m]) => [k, m.label]), onChange: (v) => { rf.vent = v; redo(); } });
     // with 3D air, the attic's air is part of it (it moves, and is warmer at the ridge); or it can be kept at one temperature
     if (on && K.attic && sc.air3d) selectField(body, { label: 'Attic air', wide: true, value: rf.air === 'still' ? 'still' : 'moves', options: [['moves', 'Moves: part of the 3D air'], ['still', 'One temperature (fewer cells)']], onChange: (v) => { rf.air = v; redo(); } });
@@ -1272,20 +1283,19 @@
     if (type === 'wall') {
       title.textContent = 'Wall';
       const m = S.MATERIALS[obj.mat] || S.MATERIALS.insulated;
-      selectField(body, { label: 'Built from', wide: true, value: obj.mat, options: materialOptions(), onChange: (v) => { obj.mat = v; commit(); } });
+      selectField(body, { label: 'Built from', wide: true, value: obj.mat, options: materialOptions(), onChange: (v) => { obj.mat = v; delete obj.r; commit(); renderSel(); } });      // (what it is built from brings its own R-value)
       selectField(body, { label: 'Thickness', value: obj.t, options: S.wallThicknesses(sc).map((t) => [t, fmt.thick(t)]), onChange: (v) => { obj.t = parseFloat(v); commit(); } });
-      const drawn = 2 * S.rasterHalf(obj.t, sc.dx), rsi = S.wallRsi(obj.mat, obj.t);
-      const dl = el('dl', 'readings');
+      const drawn = 2 * S.rasterHalf(obj.t, sc.dx), usual = S.wallRsi(obj.mat, obj.t), kr = CONV.rvalue();
+      numField(body, { label: 'R-value', conv: kr, value: S.wallR(obj), min: S.TYPED.r[0], max: S.TYPED.r[1], onChange: (v) => { const r = typedOr(kr, v, usual); if (r) obj.r = r; else delete obj.r; commit(); renderSel(); } });
       lenField(body, 'Length', S.wallLen(obj), (v) => {
         const got = v > 0 ? S.setWallLength(sc, obj, v) : 0;
         if (!got) { toast('That length is too short, or it would push part of the building off the field.', 5000); renderSel(); return; }
         commit(); renderSel();
         if (Math.abs(got - v) > 0.004) toast('Walls sit on the ' + fmt.thick(S.editStep(sc)) + ' grid: it is ' + fmt.len(got) + ' long.', 4500);
       });
-      dl.append(el('dt', null, 'Insulation value'), el('dd', null, fmt.rvalue(rsi)));
-      body.append(dl);
       body.append(el('p', 'hintline', 'Type a length to change it: the left or upper end stays, and what is joined to the other end moves with it.'));
-      body.append(el('p', 'hintline', 'Stops air. ' + (m.rsi != null ? 'A built-up wall: its insulation value is for the whole wall and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.')
+      body.append(el('p', 'hintline', 'Stops air. ' + (obj.r > 0 ? 'Its R-value is typed: it stays that whatever thickness is drawn. Built this way a wall is usually ' + fmt.rvalue(usual) + ': type that to go back to it.'
+        : (m.rsi != null ? 'A built-up wall: its R-value is for the whole wall, framing and all, and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.') + ' Another R-value can be typed over it, from the drawings or for a wall with more insulation.')
         + (drawn > obj.t + 1e-6 ? ' Drawn ' + fmt.thick(drawn) + ' thick on this grid; its insulation value is kept.' : '')));
       actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
@@ -1312,7 +1322,10 @@
         numField(body, { label: 'Bottom above the floor', conv: hc, value: sp[0], min: 0, max: sc.depth - 0.1, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = Math.min(v, cur[1] - 0.1); obj.z1 = cur[1]; commit(); renderSel(); } });
         numField(body, { label: 'Top above the floor', conv: hc, value: sp[1], min: 0.1, max: sc.depth, onChange: (v) => { const cur = S.openingSpan(obj, sc.depth); obj.z0 = cur[0]; obj.z1 = Math.max(v, cur[0] + 0.1); commit(); renderSel(); } });
       }
-      if (obj.kind === 'window') selectField(body, { label: 'Glass', wide: true, value: obj.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { obj.glazing = v; commit(); } });
+      if (obj.kind === 'window') {
+        selectField(body, { label: 'Glass', wide: true, value: obj.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { obj.glazing = v; delete obj.u; delete obj.shgc; commit(); renderSel(); } });      // (a kind of glass brings its own figures)
+        labelFields(body, obj.glazing, obj.u, obj.shgc, (u, g) => { if (u) obj.u = u; else delete obj.u; if (g) obj.shgc = g; else delete obj.shgc; commit(); renderSel(); });
+      }
       if (obj.open) {
         const air = openingAir(obj);
         if (air) {
@@ -1545,17 +1558,26 @@
     actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
   }
 
+  // The two figures on a window's label, in boxes: the kind of glass gives the usual ones, and the label's can be
+  // typed over them. set(u, shgc) gets what is typed (null: the usual one).
+  function labelFields(body, glazing, u, shgc, set) {
+    const g = S.GLAZING[glazing] || S.GLAZING.double, uUsual = S.labelU(g.c), ku = CONV.uvalue(), ks = plain('', 0.05, 2);
+    numField(body, { label: 'U-factor', conv: ku, value: u || uUsual, min: S.TYPED.u[0], max: S.TYPED.u[1], onChange: (v) => set(typedOr(ku, v, uUsual), shgc || null) });
+    numField(body, { label: 'Solar heat gain (SHGC)', conv: ks, value: shgc || g.sun, min: S.TYPED.shgc[0], max: S.TYPED.shgc[1], onChange: (v) => set(u || null, typedOr(ks, v, g.sun)) });
+    body.append(el('p', 'hintline', u || shgc ? 'Typed from the label. ' + g.label + ' is usually U-factor ' + fmt.uvalue(uUsual).replace(/^U-/, '') + ' and solar heat gain ' + g.sun.toFixed(2) + ': type those to go back.'
+      : 'The two figures on a window\'s label: how fast it passes heat' + (us() ? ' (BTU/h for each sq ft and °F)' : '') + ', and the share of the sun on it that comes indoors. The kind of glass gives the usual ones; the label\'s can be typed over them.'));
+  }
   function renderToolOpts() {
     const box = $('toolOpts'), body = $('toolOptsBody'), t = state.tool, o = state.toolOpts;
     body.textContent = '';
     if (t === 'wall' || t === 'room') {
       $('toolOptsTitle').textContent = t === 'wall' ? 'New walls' : 'New rooms';
       const list = S.wallThicknesses(state.scene);
-      const note = el('p', 'hintline');
-      const showR = () => { note.textContent = 'Insulation value ' + fmt.rvalue(S.wallRsi(o.wallMat, list[o.wallTU - 1])) + '.'; };
-      selectField(body, { label: 'Built from', wide: true, value: o.wallMat, options: materialOptions(), onChange: (v) => { o.wallMat = v; showR(); } });
-      selectField(body, { label: 'Thickness', value: o.wallTU, options: list.map((x, i) => [i + 1, fmt.thick(x)]), onChange: (v) => { o.wallTU = parseInt(v, 10); showR(); } });
-      showR(); body.append(note);
+      const usual = S.wallRsi(o.wallMat, list[o.wallTU - 1]), kr = CONV.rvalue();
+      selectField(body, { label: 'Built from', wide: true, value: o.wallMat, options: materialOptions(), onChange: (v) => { o.wallMat = v; o.wallR = null; renderToolOpts(); } });
+      selectField(body, { label: 'Thickness', value: o.wallTU, options: list.map((x, i) => [i + 1, fmt.thick(x)]), onChange: (v) => { o.wallTU = parseInt(v, 10); renderToolOpts(); } });
+      numField(body, { label: 'R-value', conv: kr, value: o.wallR || usual, min: S.TYPED.r[0], max: S.TYPED.r[1], onChange: (v) => { o.wallR = typedOr(kr, v, usual); renderToolOpts(); } });
+      if (o.wallR) body.append(el('p', 'hintline', 'A typed R-value: new walls get it. Built this way a wall is usually ' + fmt.rvalue(usual) + '.'));
       if (t === 'room') {
         const made = () => { const z = roomSize(); return z ? 'A click puts down a room ' + fmt.len(z.w - z.th) + ' by ' + fmt.len(z.h - z.th) + ' inside its walls. Empty both boxes to drag a box instead.' : 'Type both sizes and a click puts down a room that size inside its walls. Left empty, drag a box.'; };
         const say = el('p', 'hintline'), upd = () => { say.textContent = made(); if (app.editor.last) app.editor.updateGhost(app.editor.last.p, { altKey: false, shiftKey: false }); };
@@ -1598,7 +1620,8 @@
       box.hidden = false;
     } else if (t === 'window') {
       $('toolOptsTitle').textContent = 'New windows';
-      selectField(body, { label: 'Glass', wide: true, value: o.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { o.glazing = v; } });
+      selectField(body, { label: 'Glass', wide: true, value: o.glazing, options: Object.entries(S.GLAZING).map(([k, g]) => [k, g.label]), onChange: (v) => { o.glazing = v; o.winU = o.winShgc = null; renderToolOpts(); } });
+      labelFields(body, o.glazing, o.winU, o.winShgc, (u, g) => { o.winU = u; o.winShgc = g; renderToolOpts(); });
       box.hidden = false;
     } else box.hidden = true;
   }
@@ -2130,12 +2153,12 @@
       if (h.type === 'opening') {
         const door = o.kind === 'door', vent = o.kind === 'vent', gap = o.kind === 'gap', rows = [['tip-title', S.openingLabel(o) + (gap ? ', no door' : o.open ? ', open' : vent ? ', shut' : ', closed')]];
         if (o.open) { const a = openingAir(o); rows.push(['tip-line', a ? a.a[0] + ' ' + fmt.flow(a.a[1]) + ' · ' + a.b[0].toLowerCase() + ' ' + fmt.flow(a.b[1]) : 'Air flows through it.']); }
-        else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + ').']);
+        else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + (o.u > 0 || o.shgc > 0 ? ', U-factor ' + fmt.uvalue(S.labelU(S.glassOf(o).c)).replace(/^U-/, '') + ', solar heat gain ' + S.glassOf(o).sun.toFixed(2) : '') + ').']);
         rows.push(['tip-hint', erase ? 'Click to remove it' : gap ? 'Click to change its size' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
         return rows;
       }
       return [['tip-title', (S.MATERIALS[o.mat] || S.MATERIALS.insulated).label + ', ' + fmt.thick(o.t)],
-        ['tip-line', 'Stops air. Insulation value ' + fmt.rvalue(S.wallRsi(o.mat, o.t)) + '.' + (cell >= 0 && sim.solid[cell] ? ' Inside the wall here: ' + fmt.temp(sim.T[cell]) + '.' + (sim.wet[cell] > 0.0005 ? (sim.T[cell] < 0 ? ' Frost has formed on it here.' : ' Water has condensed on it here.') : '') : '')],
+        ['tip-line', 'Stops air. Insulation value ' + fmt.rvalue(S.wallR(o)) + (o.r > 0 ? ' (typed)' : '') + '.' + (cell >= 0 && sim.solid[cell] ? ' Inside the wall here: ' + fmt.temp(sim.T[cell]) + '.' + (sim.wet[cell] > 0.0005 ? (sim.T[cell] < 0 ? ' Frost has formed on it here.' : ' Water has condensed on it here.') : '') : '')],
         ['tip-hint', erase ? 'Click to remove it' : 'Click to change it · drag to move it']];
     }
     if (cell < 0 || sim.solid[cell]) return null;
@@ -2404,7 +2427,7 @@
     // what is different between the two
     {
       const money3 = (v) => '$' + v.toFixed(v < 1 ? 3 : 2);
-      const diffs = Compare.differences(K.scene, sc, { fmt: { temp: (c) => fmt.temp(c, 0), heat: fmt.heat, flow: fmt.flow, len: fmt.len, wind: fmt.wind, money: money3 } }), box = el('div', 'cmp-diff');
+      const diffs = Compare.differences(K.scene, sc, { fmt: { temp: (c) => fmt.temp(c, 0), heat: fmt.heat, flow: fmt.flow, len: fmt.len, wind: fmt.wind, money: money3, rvalue: fmt.rvalue, uvalue: fmt.uvalue } }), box = el('div', 'cmp-diff');
       box.id = 'cmpDiff';
       box.append(el('p', 'small', diffs.length ? 'What is different in ' + called + ', set against ' + calledA + ':' : 'Nothing these sums go by is different yet. Change the insulation, the windows, a unit or the place, and it shows here.'));
       if (diffs.length) {
@@ -2900,8 +2923,8 @@
     }
     if (made.openings.length) {
       rest.append(el('h3', null, 'Windows, doors and openings'));
-      rest.append(table([{ label: 'What' }, { label: 'Wide', num: true }, { label: 'High', num: true }, { label: 'How many', num: true }, { label: 'Passes heat at', num: true }],
-        made.openings.map((o) => [o.what, F.len(o.w), plan ? F.len(o.h) : '–', String(o.count), o.u == null ? '–' : F.uvalue(o.u)])));
+      rest.append(table([{ label: 'What' }, { label: 'Wide', num: true }, { label: 'High', num: true }, { label: 'How many', num: true }, { label: 'Passes heat at', num: true }, { label: 'Of the sun, lets in', num: true }],
+        made.openings.map((o) => [o.what, F.len(o.w), plan ? F.len(o.h) : '–', String(o.count), o.u == null ? '–' : F.uvalue(o.u), o.shgc == null ? '–' : Math.round(o.shgc * 100) + '%'])));
     }
     {
       const dl = el('dl', 'rp-facts');
