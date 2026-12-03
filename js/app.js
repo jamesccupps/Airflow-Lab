@@ -1188,6 +1188,12 @@
         inp.addEventListener('change', () => { S.nameRoom(sc, state.sim, obj.room, inp.value); commit(); });
         row.append(lab, inp); body.append(row);
       }
+      if (plan) {
+        // what it is used as, where that is not what the building is used as: its people, lights, plugs and ventilation air in the loads report
+        const use = S.roomUse(sc, sim, obj.room), kind = use && Loads.USE[use.kind] ? use.kind : '';
+        const row = selectField(body, { label: 'Used as', wide: true, value: kind, options: roomUseOptions(), onChange: (v) => { S.setRoomUse(sc, state.sim, obj.room, v ? { kind: v } : null); commit(); } });
+        row.querySelector('select').dataset.k = 'roomuse'; row.title = 'For the loads report (the Loads button): the room\'s people, lights and plugs by its floor area, and its ventilation air.';
+      }
       body.append(el('p', 'hintline', 'The air closed in by these walls. ' + (plan ? 'Volume uses the ceiling height under Conditions.' : 'Seen from the side: floor area and volume use the room depth under Conditions.')));
       const dl = el('dl', 'readings');
       dl.append(el('dt', null, 'Floor area'), el('dd', null, fmt.area(st.area)), el('dt', null, 'Air volume'), el('dd', null, fmt.volume(st.volume)));
@@ -2475,6 +2481,8 @@
   // The parts of the loads report, put into `body`: the design days, the ventilation air, the two tables and the
   // year. The Loads window shows them as they are; the report to print takes the same and turns the boxes into
   // plain words (plainReport). A sentence that only makes sense on screen is a span with class "screen".
+  // What a room can be used as: as the building is, or a use of its own.
+  const roomUseOptions = () => [['', 'As the building']].concat(Object.keys(Loads.USE).map((k) => [k, k === 'drawn' ? 'Only what is drawn in it' : Loads.USE[k].label]));
   function loadsInto(body) {
     const sc = state.scene;
     const D = Loads.cleanDesign(sc.design), rep = loadsRep = Loads.report(sc, state.sim, D);
@@ -2529,12 +2537,21 @@
       else {
         const rate = us() ? V.person + ' CFM a person and ' + V.perArea + ' CFM per sq ft' : (V.person * 0.4719474).toFixed(1) + ' L/s a person and ' + (V.perArea * 5.08).toFixed(2) + ' L/s per m²';
         const who = V.own ? people(V.people) + ' (the number set here)' : V.kind === 'home' ? people(V.people) + ' (' + (V.bedrooms ? (V.bedrooms === 1 ? 'the 1 room named as a bedroom' : 'the ' + V.bedrooms + ' rooms named as bedrooms') : 'no room is named as a bedroom yet, so one is taken') + ', plus one)'
-          : people(V.people) + ' (the usual ' + Loads.VENT[V.kind].density + ' for each 1,000 sq ft of this use)';
-        p.textContent = cfm(V.flow) + ' of outdoor air: ' + rate + ', for ' + who + ' and ' + areaText + ' of floor. It is shared out to the rooms by their floor area and counted on top of the air leaks.'
-          + (V.units > 0 ? ' (The equipment in the drawing brings in ' + cfm(V.units) + ' at the least.)' : '');
+          : Loads.VENT[V.kind].density ? people(V.people) + ' (the usual ' + Loads.VENT[V.kind].density + ' for each 1,000 sq ft of this use)' : 'no people (the standard gives no usual head count for this use: type yours)';
+        if (!V.uses.length) p.textContent = cfm(V.flow) + ' of outdoor air: ' + rate + ', for ' + who + ' and ' + areaText + ' of floor. It is shared out to the rooms by their floor area and counted on top of the air leaks.';
+        else {
+          // rooms with a use of their own get the air of that use
+          const rateOf = (u) => (us() ? u.person + ' CFM a person and ' + u.perArea + ' CFM per sq ft' : (u.person * 0.4719474).toFixed(1) + ' L/s a person and ' + (u.perArea * 5.08).toFixed(2) + ' L/s per m²');
+          const floorOf = (a) => (us() ? commas(a * 10.7639) + ' sq ft' : a.toFixed(0) + ' m²');
+          p.textContent = cfm(V.flow) + ' of outdoor air in all. ' + (V.area > 0 ? 'The rooms that go by the building: ' + cfm(V.baseFlow) + ' (' + rate + ', for ' + who + ' and ' + areaText + ' of floor). ' : '')
+            + 'The rooms with a use of their own get the air of that use: ' + V.uses.map((u) => u.label.replace(/^A /, 'a ').replace(/^[A-Z]/, (c) => c.toLowerCase()) + ' ' + cfm(u.flow) + ' (' + rateOf(u) + ', for ' + people(u.people).replace(/^0 people$/, 'no people') + ' and ' + floorOf(u.area) + ')').join('; ')
+            + '. Each is shared out to its rooms by their floor area and counted on top of the air leaks.';
+        }
+        if (V.units > 0) p.append(' (The equipment in the drawing brings in ' + cfm(V.units) + ' at the least.)');
         if (!V.own) p.append(screen(' Type a number of people to use your own.'));
         if (V.own) { const back = el('button', 'linkish', 'Use the usual number'); back.type = 'button'; back.addEventListener('click', () => setV('people', null)); p.append(' ', back); }
       }
+      if (rep.inside.mixed && !V.person && V.kind !== 'none') p.append(' A room with a use of its own gets the ventilation air of that use only while this is counted by people and floor.');
       body.append(p);
     }
     // people, lights and plugs by the floor area, and the hours the building is occupied
@@ -2545,29 +2562,82 @@
       const du = el('div', 'loads-design'); body.append(du);
       key(selectField(du, { label: 'Counted', wide: true, value: U.kind, options: Object.keys(Loads.USE).map((k) => [k, Loads.USE[k].label]),
         onChange: (v) => { const d = Loads.cleanDesign(sc.design); d.use.kind = v; d.use.people = null; d.use.lights = null; d.use.plugs = null; sc.design = d; commit(); } }), 'usekind');
-      if (I.on) {
-        // (kept in the units they are published in: people for each 1000 sq ft, watts per sq ft)
-        const perHead = usu ? { unit: '', to: (v) => v, from: (v) => v, step: 1, d: 1 } : { unit: '', to: (v) => v * 1.07639, from: (v) => v / 1.07639, step: 1, d: 1 };
-        const perArea = usu ? { unit: 'W/ft²', to: (v) => v, from: (v) => v, step: 0.05, d: 2 } : { unit: 'W/m²', to: (v) => v * 10.7639, from: (v) => v / 10.7639, step: 0.5, d: 1 };
+      // (kept in the units they are published in: people for each 1000 sq ft, watts per sq ft)
+      const perHead = usu ? { unit: '', to: (v) => v, from: (v) => v, step: 1, d: 1 } : { unit: '', to: (v) => v * 1.07639, from: (v) => v / 1.07639, step: 1, d: 1 };
+      const perArea = usu ? { unit: 'W/ft²', to: (v) => v, from: (v) => v, step: 0.05, d: 2 } : { unit: 'W/m²', to: (v) => v * 10.7639, from: (v) => v / 10.7639, step: 0.5, d: 1 };
+      const base = I.base, floorText = (a) => (usu ? commas(a * 10.7639) + ' sq ft' : a.toFixed(0) + ' m²'), heads = (n) => (n === 1 ? '1 person' : n ? commas(n) + ' people' : 'No people');
+      if (base.on) {
         key(numField(du, { label: usu ? 'People for each 1,000 sq ft' : 'People for each 100 m²', conv: perHead, value: I.density, min: 0, max: 500, onChange: (v, final) => { if (final) setU('people', v); } }), 'usepeople');
         key(numField(du, { label: 'Lights', conv: perArea, value: I.lightsBy, min: 0, max: 20, onChange: (v, final) => { if (final) setU('lights', v); } }), 'uselights');
         key(numField(du, { label: 'Plugs', conv: perArea, value: I.plugsBy, min: 0, max: 50, onChange: (v, final) => { if (final) setU('plugs', v); } }), 'useplugs');
-        if (I.drawn.people > 0 || I.drawn.equipment > 0) key(selectField(du, { label: 'What is drawn', wide: true, value: U.drawn, options: [['add', 'Counted too: the people and equipment in the layout'], ['skip', 'Left out: these figures cover them']], onChange: (v) => setU('drawn', v) }), 'usedrawn');
       }
+      if (I.on && (I.over.people > 0 || I.over.equipment > 0)) key(selectField(du, { label: 'What is drawn', wide: true, value: U.drawn, options: [['add', 'Counted too: the people and equipment in the layout'], ['skip', 'Left out: these figures cover them']], onChange: (v) => setU('drawn', v) }), 'usedrawn');
       {
-        const p = el('p', 'small'), watts = (w) => commas(w) + ' W', areaText = usu ? commas(I.area * 10.7639) + ' sq ft' : I.area.toFixed(0) + ' m²', one = S.DEVICES.person.defaults;
+        const p = el('p', 'small'), watts = (w) => commas(w) + ' W', one = S.DEVICES.person.defaults;
         p.id = 'useSum';
-        if (!I.on) {
+        if (!base.on) {
           p.textContent = I.drawn.people > 0 || I.drawn.equipment > 0 ? 'What the drawing has switched on: ' + fmt.heat(I.drawn.people) + ' from its people and ' + fmt.heat(I.drawn.equipment) + ' from its equipment.' : 'The drawing has no people and no equipment that gives off heat switched on, so none is counted.';
-          p.append(screen(' For a building whose people and lights are not drawn one by one, choose what it is used for: they are then counted by the floor area.'));
-        } else {
-          p.textContent = (I.count === 1 ? '1 person' : commas(I.count) + ' people') + (I.count ? ' (each gives ' + fmt.heat(one.power) + ', and moisture)' : I.kind === 'warehouse' && !I.own.people ? ' (there is no usual head count for a warehouse: type yours)' : '')
-            + ', ' + watts(I.lights) + ' of lights and ' + watts(I.plugs) + ' of plugs over ' + areaText + ' of floor, shared out to the rooms by their floor area.'
+          if (I.mixed && I.on) p.append(' The rooms with a use of their own (below) are counted by their floor area.');
+          else p.append(screen(' For a building whose people and lights are not drawn one by one, choose what it is used for: they are then counted by the floor area.'));
+        } else if (I.mixed && !base.rooms.length) p.textContent = 'Every room has a use of its own (below), so nothing goes by these figures.';
+        else {
+          p.textContent = heads(base.count) + (base.count ? ' (each gives ' + fmt.heat(one.power) + ', and moisture)' : I.kind === 'warehouse' && !I.own.people ? ' (there is no usual head count for a warehouse: type yours)' : '')
+            + ', ' + watts(base.lights) + ' of lights and ' + watts(base.plugs) + ' of plugs over ' + floorText(base.area) + ' of floor' + (I.mixed ? ' (the rooms that go by the building)' : '') + ', shared out to the rooms by their floor area.'
             + (I.kind === 'set' ? '' : ' These are usual figures for ' + Loads.USE[I.kind].label.replace(/^A /, 'a ').replace(/^[A-Z]/, (c) => c.toLowerCase()) + ' to begin with; any of them can be typed over.')
-            + (I.drawn.people > 0 || I.drawn.equipment > 0 ? ' The drawing has ' + fmt.heat(I.drawn.people + I.drawn.equipment) + ' of people and equipment switched on as well: ' + (I.skip ? 'left out.' : 'counted too.') : '');
+            + (I.over.people > 0 || I.over.equipment > 0 ? ' The drawing has ' + fmt.heat(I.over.people + I.over.equipment) + ' of people and equipment switched on as well: ' + (I.skip ? 'left out.' : 'counted too.') : '');
           if (I.kind !== 'set' && (I.own.people || I.own.lights || I.own.plugs)) { const back = el('button', 'linkish', 'Use the usual figures'); back.type = 'button'; back.addEventListener('click', () => { const d = Loads.cleanDesign(sc.design); d.use.people = null; d.use.lights = null; d.use.plugs = null; sc.design = d; commit(); }); p.append(' ', back); }
         }
         body.append(p);
+      }
+      // room by room: a room can have a use of its own (offices beside a warehouse floor)
+      if (rep.rooms.length >= 2) {
+        const note = el('p', 'small' + (I.mixed ? '' : ' screen')); note.id = 'useRoomsNote';
+        note.textContent = I.mixed ? 'Room by room. A room with a use of its own has the people, lights and plugs of that use for its floor' + (rep.vent.uses.length ? ', and its ventilation air' : '') + '; rooms with the same use and figures share one head count.'
+          : 'A room can have a use of its own, such as offices beside a warehouse floor: choose it here, or in the room\'s own panel. Its people, lights and plugs then go by that use, and so does its ventilation air while the building\'s is counted by people and floor.';
+        body.append(note);
+        const wrap = el('div', 'loads-wrap' + (I.mixed ? '' : ' screen')), t = el('table', 'loads-table use-rooms'), hr = el('tr'), tb = el('tbody'); t.id = 'useRooms';
+        for (const h of ['Room', 'Floor, ' + (usu ? 'sq ft' : 'm²'), 'Used as', usu ? 'People for each 1,000 sq ft' : 'People for each 100 m²', 'Lights, ' + perArea.unit, 'Plugs, ' + perArea.unit, 'People', 'Lights and plugs, W', 'Outdoor air, ' + CONV.flow().unit]) hr.append(el('th', null, h));
+        t.append(el('thead')); t.tHead.append(hr); t.append(tb);
+        const some = (v, d) => String(+v.toFixed(d));
+        rep.rooms.forEach((r, i) => {
+          const by = I.rooms[i], g = by.group, tr = el('tr'), own = g.ownUse;
+          tr.append(el('td', null, r.name), el('td', null, usu ? commas(r.area * 10.7639) : r.area.toFixed(1)));
+          {
+            const td = el('td'), sel = el('select'); sel.dataset.k = 'roomuse'; sel.dataset.room = String(r.index); sel.setAttribute('aria-label', 'Used as, ' + r.name);
+            for (const [v, text] of roomUseOptions()) { const op = el('option', null, text); op.value = v; sel.append(op); }
+            sel.value = own ? g.kind : '';
+            sel.addEventListener('change', () => { S.setRoomUse(sc, state.sim, r.index, sel.value ? { kind: sel.value } : null); commit(); });
+            td.append(sel); tr.append(td);
+          }
+          // its figures: boxes to type over where the room has a use of its own, the building's figures otherwise
+          const fig = (k, field, label, conv, value, usual, hi) => {
+            const td = el('td');
+            if (!own || !g.on) { td.textContent = g.on ? some(conv.to(value), conv.d) : '–'; td.className = 'zero'; tr.append(td); return; }
+            const inp = el('input'); inp.type = 'number'; inp.step = conv.step; inp.className = 'num'; inp.dataset.k = k; inp.dataset.room = String(r.index); inp.setAttribute('aria-label', label + ', ' + r.name);
+            const show = (v) => some(conv.to(v), conv.d);
+            inp.value = show(value);
+            inp.addEventListener('change', () => {
+              const raw = parseFloat(inp.value);
+              if (!Number.isFinite(raw)) { inp.value = show(value); return; }
+              const v = Math.max(0, Math.min(hi, conv.from(raw))), use = Object.assign({}, S.roomUse(sc, state.sim, r.index));
+              use[field] = show(v) === show(usual) ? null : v;      // (the usual figure typed again is the usual figure)
+              S.setRoomUse(sc, state.sim, r.index, use); commit();
+            });
+            td.append(inp); tr.append(td);
+          };
+          fig('roompeople', 'people', 'People by the floor area', perHead, g.density, g.usual.people, 500);
+          fig('roomlights', 'lights', 'Lights', perArea, g.lightsBy, g.usual.lights, 20);
+          fig('roomplugs', 'plugs', 'Plugs', perArea, g.plugsBy, g.usual.plugs, 50);
+          const lit = by.lights + by.plugs;
+          tr.append(el('td', by.count > 0 ? null : 'zero', by.count > 0 ? some(by.count, 1) : '0'), el('td', lit > 0 ? null : 'zero', commas(lit)), el('td', r.cool.ventFlow > 0 ? null : 'zero', commas(CONV.flow().to(r.cool.ventFlow))));
+          tb.append(tr);
+        });
+        {
+          const tr = el('tr', 'all');
+          tr.append(el('td', null, 'Whole building'), el('td', null, usu ? commas(rep.area * 10.7639) : rep.area.toFixed(1)), el('td'), el('td'), el('td'), el('td'), el('td', null, String(I.count)), el('td', null, commas(I.lights + I.plugs)), el('td', null, commas(CONV.flow().to(rep.vent.flow))));
+          tb.append(tr);
+        }
+        wrap.append(t); body.append(wrap);
       }
       const dh = el('div', 'loads-design'); body.append(dh);
       key(selectField(dh, { label: 'Occupied', wide: true, value: U.hours, options: Object.keys(Loads.HOURS).map((k) => [k, Loads.HOURS[k].label]), onChange: (v) => setU('hours', v) }), 'usehours');
@@ -2738,6 +2808,7 @@
   function plainReport(root, D) {
     for (const e of root.querySelectorAll('.screen, .linkish, .loads-from, input[type=range]')) e.remove();
     for (const e of root.querySelectorAll('#yearNone, #cmpNone')) { const h = e.previousElementSibling; if (h && h.tagName === 'H2') h.remove(); e.remove(); }      // (no year of weather: no section for it)
+    for (const c of root.querySelectorAll('td select, td input')) c.replaceWith(c.tagName === 'SELECT' ? (c.options[c.selectedIndex] || {}).text || '' : c.value);      // (a choice or a box in a table: its words)
     for (const f of root.querySelectorAll('.field')) {
       const lab = f.querySelector('label'), sel = f.querySelector('select'), inp = f.querySelector('input'), unit = f.querySelector('.unit'), u = unit ? unit.textContent : '';
       if (!sel && inp && inp.type === 'text' && !inp.value) { f.remove(); continue; }      // (a name box left empty says nothing on paper)

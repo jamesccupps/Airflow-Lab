@@ -323,6 +323,11 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 }
 
 /* choosing the equipment: the chart of the heat pumps against the building's load line */
+/* people, lights and plugs room by room: a choice and three boxes in each row */
+.use-rooms td select, .use-rooms td input.num { width: auto; height: 24px; }
+.use-rooms td select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; max-width: 190px; }
+.use-rooms td input.num { width: 64px; text-align: right; }
+.use-rooms td:nth-child(3), .use-rooms th:nth-child(3) { text-align: left; }
 /* two versions side by side */
 .cmp-acts { flex-wrap: wrap; gap: 8px 10px; }
 .cmp-diff ul { margin: 2px 0 10px; padding-left: 20px; font-size: 12.5px; line-height: 1.55; }

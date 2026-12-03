@@ -17,6 +17,7 @@
 //   - Ventilation air: outdoor air brought in on purpose, by the people and the floor area (the figures of ASHRAE
 //     62.2 for a home, 62.1 for the rest) or an amount that is set; shared out to the rooms by floor area and
 //     counted on top of the leaks. A heat recovery ventilator hands over a share of its heat (an ERV, moisture too).
+//     A room with a use of its own (offices beside a warehouse floor) gets the air of that use.
 //   - Summer only: sun through each window and on each wall by which way it faces (the sun's strength, direction
 //     and height as given), heat from the people and equipment that are switched on, and the moisture the leaks
 //     and the people bring (the latent load).
@@ -52,6 +53,7 @@
     classroom: { label: 'Classrooms (ASHRAE 62.1)', person: 10, area: 0.12, density: 35 },
     shop: { label: 'Shops (ASHRAE 62.1)', person: 7.5, area: 0.12, density: 15 },
     dining: { label: 'Dining rooms (ASHRAE 62.1)', person: 7.5, area: 0.18, density: 70 },
+    warehouse: { label: 'Warehouses (ASHRAE 62.1)', person: 10, area: 0.06 },      // (the standard gives no head count for one)
     units: { label: 'What the equipment drawn brings in' },
     set: { label: 'An amount I set' },
   };
@@ -61,12 +63,14 @@
   // allowances of ASHRAE 90.1-2019), plugs in W per sq ft (offices: the medium office of Wilkins and Hosni, the
   // long-used 1 W per sq ft; the others are round starting figures, not a standard's). Every one can be typed over.
   // A person gives what the Person in the drawing gives (S.DEVICES.person: heat, and moisture).
+  // The building has one of these (design.use), and a room can have one of its own (S.roomUse: offices beside a
+  // warehouse floor). vent: the ventilation figures (a key of VENT) that a room with this use of its own gets.
   const USE = {
     drawn: { label: 'As drawn: the people and equipment in the layout' },
-    office: { label: 'Offices', people: 5, lights: 0.64, plugs: 1 },
-    classroom: { label: 'Classrooms', people: 35, lights: 0.72, plugs: 0.5 },
-    shop: { label: 'Shops', people: 15, lights: 0.84, plugs: 0.5 },
-    warehouse: { label: 'A warehouse', people: 0, lights: 0.45, plugs: 0.2 },
+    office: { label: 'Offices', people: 5, lights: 0.64, plugs: 1, vent: 'office' },
+    classroom: { label: 'Classrooms', people: 35, lights: 0.72, plugs: 0.5, vent: 'classroom' },
+    shop: { label: 'Shops', people: 15, lights: 0.84, plugs: 0.5, vent: 'shop' },
+    warehouse: { label: 'A warehouse', people: 0, lights: 0.45, plugs: 0.2, vent: 'warehouse' },
     set: { label: 'Figures I set', people: 0, lights: 0, plugs: 0 },
   };
   // When the building is occupied, for the year's sum (the design days take it as full). from and to are hours of
@@ -136,32 +140,81 @@
 
   // The outdoor air for ventilation: how much, for how many people, and what a recovery ventilator keeps.
   // rooms as takeoff gives them. sim (when given): its ducted air handlers' outdoor air, at the least they bring in.
-  function ventilation(rooms, D, sim) {
+  // ins: what inside() gave for the same rooms (worked out here when left out).
+  // While the building's air goes by people and floor, the rooms with a use of their own that has ventilation
+  // figures get those (uses: one entry for each such use, with its people, floor and air), and the building's
+  // figures are for the rest of the floor (area, people, forPeople, forFloor). flow is all of it; rooms[i] is
+  // room i's share: by floor area within the rooms that go by the same figures.
+  function ventilation(rooms, D, sim, ins) {
     const v = D.vent, def = VENT[v.kind] || VENT.none, via = VENT_VIA[v.via] || VENT_VIA.straight;
-    const area = rooms.reduce((a, r) => a + r.area, 0), bedrooms = rooms.filter((r) => /bed/i.test(r.name)).length;
-    const usual = v.kind === 'home' ? Math.max(1, bedrooms) + 1 : def.density ? Math.max(1, Math.round(def.density * area / (1000 * FT2))) : 0;      // (whole people, and at least one)
-    const people = def.person && v.people != null ? v.people : usual;
+    ins = ins || inside(rooms, D);
+    const groupOf = (i) => { const g = ins.rooms[i].group; return def.person && g.ownUse && g.vent ? g : null; };      // the use whose ventilation figures room i gets (null: the building's)
+    const rest = rooms.filter((r, i) => !groupOf(i)), none = rooms.length > 0 && !rest.length;                          // (none: every room has a use of its own)
+    const area = rest.reduce((a, r) => a + r.area, 0), areaAll = rooms.reduce((a, r) => a + r.area, 0), bedrooms = rest.filter((r) => /bed/i.test(r.name)).length;
+    const usual = none ? 0 : v.kind === 'home' ? Math.max(1, bedrooms) + 1 : def.density ? Math.max(1, Math.round(def.density * area / (1000 * FT2))) : 0;      // (whole people, and at least one)
+    const people = none ? 0 : def.person && v.people != null ? v.people : usual;
     const forPeople = def.person ? def.person * CFM * people : 0, forFloor = def.area ? def.area * CFM * area / FT2 : 0;
     let units = 0;
     for (const s of (sim && sim.ducts) || []) if (s.oa > 0 && s.Q > 0) units += s.oa * s.Q;
-    const flow = v.kind === 'set' ? v.flow : v.kind === 'units' ? units : forPeople + forFloor;
-    return { units, kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area,
-      forPeople, forFloor, flow, via: v.via, keepHeat: via.heat && flow > 0 ? v.keep : 0, keepMoist: via.moist && flow > 0 ? via.moist : 0 };
+    const baseFlow = v.kind === 'set' ? v.flow : v.kind === 'units' ? units : forPeople + forFloor;
+    const uses = [];
+    rooms.forEach((r, i) => {
+      const g = groupOf(i);
+      if (!g || uses.some((u) => u.group === g)) return;
+      const d = VENT[g.vent];
+      uses.push({ group: g, kind: g.kind, label: USE[g.kind].label, person: d.person, perArea: d.area, people: g.count, area: g.area, flow: d.person * CFM * g.count + d.area * CFM * g.area / FT2 });
+    });
+    const flow = baseFlow + uses.reduce((a, u) => a + u.flow, 0);
+    const share = rooms.map((r, i) => { const g = groupOf(i), u = g && uses.find((x) => x.group === g); return u ? (g.area > 0 ? u.flow * r.area / g.area : 0) : area > 0 ? baseFlow * r.area / area : 0; });
+    return { units, kind: v.kind, label: def.label, person: def.person || 0, perArea: def.area || 0, people, usual, own: def.person ? v.people != null : false, bedrooms, area, areaAll,
+      forPeople, forFloor, baseFlow, uses, rooms: share, flow, via: v.via, keepHeat: via.heat && flow > 0 ? v.keep : 0, keepMoist: via.moist && flow > 0 ? via.moist : 0 };
   }
 
-  // The people, lights and plugs counted by the floor area, for the whole building: how many people (whole ones),
-  // the heat and moisture they give, the watts of lights and plugs. drawn: what the drawing itself has switched on
-  // (it is counted too, unless set to be left out). rooms as takeoff gives them.
+  // The people, lights and plugs counted by the floor area: how many people (whole ones), the heat and moisture
+  // they give, the watts of lights and plugs. rooms as takeoff gives them.
+  // The rooms that go by the building's use are one group; the rooms with a use of their own are a group for each
+  // use (the same kind and the same figures: five offices are "the offices", with one head count between them).
+  // A group's people, lights and plugs are for its floor, shared out to its rooms by their floor area.
+  //   kind, label, density, lightsBy, plugsBy, usual, own: the building's use (own: which figures were typed)
+  //   base: the group that goes by the building's use; groups: the others; rooms[i]: room i's share and its group
+  //   on: something is counted by the floor area; count, people, water, lights, plugs: all of it
+  //   drawn: what the drawing itself has switched on; over: the part of it in rooms counted by the floor area
+  //   (counted too, unless set to be left out: skip); kept: the part that is counted
   function inside(rooms, D) {
-    const u = D.use, def = USE[u.kind] || USE.drawn, on = u.kind !== 'drawn', area = rooms.reduce((a, r) => a + r.area, 0), ft2 = area / FT2;
-    const density = on ? (u.people != null ? u.people : def.people) : 0, lightsBy = on ? (u.lights != null ? u.lights : def.lights) : 0, plugsBy = on ? (u.plugs != null ? u.plugs : def.plugs) : 0;
-    const count = density > 0 && area > 0 ? Math.max(1, Math.round(density * ft2 / 1000)) : 0, one = S.DEVICES.person.defaults;
-    const drawn = { people: rooms.reduce((a, r) => a + r.people, 0), water: rooms.reduce((a, r) => a + r.peopleWater, 0), equipment: rooms.reduce((a, r) => a + r.equipment, 0) };
+    const u = D.use, one = S.DEVICES.person.defaults, area = rooms.reduce((a, r) => a + r.area, 0);
+    const group = (src, ownUse) => {
+      const def = USE[src.kind] || USE.drawn, on = src.kind !== 'drawn' && !!USE[src.kind];
+      return { ownUse, kind: on ? src.kind : 'drawn', label: def.label, on, vent: ownUse && on ? def.vent || null : null, area: 0, rooms: [],
+        density: on ? (src.people != null ? src.people : def.people) : 0, lightsBy: on ? (src.lights != null ? src.lights : def.lights) : 0, plugsBy: on ? (src.plugs != null ? src.plugs : def.plugs) : 0,
+        usual: { people: def.people || 0, lights: def.lights || 0, plugs: def.plugs || 0 }, typed: { people: on && src.people != null, lights: on && src.lights != null, plugs: on && src.plugs != null } };
+    };
+    const base = group(u, false), own = new Map();
+    const of = rooms.map((rm, i) => {
+      const mine = rm.use && USE[rm.use.kind] ? rm.use : null;
+      let g = base;
+      if (mine) { const key = [mine.kind, mine.people, mine.lights, mine.plugs].join('|'); g = own.get(key); if (!g) { g = group(mine, true); own.set(key, g); } }
+      g.area += rm.area; g.rooms.push(i);
+      return g;
+    });
+    const groups = Array.from(own.values());
+    for (const g of [base].concat(groups)) {
+      const ft2 = g.area / FT2;
+      g.count = g.density > 0 && g.area > 0 ? Math.max(1, Math.round(g.density * ft2 / 1000)) : 0;
+      g.people = g.count * one.power; g.water = g.count * one.moist; g.lights = g.lightsBy * ft2; g.plugs = g.plugsBy * ft2;
+    }
+    const skipAll = u.drawn === 'skip', all = [base].concat(groups), tot = (k) => all.reduce((a, g) => a + g[k], 0), on = all.some((g) => g.on && g.rooms.length > 0) || (base.on && !rooms.length);
+    const per = rooms.map((rm, i) => { const g = of[i], part = g.area > 0 ? rm.area / g.area : 0; return { group: g, ownUse: g.ownUse, kind: g.kind, on: g.on, skip: g.on && skipAll, count: g.count * part, people: g.people * part, water: g.water * part, lights: g.lights * part, plugs: g.plugs * part }; });
+    const drawn = { people: 0, water: 0, equipment: 0 }, kept = { people: 0, water: 0, equipment: 0 }, over = { people: 0, equipment: 0 };
+    rooms.forEach((rm, i) => {
+      drawn.people += rm.people; drawn.water += rm.peopleWater; drawn.equipment += rm.equipment;
+      if (per[i].on) { over.people += rm.people; over.equipment += rm.equipment; }
+      if (!per[i].skip) { kept.people += rm.people; kept.water += rm.peopleWater; kept.equipment += rm.equipment; }
+    });
     return {
-      kind: on ? u.kind : 'drawn', label: def.label, on, area, density, lightsBy, plugsBy, usual: { people: def.people || 0, lights: def.lights || 0, plugs: def.plugs || 0 },
-      own: { people: on && u.people != null, lights: on && u.lights != null, plugs: on && u.plugs != null },
-      count, people: count * one.power, water: count * one.moist, lights: lightsBy * ft2, plugs: plugsBy * ft2,
-      drawn, skip: on && u.drawn === 'skip',
+      kind: base.kind, label: base.label, on, area, density: base.density, lightsBy: base.lightsBy, plugsBy: base.plugsBy, usual: base.usual, own: base.typed,
+      count: tot('count'), people: tot('people'), water: tot('water'), lights: tot('lights'), plugs: tot('plugs'),
+      base, groups, rooms: per, mixed: groups.length > 0,
+      drawn, over, kept, skip: on && skipAll,
     };
   }
 
@@ -171,7 +224,7 @@
   // What each room is made of, measured off the drawing.
   function takeoff(scene, sim) {
     const { dx, roomOf } = sim, H = scene.depth;
-    const rooms = sim.rooms.map((cells, r) => ({ index: r, name: roomName(scene, sim, r), area: cells.length * dx * dx, volume: cells.length * dx * dx * H, outside: 0, pieces: [], openOut: 0 }));
+    const rooms = sim.rooms.map((cells, r) => ({ index: r, name: roomName(scene, sim, r), area: cells.length * dx * dx, volume: cells.length * dx * dx * H, outside: 0, pieces: [], openOut: 0, use: S.roomUse(scene, sim, r) }));
     const side = (x, y) => { const c = sim.cellAt(x, y); return c < 0 ? -2 : roomOf[c]; };
     for (const w of scene.walls) {
       const L = S.wallLen(w);
@@ -235,9 +288,9 @@
     // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
     const viaFloor = floor.air ? 1 - floor.air * (1 - floor.share) : 1;
     // outdoor air for ventilation: shared out to the rooms by their floor area, and counted on top of the leaks
-    const vent = ventilation(rooms, D, sim), floorAll = vent.area;
-    // people, lights and plugs by the floor area: shared out the same way, on top of what is drawn (or in its place)
-    const ins = inside(rooms, D), keepDrawn = ins.skip ? 0 : 1;
+    // people, lights and plugs by the floor area: shared out the same way, on top of what is drawn (or in its place);
+    // a room with a use of its own has that use's figures, and that use's ventilation air
+    const ins = inside(rooms, D), vent = ventilation(rooms, D, sim, ins);
     const one = (season) => {
       const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
       const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
@@ -247,7 +300,7 @@
       const sunOn = (ox, oy) => (heating || !(d.sun > 0) ? 0 : d.sun * Math.cos(e) * Math.max(0, -(lx * ox + ly * oy)));
       const wOut = heating ? 0 : psy.wFromRh(d.tout, d.rhOut / 100), wIn = heating ? 0 : psy.wFromRh(d.tin, d.rhIn / 100);
       const ground = floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null;
-      return rooms.map((rm) => {
+      return rooms.map((rm, i) => {
         const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeil * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
           const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(S.wallRsi(p.mat, p.t)), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
@@ -259,12 +312,12 @@
         const share = outside > 0 ? rm.outside / outside : 0;
         L.leaks = AIR.rhoCp * q * share * dT * viaFloor;
         L.leakFlow = q * share;
-        L.ventFlow = floorAll > 0 ? vent.flow * rm.area / floorAll : 0;
+        L.ventFlow = vent.rooms[i];
         L.vent = AIR.rhoCp * L.ventFlow * dT * (1 - vent.keepHeat);
         if (!heating) {
-          const part = floorAll > 0 ? rm.area / floorAll : 0;
-          L.people = rm.people * keepDrawn + ins.people * part; L.lights = ins.lights * part; L.equipment = rm.equipment * keepDrawn + ins.plugs * part;
-          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + (rm.peopleWater * keepDrawn + ins.water * part) * psy.L_VAP
+          const by = ins.rooms[i], keepDrawn = by.skip ? 0 : 1;
+          L.people = rm.people * keepDrawn + by.people; L.lights = by.lights; L.equipment = rm.equipment * keepDrawn + by.plugs;
+          L.latent = Math.max(0, AIR.rho * q * share * (S.leakHumidity(wOut, ground) - wIn) * psy.L_VAP) + (rm.peopleWater * keepDrawn + by.water) * psy.L_VAP
             + Math.max(0, AIR.rho * L.ventFlow * (wOut - wIn) * psy.L_VAP) * (1 - vent.keepMoist);
         }
         L.total = L.walls + L.windows + L.doors + L.ceiling + L.floor + L.leaks + L.vent + L.sunGlass + L.sunWalls + L.people + L.lights + L.equipment;
@@ -285,7 +338,7 @@
     if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
     if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
     if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
-    if (ins.on && !ins.skip && (ins.drawn.people > 0 || ins.drawn.equipment > 0)) notes.push('People or equipment are drawn in the layout as well, and are counted on top of the figures by the floor area: set them to be left out (above) if those figures already cover them.');
+    if (ins.on && !ins.skip && (ins.over.people > 0 || ins.over.equipment > 0)) notes.push('People or equipment are drawn in the layout as well, and are counted on top of the figures by the floor area: set them to be left out (above) if those figures already cover them.');
     if (uCeil > 0 && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
@@ -308,7 +361,8 @@
     const area = rooms.reduce((a, r) => a + r.area, 0), volume = rooms.reduce((a, r) => a + r.volume, 0), outside = rooms.reduce((a, r) => a + r.outside, 0);
     const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0;
     const faces = [], units = [];
-    let people = 0, peopleWater = 0, equipment = 0;
+    // by the floor area: kept apart from what is drawn, since the year's sum runs them by the hours the building is occupied
+    const ins = inside(rooms, D);
     for (const rm of rooms) {
       for (const p of rm.pieces) {
         const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
@@ -316,18 +370,15 @@
         if (p.doorArea > 0) faces.push({ r: p.doorArea / p.doorC, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
         for (const g of Object.keys(p.windows)) faces.push({ r: 1 / S.GLAZING[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: S.GLAZING[g].sun, takes: 0 });
       }
-      people += rm.people; peopleWater += rm.peopleWater; equipment += rm.equipment;
       for (const d of rm.units) units.push(d);
     }
-    // by the floor area: kept apart from what is drawn, since the year's sum runs them by the hours the building is occupied
-    const ins = inside(rooms, D);
-    if (ins.skip) { people = 0; peopleWater = 0; equipment = 0; }
+    const people = ins.kept.people, peopleWater = ins.kept.water, equipment = ins.kept.equipment;      // (what is drawn, less what is set to be left out)
     let store = AIR.rhoCp * volume;
     if (sim.massC && sim.roomOf) { const cell = sim.dx * sim.dx * scene.depth; for (let c = 0; c < sim.massC.length; c++) if (sim.roomOf[c] >= 0 && sim.massC[c] > 0) store += sim.massC[c] * cell; }
     return {
       design: D, faces, still: uCeil * area + (floor.edge ? floor.edge * outside : S.floorU(floor) * area), ela, fans: ela > 0 ? sim.mechLeak || 0 : 0,
       viaFloor: floor.air ? 1 - floor.air * (1 - floor.share) : 1, ground: floor.air && env.ground === 'damp' ? { share: floor.air, t: env.tground == null ? 10 : env.tground } : null,
-      vent: ventilation(rooms, D, sim), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
+      vent: ventilation(rooms, D, sim, ins), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
       byArea: { people: ins.people, water: ins.water, lights: ins.lights, plugs: ins.plugs }, inside: ins,
     };
   }

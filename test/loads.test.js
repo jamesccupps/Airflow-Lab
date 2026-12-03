@@ -1191,5 +1191,136 @@ console.log('L17. people, lights and plugs by the floor area; the hours the buil
   }
 }
 
+console.log('L18. a use for each room: its people, lights, plugs and ventilation air');
+{
+  const Season = require(path.join(__dirname, '..', 'js', 'season.js')), Cmp = require(path.join(__dirname, '..', 'js', 'compare.js'));
+  const FT2 = 0.09290304, CFM = 4.719474e-4, one = S.DEVICES.person.defaults, ftA = areaA / FT2, ftB = areaB / FT2;      // 196.3 and 155.4 sq ft
+  // the two rooms of these checks, with a use for room A, room B, or both (each null for none)
+  const mk = (design, useA, useB, more) => {
+    const scene = build({ mass: 'medium' }, (s, a, b) => { openings(s, a, b); if (more) more(s, a, b); }); scene.design = design;
+    const sim = S.createSim(scene), t = Loads.takeoff(scene, sim), iA = t.findIndex((r) => near(r.area, areaA, 1e-9)), iB = 1 - iA;
+    if (useA) S.setRoomUse(scene, sim, iA, useA);
+    if (useB) S.setRoomUse(scene, sim, iB, useB);
+    return { scene, sim, iA, iB };
+  };
+  const rep = (m) => Loads.report(m.scene, m.sim, m.scene.design);
+
+  // where it is kept: on the room's tag, with its name
+  {
+    const m = mk({}), sc = m.scene, sim = m.sim;
+    S.setRoomUse(sc, sim, m.iB, { kind: 'office', lights: 1.2, junk: 5 });
+    const u1 = S.roomUse(sc, sim, m.iB), n1 = S.roomName(sc, sim, m.iB), none = S.roomUse(sc, sim, m.iA);
+    S.nameRoom(sc, sim, m.iB, 'Front office');
+    const u2 = S.roomUse(sc, sim, m.iB), n2 = S.roomName(sc, sim, m.iB);
+    S.nameRoom(sc, sim, m.iB, '');
+    const u3 = S.roomUse(sc, sim, m.iB), tags3 = sc.roomTags.length;
+    S.setRoomUse(sc, sim, m.iB, null);
+    const tags4 = sc.roomTags.length;
+    S.nameRoom(sc, sim, m.iA, 'Floor'); S.setRoomUse(sc, sim, m.iA, { kind: 'warehouse' }); S.setRoomUse(sc, sim, m.iA, null);
+    check('a room\'s use is kept with its name: given to a room without a name, kept when the room is named and when the name is taken away, gone when it is taken away; a name outlives its use',
+      u1.kind === 'office' && u1.lights === 1.2 && u1.people === null && u1.plugs === null && u1.junk === undefined && n1 === '' && none === null && u2.kind === 'office' && u2.lights === 1.2 && n2 === 'Front office'
+      && u3.kind === 'office' && tags3 === 1 && tags4 === 0 && S.roomName(sc, sim, m.iA) === 'Floor' && S.roomUse(sc, sim, m.iA) === null && sc.roomTags.length === 1);
+  }
+  // saved and opened again
+  {
+    const m = mk({ use: { kind: 'warehouse' } }, null, { kind: 'classroom', people: 60 });
+    S.nameRoom(m.scene, m.sim, m.iA, 'Floor');
+    const back = S.normalize(JSON.parse(JSON.stringify(m.scene))), again = S.normalize(JSON.parse(JSON.stringify(back))), simB = S.createSim(back), uB = S.roomUse(back, simB, m.iB);
+    const odd = JSON.parse(JSON.stringify(m.scene));
+    odd.roomTags.push({ x: 4, y: 4, name: '', use: { kind: 'DROP TABLE' } }, { x: 4.5, y: 4, name: '', use: 'office' }, { x: 5, y: 4, use: { kind: 'office', people: 'many', lights: -3, plugs: 900 } });
+    const o = S.normalize(odd), last = o.roomTags[o.roomTags.length - 1];
+    const bank = mk({}, null, { kind: 'bank' }), Rb = rep(bank), R0 = rep(mk({}));
+    check('a layout saved and opened again keeps each room\'s use and figures; a use that is not one is dropped, or counts for nothing; figures out of range are brought in',
+      uB && uB.kind === 'classroom' && uB.people === 60 && uB.lights === null && S.roomName(back, simB, m.iA) === 'Floor' && JSON.stringify(again.roomTags) === JSON.stringify(back.roomTags) && back.roomTags.length === 2
+      && o.roomTags.length === 3 && last.use.kind === 'office' && last.use.people === null && last.use.lights === 0 && last.use.plugs === 50 && last.name === ''
+      && !Rb.inside.mixed && Rb.cool.total === R0.cool.total && Rb.heat.total === R0.heat.total);
+  }
+  // names alone change nothing
+  {
+    const a = mk({ use: { kind: 'office' }, vent: { kind: 'office' } }), b = mk({ use: { kind: 'office' }, vent: { kind: 'office' } });
+    S.nameRoom(b.scene, b.sim, b.iA, 'One'); S.nameRoom(b.scene, b.sim, b.iB, 'Two');
+    const Ra = rep(a), Rb = rep(b);
+    check('rooms with names and no use of their own: every figure as before',
+      Ra.cool.total === Rb.cool.total && Ra.cool.latent === Rb.cool.latent && Ra.heat.total === Rb.heat.total && Ra.vent.flow === Rb.vent.flow && !Rb.inside.mixed && Rb.inside.groups.length === 0 && Rb.vent.uses.length === 0
+      && near(Rb.vent.rooms[b.iA], Rb.vent.flow * areaA / (areaA + areaB), 1e-12) && Rb.inside.base.rooms.length === 2);
+  }
+  // offices beside a warehouse floor, by hand
+  {
+    const whole = rep(mk({ use: { kind: 'warehouse' } })), m = mk({ use: { kind: 'warehouse' } }, null, { kind: 'office' }), R = rep(m), I = R.inside, A = R.rooms[m.iA].cool, B = R.rooms[m.iB].cool;
+    check('a warehouse with one room used as offices: the room has 5 people for each 1,000 sq ft of its own floor (0.78, so 1 whole person), lights at 0.64 and plugs at 1 W per sq ft; the rest of the floor stays a warehouse',
+      I.mixed && I.groups.length === 1 && I.groups[0].kind === 'office' && near(I.groups[0].area, areaB, 1e-12) && near(I.base.area, areaA, 1e-12) && I.count === 1 && I.base.count === 0
+      && near(B.people, one.power, 1e-12) && near(B.lights, 0.64 * ftB, 1e-9) && near(B.equipment, ftB, 1e-9) && A.people === 0 && near(A.lights, 0.45 * ftA, 1e-9) && near(A.equipment, 0.2 * ftA, 1e-9)
+      && near(R.cool.lights, 0.64 * ftB + 0.45 * ftA, 1e-9) && near(R.cool.total - whole.cool.total, one.power + (0.64 - 0.45) * ftB + (1 - 0.2) * ftB, 1e-9) && near(R.cool.latent - whole.cool.latent, one.moist * psy.L_VAP, 1e-9) && R.heat.total === whole.heat.total
+      && I.kind === 'warehouse' && I.density === 0 && near(I.lights, R.cool.lights, 1e-12),
+      `the room: ${B.people.toFixed(0)} W of people, ${B.lights.toFixed(0)} W of lights, ${B.equipment.toFixed(0)} W of plugs; the floor: ${A.lights.toFixed(0)} W and ${A.equipment.toFixed(0)} W`);
+    const typed = rep(mk({ use: { kind: 'warehouse' } }, null, { kind: 'office', people: 40, lights: 1.5, plugs: 0 })), T = typed.rooms[m.iB].cool, G = typed.inside.groups[0];
+    check('the room\'s figures typed over: 40 people for each 1,000 sq ft is 6.2, so 6; lights at 1.5 W per sq ft and no plugs',
+      G.count === 6 && G.typed.people && G.typed.lights && G.typed.plugs && G.usual.lights === 0.64 && near(T.people, 6 * one.power, 1e-12) && near(T.lights, 1.5 * ftB, 1e-9) && T.equipment === 0);
+    const drawnOnly = rep(mk({ use: { kind: 'office' } }, null, { kind: 'drawn' })), set = rep(mk({ use: { kind: 'office' } }, null, { kind: 'set' }));
+    check('a room set to only what is drawn in it, or to figures left at nothing, has nothing by the floor area; the offices\' head count is then for the other room alone',
+      drawnOnly.rooms[m.iB].cool.people === 0 && drawnOnly.rooms[m.iB].cool.lights === 0 && drawnOnly.inside.count === 1 && near(drawnOnly.rooms[m.iA].cool.people, one.power, 1e-12) && near(drawnOnly.rooms[m.iA].cool.lights, 0.64 * ftA, 1e-9)
+      && set.rooms[m.iB].cool.lights === 0 && set.inside.groups[0].on && !drawnOnly.inside.groups[0].on && drawnOnly.inside.on);
+  }
+  // rooms with the same use share one head count
+  {
+    const same = mk({}, { kind: 'office' }, { kind: 'office' }), R = rep(same), I = R.inside, other = rep(mk({}, { kind: 'office' }, { kind: 'office', lights: 1.2 })), J = other.inside;
+    check('two rooms with the same use and figures are one group: 5 for each 1,000 sq ft of the two together is 1.76, so 2 people between them, shared by floor area; with different figures each room has its own whole person',
+      I.groups.length === 1 && I.count === 2 && near(R.rooms[same.iA].cool.people, 2 * one.power * areaA / (areaA + areaB), 1e-12) && near(R.rooms[same.iB].cool.people, 2 * one.power * areaB / (areaA + areaB), 1e-12) && !I.base.on && I.on && I.kind === 'drawn'
+      && J.groups.length === 2 && J.count === 2 && near(other.rooms[same.iA].cool.people, one.power, 1e-12) && near(other.rooms[same.iB].cool.people, one.power, 1e-12) && near(other.rooms[same.iB].cool.lights, 1.2 * ftB, 1e-9),
+      `${(R.rooms[same.iA].cool.people).toFixed(1)} W and ${(R.rooms[same.iB].cool.people).toFixed(1)} W of people`);
+  }
+  // the ventilation air of a room with a use of its own
+  {
+    const off = { vent: { kind: 'office' } }, whole = rep(mk(off)), m = mk(off, null, { kind: 'warehouse' }), R = rep(m), V = R.vent;
+    const qA = (5 * 1 + 0.06 * ftA) * CFM, qB = 0.06 * ftB * CFM, dT = Loads.cleanDesign({}).heat.tin - Loads.cleanDesign({}).heat.tout;
+    check('offices with one room used as a warehouse: the room gets a warehouse\'s air (0.06 CFM per sq ft, and 10 CFM a person for nobody), the offices 5 CFM for their 1 person and 0.06 CFM per sq ft of their own floor',
+      V.uses.length === 1 && V.uses[0].kind === 'warehouse' && V.uses[0].people === 0 && near(V.uses[0].flow, qB, 1e-9) && V.people === 1 && near(V.area, areaA, 1e-12) && near(V.baseFlow, qA, 1e-9) && near(V.flow, qA + qB, 1e-9)
+      && near(V.rooms[m.iA], qA, 1e-9) && near(V.rooms[m.iB], qB, 1e-9) && near(R.rooms[m.iB].heat.ventFlow, qB, 1e-9) && near(R.rooms[m.iB].heat.vent, AIR.rhoCp * qB * dT, 1e-9) && near(R.heat.vent, AIR.rhoCp * (qA + qB) * dT, 1e-9)
+      && whole.vent.people === 2 && near(whole.vent.flow, (5 * 2 + 0.06 * (ftA + ftB)) * CFM, 1e-9),
+      `${(V.rooms[m.iA] / CFM).toFixed(1)} CFM and ${(V.rooms[m.iB] / CFM).toFixed(1)} CFM (by hand ${(qA / CFM).toFixed(1)} and ${(qB / CFM).toFixed(1)})`);
+    const cls = rep(mk(off, null, { kind: 'classroom' })), typed = rep(mk(off, null, { kind: 'classroom', people: 60 }));
+    check('a room used as a classroom: 35 for each 1,000 sq ft of its floor is 5.4, so 5 people at 10 CFM each and 0.12 CFM per sq ft; with 60 typed, 9 people, in the heat and in the air alike',
+      cls.vent.uses[0].people === 5 && near(cls.vent.rooms[m.iB], (10 * 5 + 0.12 * ftB) * CFM, 1e-9) && near(cls.rooms[m.iB].cool.people, 5 * one.power, 1e-12)
+      && typed.vent.uses[0].people === 9 && near(typed.vent.rooms[m.iB], (10 * 9 + 0.12 * ftB) * CFM, 1e-9) && near(typed.rooms[m.iB].cool.people, 9 * one.power, 1e-12));
+    const amount = rep(mk({ vent: { kind: 'set', flow: 100 * CFM } }, null, { kind: 'classroom' })), none = rep(mk({}, null, { kind: 'classroom' })), setRoom = rep(mk(off, null, { kind: 'set', people: 30 })), all = rep(mk(off, { kind: 'shop' }, { kind: 'warehouse' }));
+    check('an amount that is set is shared out by floor area whatever the rooms are used as; with no ventilation air there is none; a room with figures of its own stays with the building\'s air; with every room on a use of its own the building\'s figures are for no floor',
+      amount.vent.uses.length === 0 && near(amount.vent.flow, 100 * CFM, 1e-12) && near(amount.vent.rooms[m.iB], 100 * CFM * areaB / (areaA + areaB), 1e-9) && none.vent.flow === 0 && none.vent.rooms[m.iB] === 0 && near(none.rooms[m.iB].cool.people, 5 * one.power, 1e-12)
+      && setRoom.vent.uses.length === 0 && near(setRoom.vent.area, areaA + areaB, 1e-12) && setRoom.vent.people === 2
+      && all.vent.uses.length === 2 && all.vent.people === 0 && all.vent.area === 0 && all.vent.baseFlow === 0 && near(all.vent.flow, (7.5 * 3 + 0.12 * ftA + 0.06 * ftB) * CFM, 1e-9),
+      `every room on its own: ${(all.vent.flow / CFM).toFixed(1)} CFM`);
+    const wh = rep(mk({ vent: { kind: 'warehouse' } })), wh4 = rep(mk({ vent: { kind: 'warehouse', people: 4 } }));
+    check('a whole building ventilated as a warehouse: 0.06 CFM per sq ft and no usual head count; 10 CFM for each person typed',
+      wh.vent.people === 0 && near(wh.vent.flow, 0.06 * (ftA + ftB) * CFM, 1e-9) && near(wh4.vent.flow, (10 * 4 + 0.06 * (ftA + ftB)) * CFM, 1e-9));
+  }
+  // what is drawn, room by room
+  {
+    const drawn = (s) => { S.addDevice(s, 'person', 4, 4, 0); S.addDevice(s, 'appliance', 9, 4, 0, { power: 400 }); };      // a person in room A, an appliance in room B
+    const add = mk({}, null, { kind: 'office' }, drawn), skip = mk({ use: { drawn: 'skip' } }, null, { kind: 'office' }, drawn), Ra = rep(add), Rs = rep(skip);
+    const sh = Loads.shell(skip.scene, skip.sim, skip.scene.design);
+    check('set to be left out, what is drawn is left out only in the rooms counted by the floor area: the appliance in the office room goes, the person in the room that is as drawn stays',
+      near(Ra.rooms[add.iB].cool.equipment, 400 + ftB, 1e-9) && near(Ra.rooms[add.iA].cool.people, one.power, 1e-12) && Ra.inside.over.equipment === 400 && Ra.inside.over.people === 0 && Ra.notes.some((n) => /are drawn in the layout as well/.test(n))
+      && near(Rs.rooms[skip.iB].cool.equipment, ftB, 1e-9) && near(Rs.rooms[skip.iA].cool.people, one.power, 1e-12) && Rs.inside.kept.equipment === 0 && near(Rs.inside.kept.people, one.power, 1e-12) && !Rs.notes.some((n) => /are drawn in the layout as well/.test(n))
+      && sh.equipment === 0 && near(sh.people, one.power, 1e-12));
+  }
+  // the year, choosing the equipment and two versions go by the same sums
+  {
+    const m = mk({ use: { kind: 'warehouse' }, vent: { kind: 'office' }, price: 0.2 }, null, { kind: 'office' }), R = rep(m), I = R.inside, sh = Loads.shell(m.scene, m.sim, m.scene.design);
+    const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+    for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { wx.t.push(0); wx.dew.push(-30); wx.wind.push(3); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+    const r = Season.season(m.scene, m.sim, m.scene.design, wx, {}), kWh = (0.64 * ftB + ftB + 0.45 * ftA + 0.2 * ftA) * 8760 / 1000;
+    check('the year counts the lights and plugs of every room\'s own use, and the ventilation air of each: the same sums as the report',
+      near(sh.byArea.lights, I.lights, 1e-12) && near(sh.byArea.plugs, I.plugs, 1e-12) && near(sh.byArea.people, one.power, 1e-12) && near(sh.vent.flow, R.vent.flow, 1e-12) && near(r.use.lights, kWh, 1e-9) && near(r.use.costLights, kWh * 0.2, 1e-9),
+      `${r.use.lights.toFixed(0)} kWh of lights and plugs a year (by hand ${kWh.toFixed(0)})`);
+    const a = mk({}), b = mk({}, null, { kind: 'office' }), c = mk({}, null, { kind: 'office', lights: 1.2 }), d = mk({}, null, { kind: 'shop' });
+    for (const x of [a, b, c, d]) S.nameRoom(x.scene, x.sim, x.iB, 'Front office');
+    const e = mk({}, { kind: 'office' }), lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text);
+    const ab = lines(a, b), bc = lines(b, c), bd = lines(b, d), ba = lines(b, a), ae = lines(a, e);
+    check('two versions side by side: what is different names the room and its use; other figures for the same use; a room without a name',
+      ab.length === 1 && /^Front office, used as: as the building → Offices$/.test(ab[0]) && bc.length === 1 && /^Front office, used as: Offices, with other figures$/.test(bc[0]) && bd.length === 1 && /Offices → Shops$/.test(bd[0])
+      && ba.length === 1 && /Offices → as the building$/.test(ba[0]) && ae.some((l) => l === 'What a room without a name is used as') && lines(b, b).length === 0,
+      ab.concat(bc, bd, ae).join(' | '));
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

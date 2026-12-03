@@ -168,6 +168,19 @@
       const quiet = (u) => (u.hours === 'always' ? '' : JSON.stringify([u.idle, u.back, u.back ? u.backHeat : 0, u.back ? u.backCool : 0, u.air]));
       if (hours(ua) === hours(ub) && quiet(ua) !== quiet(ub)) add('use', ua.back !== ub.back ? (ub.back ? 'The temperatures are now set back while it is empty' : 'The temperatures are no longer set back while it is empty') : 'What runs while it is empty: lights and plugs, the setback or the ventilation air');
     }
+    // the rooms with a use of their own: by the room's name where it has one
+    {
+      const uses = (s) => (s.roomTags || []).filter((t) => t.use && Loads.USE[t.use.kind]).map((t) => ({ name: t.name || '', kind: t.use.kind, key: JSON.stringify([t.use.kind, t.use.people, t.use.lights, t.use.plugs]) }));
+      const A = uses(a), B = uses(b), named = (l) => new Map(l.filter((x) => x.name).map((x) => [x.name, x])), na = named(A), nb = named(B);
+      const what = (x) => (x ? label(Loads.USE, x.kind) : 'as the building');
+      for (const name of new Set([...na.keys(), ...nb.keys()])) {
+        const x = na.get(name), y = nb.get(name);
+        if ((x && x.key) === (y && y.key)) continue;
+        add('use', name + ', used as: ' + (x && y && x.kind === y.kind ? what(y) + ', with other figures' : what(x) + ARROW + what(y)));
+      }
+      const bare = (l) => l.filter((x) => !x.name).map((x) => x.key).sort().join(';');
+      if (bare(A) !== bare(B)) add('use', 'What a room without a name is used as');
+    }
     // the settings that are not drawn
     const ea = a.env || {}, eb = b.env || {};
     for (const [key, name, table] of [['ceiling', 'Ceiling', S.CEILINGS], ['leak', 'Air leaks', S.LEAKS], ['floor', 'Under the floor', S.FLOORS], ['ground', 'The ground under it', S.GROUNDS], ['mass', 'What is in the rooms', S.MASS]]) {

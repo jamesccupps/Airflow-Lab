@@ -364,20 +364,37 @@
     for (const t of scene.roomTags || []) { const c = sim.cellAt(t.x, t.y); if (c >= 0 && sim.roomOf[c] === r && t.name) return t.name; }
     return '';
   }
+  // What a room is used for, when it has a use of its own (null when it goes by the building's): { kind, people,
+  // lights, plugs }. kind is a key of the loads report's uses; the three figures are null for the usual ones of
+  // that use (people for each 1000 sq ft, lights and plugs in W per sq ft). loads.js checks the values.
+  function roomUse(scene, sim, r) {
+    for (const t of scene.roomTags || []) { const c = sim.cellAt(t.x, t.y); if (c >= 0 && sim.roomOf[c] === r && t.use) return t.use; }
+    return null;
+  }
+  const cleanRoomUse = (u) => {
+    if (!u || typeof u !== 'object' || typeof u.kind !== 'string' || !/^[a-z]{1,12}$/.test(u.kind)) return null;
+    const n = (v, hi) => (v !== null && v !== '' && Number.isFinite(+v) ? Math.max(0, Math.min(hi, +v)) : null);
+    return { kind: u.kind, people: n(u.people, 500), lights: n(u.lights, 20), plugs: n(u.plugs, 50) };
+  };
+  // Give room r a use of its own (or take it away with null): it is kept with the room's name, on the same tag.
+  function setRoomUse(scene, sim, r, use) { return tagRoom(scene, sim, r, roomName(scene, sim, r), cleanRoomUse(use)); }
   // Give room r a name (or take it away with ''): the tag goes on the cell of the room nearest its middle.
-  function nameRoom(scene, sim, r, name) {
+  function nameRoom(scene, sim, r, name) { return tagRoom(scene, sim, r, name, roomUse(scene, sim, r)); }
+  function tagRoom(scene, sim, r, name, use) {
     const cells = sim.rooms && sim.rooms[r];
     if (!cells || !cells.length) return false;
     scene.roomTags = (scene.roomTags || []).filter((t) => { const c = sim.cellAt(t.x, t.y); return !(c >= 0 && sim.roomOf[c] === r); });
     name = String(name || '').trim().slice(0, 24);
-    if (!name) return true;
+    if (!name && !use) return true;
     const { nx, dx } = sim;
     let mx = 0, my = 0;
     for (let k = 0; k < cells.length; k++) { mx += cells[k] % nx; my += (cells[k] / nx) | 0; }
     mx /= cells.length; my /= cells.length;
     let best = cells[0], bd = Infinity;
     for (let k = 0; k < cells.length; k++) { const i = cells[k] % nx, j = (cells[k] / nx) | 0, d = (i - mx) * (i - mx) + (j - my) * (j - my); if (d < bd) { bd = d; best = cells[k]; } }
-    scene.roomTags.push({ x: r4((best % nx + 0.5) * dx), y: r4((((best / nx) | 0) + 0.5) * dx), name });
+    const tag = { x: r4((best % nx + 0.5) * dx), y: r4((((best / nx) | 0) + 0.5) * dx), name };
+    if (use) tag.use = use;
+    scene.roomTags.push(tag);
     return true;
   }
 
@@ -2357,9 +2374,11 @@
       };
     }
     // room names, and the design days of the load report (loads.js checks their values when it uses them)
+    // (a tag holds a room's name, its use where it has one of its own, or both)
     out.roomTags = (Array.isArray(s.roomTags) ? s.roomTags : []).slice(0, 200)
-      .filter((t) => t && Number.isFinite(+t.x) && Number.isFinite(+t.y) && typeof t.name === 'string' && t.name.trim())
-      .map((t) => ({ x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: t.name.trim().slice(0, 24) }));
+      .filter((t) => t && Number.isFinite(+t.x) && Number.isFinite(+t.y))
+      .map((t) => { const o = { x: num(t.x, 0, 0, W), y: num(t.y, 0, 0, H), name: typeof t.name === 'string' ? t.name.trim().slice(0, 24) : '' }, u = cleanRoomUse(t.use); if (u) o.use = u; return o; })
+      .filter((t) => t.name || t.use);
     {
       // the place of a blueprint picture (the picture itself is kept by the app)
       const b = s.blueprint;
@@ -2808,7 +2827,7 @@
 
   return {
     SIM_DT, MATERIALS, GLAZING, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
-    newScene, sceneW, sceneH, roomName, nameRoom, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
+    newScene, sceneW, sceneH, roomName, nameRoom, roomUse, setRoomUse, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, econOf, supplySetting, boxTargets, boxUnits, redo, SAT_USUAL, GAS, burnsGas, makeupGas, gasUse, hoodArea, openShare, curtainDoor, DOCK, openingLabel, OPENING_TOOLS, heatMost, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,
     applyEnv, rasterize, resetState, createSim, normalize, setDetail, convertGrid,

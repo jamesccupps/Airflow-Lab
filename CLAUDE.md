@@ -155,6 +155,19 @@ known limit. This file is what to keep in mind when changing or publishing it.
   carry every key of `design` (it once dropped the gas price): a new setting there goes into `normalize`, `cleanDesign`,
   `differences` in `compare.js`, and a check that it survives saving. These settings are in the loads and the year
   only: the moving air knows nothing of them. Checks: group L17.
+- A room can have a use of its own. It is kept on the room's tag in `scene.roomTags`, beside its name: `{ x, y, name, use }`
+  with `use = { kind, people, lights, plugs }` (`S.roomUse`, `S.setRoomUse`; a tag may have a use and no name, and
+  `nameRoom` keeps the use). `kind` is a key of `Loads.USE` (`drawn`: only what is drawn in the room); the figures are
+  null for the usual ones. `Loads.inside` puts the rooms into groups: `base` (the rooms that go by the building's
+  `design.use`) and one for each use of their own with the same kind and figures (`groups`), each with one whole-people
+  count for its floor; `rooms[i]` is room i's share. Its top-level `count`, `people`, `lights`, `plugs` are all of the
+  groups together, while `kind`, `density`, `lightsBy`, `plugsBy`, `own` describe the building's setting. What is drawn
+  is left out (`drawn: 'skip'`) only in rooms counted by the floor area (`over`, `kept`). `Loads.ventilation` gives a
+  room with such a use the ventilation figures of that use (`USE[kind].vent`, a key of `VENT`; `uses`, `rooms[i]`), but
+  only while the building's ventilation is by people and floor; its `area`, `people`, `baseFlow` are then for the rest
+  of the floor and `flow` is all of it. The hours are the building's. Page: the table `#useRooms` in `loadsInto`
+  (`data-k` `roomuse`, `roompeople`, `roomlights`, `roomplugs`, each with `data-room`) and "Used as" in the room's
+  panel; `roomUseOptions`. Checks: group L18.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

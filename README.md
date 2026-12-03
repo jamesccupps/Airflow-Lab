@@ -190,6 +190,11 @@ reading; the **Guide** button explains the rest.
   each 1,000 sq ft and so many watts of lights and plugs per sq ft, shared out
   to the rooms and counted in the summer loads. The figures to begin with are
   usual ones and any of them can be typed over.
+- **A use for each room.** Offices beside a warehouse floor: give a room a use
+  of its own (in the table of rooms in the Loads window, or in the room's own
+  panel) and it has the people, lights and plugs of that use for its own
+  floor, and its ventilation air. Rooms with the same use share one head
+  count, and the room's figures can be typed over too.
 - **The hours the building is occupied.** Choose them (offices on weekdays,
   shops every day, a home that is empty on weekdays, or hours you set) and the
   year counts the people only while they are there, with a share of the lights
@@ -250,7 +255,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-529 checks run on every change (`npm test`), among them the energy books of a
+543 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
