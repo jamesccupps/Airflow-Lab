@@ -1764,5 +1764,225 @@ console.log('L21. a ceiling height for each room');
       ab.length === 1 && /^Shop, ceiling height: as the building → /.test(ab[0]) && ba.length === 1 && / → as the building$/.test(ba[0]) && lines(b, b).length === 0, ab.concat(ba).join(' | '));
   }
 }
+console.log('L22. a wall and a ceiling by their layers, a floor by its R-value, a door by its kind');
+{
+  const Report = require(path.join(__dirname, '..', 'js', 'report.js')), Cmp = require(path.join(__dirname, '..', 'js', 'compare.js')), S3 = require(path.join(__dirname, '..', 'js', 'scene3.js'));
+  // The two rooms of these checks: room A (4.8 by 3.8 m inside, 13.4 m of outside wall) and room B (3.8 by 3.8 m,
+  // 11.4 m), 2.5 m high, walls of 2x4 studs (R 2.0). `more` changes the layout before it is cleaned; `own` gives
+  // rooms a ceiling or a floor of their own.
+  const mk = (env, more, own) => {
+    const scene = build(env || {}, more), sim0 = S.createSim(scene);
+    if (own) own(scene, sim0);
+    return { scene, sim: own ? S.createSim(scene) : sim0 };
+  };
+  const LF = S.LABEL_FILMS, Uc = (r) => 1 / (r + film2), US = (r) => r * 5.678;
+  const M = S.LAYER_MATS, WOOD = 0.115;
+  // a 2x6 wall: siding, sheathing, batts between studs 16 in apart, drywall
+  const X6 = () => S.layersFor('insulated'), X4 = () => S.layersFor('stud2x4');
+  const series6 = M.vinyl.rsi + 0.0111 / M.osb.k + 0.0127 / M.drywall.k, fill6 = 0.1397 / M.batt.k, wood6 = 0.1397 / WOOD;
+  const r6 = 1 / (0.75 / (LF + series6 + fill6) + 0.25 / (LF + series6 + wood6)) - LF;
+
+  // --- the sum of the layers ---
+  {
+    const got = S.layersR(X6()), cap6 = M.vinyl.cap + 550 * 1300 * 0.0111 + 0.75 * 14 * 840 * 0.1397 + 0.25 * 510 * 1380 * 0.1397 + 800 * 1090 * 0.0127;
+    check('a wall of layers, by hand: the heat takes the way through the batts and the way through the studs side by side, each through every layer and the air films; the wall stores what its layers hold',
+      near(got.r, r6, 1e-12) && near(got.cap, cap6, 1e-12) && near(got.t, 0.012 + 0.0111 + 0.1397 + 0.0127, 1e-12) && got.parts.length === 4 && near(got.parts[2].r, fill6, 1e-12),
+      `R ${got.r.toFixed(3)} m2K/W (R-${US(got.r).toFixed(1)}); the batts alone are R-${US(fill6).toFixed(1)}, the way through a stud R-${US(wood6).toFixed(1)}`);
+    const got4 = S.layersR(X4());
+    check('the usual build-up of a 2x6 wall and of a 2x4 wall come to what the list has for them, within 5%', near(got.r, S.MATERIALS.insulated.rsi, 0.05) && near(got4.r, S.MATERIALS.stud2x4.rsi, 0.05),
+      `2x6: R-${US(got.r).toFixed(1)} against the list's R-${US(S.MATERIALS.insulated.rsi).toFixed(1)}; 2x4: R-${US(got4.r).toFixed(1)} against R-${US(S.MATERIALS.stud2x4.rsi).toFixed(1)}`);
+    // steel studs: batts of R-13 and R-19 on the label (so thick), at 16 and 24 in
+    const tOf = (R) => R * 0.1761 * M.batt.k, steel = (R, fr) => US(S.layersR([{ m: 'batt', t: tOf(R), fr }]).r);
+    const s = [steel(13, 'steel16'), steel(19, 'steel16'), steel(13, 'steel24'), steel(19, 'steel24')];
+    check('batts between steel studs are worth what ASHRAE 90.1 lists, within 3%: R-13 is R-6.0 and R-19 is R-7.1 at 16 in apart, R-7.2 and R-8.6 at 24 in',
+      near(s[0], 6.0, 0.03) && near(s[1], 7.1, 0.03) && near(s[2], 7.2, 0.03) && near(s[3], 8.6, 0.03), s.map((v) => 'R-' + v.toFixed(2)).join(', '));
+    const one = S.layersR([{ m: 'brick', t: 0.2 }]), three = S.layersR([{ m: 'brick', t: 0.0921 }, { m: 'air', t: 0.0191 }, { m: 'block', t: 0.2032 }]);
+    check('layers with no framing simply add up: a layer of brick is its thickness over its conductivity, to the last bit', one.r === 0.2 / S.MATERIALS.brick.k && one.cap === S.MATERIALS.brick.rho * S.MATERIALS.brick.cp * 0.2
+      && near(three.r, 0.0921 / 0.72 + 0.17 + 0.2032 / 0.8, 1e-12), `brick, an air space and block: R ${three.r.toFixed(3)} m2K/W`);
+    // two framed layers (a double-stud wall): four ways through
+    const two = S.layersR([{ m: 'batt', t: 0.0889, fr: 'studs16' }, { m: 'batt', t: 0.0889, fr: 'studs24' }]), f = 0.0889 / M.batt.k, w = 0.0889 / WOOD;
+    const hand2 = 1 / (0.75 * 0.78 / (LF + 2 * f) + 0.75 * 0.22 / (LF + f + w) + 0.25 * 0.78 / (LF + w + f) + 0.25 * 0.22 / (LF + 2 * w)) - LF;
+    check('two framed layers: every way through them (batts or wood in each) counts by its share of the wall', near(two.r, hand2, 1e-12), `R ${two.r.toFixed(3)} m2K/W`);
+    const plus = S.layersR([X6()[0], { m: 'xps', t: 0.0254 }].concat(X6().slice(1)));
+    check('an inch of foam board outside the studs adds its own R-5 and a little more, since it covers the studs too', plus.r - got.r > 0.0254 / M.xps.k && plus.r - got.r < 1.25 * 0.0254 / M.xps.k,
+      `R-${US(got.r).toFixed(1)} becomes R-${US(plus.r).toFixed(1)}: ${US(plus.r - got.r).toFixed(2)} more for a board of R-${US(0.0254 / M.xps.k).toFixed(2)}`);
+    // what is kept of a list that is typed or read from a file
+    const junk = S.cleanLayers([{ m: 'batt', t: 0.1, fr: 'studs16' }, { m: 'drywall', t: 0.0127, fr: 'studs16' }, { m: 'unobtainium', t: 0.1 }, null, { m: 'osb', t: 99 }, { m: 'osb', t: -1 }, { m: 'brick', t: 'thick' }, { m: 'batt', t: 0.1, fr: 'nails' }]);
+    const many = S.cleanLayers(new Array(20).fill({ m: 'drywall', t: 0.0127 }));
+    check('a list of layers is cleaned: what is not a material is dropped, a thickness is brought into range (or is the usual one), framing stays only with a filling, and there are eight layers at most',
+      junk.length === 6 && junk[0].fr === 'studs16' && junk[1].fr === undefined && junk[2].t === S.LAYER_T[1] && junk[3].t === M.osb.t && junk[4].t === M.brick.t && junk[5].fr === undefined
+      && many.length === S.LAYERS_MOST && S.cleanLayers([]) === null && S.cleanLayers('walls') === null && S.cleanLayers([{ m: 'nothing' }]) === null, JSON.stringify(junk));
+    check('layers in words, in inches and in millimetres',
+      S.layersText(X6(), true) === 'Vinyl or aluminium siding; Plywood, OSB or boards, 7/16 in; Batts: fiberglass or mineral wool, 5 1/2 in, between wood studs, 16 in (400 mm) apart; Drywall, 1/2 in'
+      && S.layersText(X6(), false) === 'Vinyl or aluminium siding; Plywood, OSB or boards, 11 mm; Batts: fiberglass or mineral wool, 140 mm, between wood studs, 16 in (400 mm) apart; Drywall, 13 mm'
+      && S.thinLen(0.2032, true) === '8 in' && S.thinLen(0.0921, true) === '3 5/8 in' && S.thinLen(0.001, true) === '1/16 in' && S.thinLen(0.006, false) === '6 mm', S.layersText(X6(), true));
+  }
+
+  // --- a wall by its layers ---
+  {
+    const s = S.newScene('plan'), w = S.addWall(s, 2, 2, 7, 2, 'stud2x4', 0.2, X6()), w2 = S.addWall(s, 2, 6, 7, 6, 'stud2x4', 0.2, 3.7);
+    const both = S.normalize(Object.assign(JSON.parse(JSON.stringify(s)), { walls: [Object.assign({}, w, { r: 5 }), Object.assign({}, w2, { layers: [{ m: 'cheese' }] }), Object.assign({}, w2, { layers: 'yes', r: undefined })] }));
+    check('a wall keeps its layers, and goes by them: its R-value and the heat it stores are theirs; a saved layout keeps them, a typed R-value beside them is dropped, and layers that are junk leave the wall as it was',
+      w.layers.length === 4 && w.r === undefined && S.wallR(w) === S.layersR(X6()).r && S.wallCap(w) === S.layersR(X6()).cap && w2.r === 3.7 && w2.layers === undefined && S.wallCap(w2) === S.MATERIALS.stud2x4.cap
+      && JSON.stringify(both.walls[0].layers) === JSON.stringify(X6()) && both.walls[0].r === undefined && both.walls[1].layers === undefined && both.walls[1].r === 3.7 && both.walls[2].layers === undefined && S.wallR(both.walls[2]) === 2.0,
+      `R ${S.wallR(w).toFixed(3)} m2K/W, ${Math.round(S.wallCap(w) / 1000)} kJ/m2K`);
+    check('a build-up is drawn as its outermost layer says: brick outside is a brick wall, siding a stud wall',
+      S.layersLook([{ m: 'brick', t: 0.09 }, { m: 'air', t: 0.02 }].concat(X6().slice(1))) === 'brick' && S.layersLook(X6()) === 'insulated' && S.layersLook([{ m: 'osb', t: 0.01 }]) === 'insulated' && S.layersLook(S.layersFor('concrete', 0.2)) === 'concrete');
+    // every wall of the two rooms built up this way
+    const all = (sc) => { for (const x of sc.walls) x.layers = X6(); };
+    const m = mk({}, all), base = mk({}), rep = Loads.report(m.scene, m.sim, { heat: WINTER }), rep0 = Loads.report(base.scene, base.sim, { heat: WINTER });
+    const hand = (13.4 + 11.4) * 2.5 * dT / (film2 + r6);
+    check('the loads report: the outside walls lose their area x the difference, over the R-value of their layers and two still-air films; nothing else changes',
+      near(rep.heat.walls, hand, 0.005) && near(rep.heat.walls / rep0.heat.walls, (film2 + 2.0) / (film2 + r6), 1e-9) && rep.heat.ceiling === rep0.heat.ceiling && rep.heat.floor === rep0.heat.floor && rep.heat.leaks === rep0.heat.leaks,
+      `${rep.heat.walls.toFixed(0)} W through the walls (by hand ${hand.toFixed(0)}; ${rep0.heat.walls.toFixed(0)} W as 2x4 walls from the list)`);
+    // flat air: what a cell of the wall conducts and stores
+    const wallCell = base.sim.cellAt(1.95, 2.75), drawn = 2 * S.rasterHalf(0.2, base.scene.dx);
+    check('flat air: a cell of the wall conducts by the R-value of its layers and stores what they hold',
+      base.sim.solid[wallCell] === 1 && near(m.sim.kCond[wallCell], drawn / r6, 1e-6) && near(m.sim.rhoCp[wallCell], S.layersR(X6()).cap / drawn, 1e-6) && near(base.sim.kCond[wallCell], drawn / 2.0, 1e-6),
+      `${m.sim.kCond[wallCell].toFixed(4)} W/m.K (${base.sim.kCond[wallCell].toFixed(4)} as the wall from the list), ${Math.round(m.sim.rhoCp[wallCell] / 1000)} kJ/m3K`);
+    // one layer of brick as thick as the wall is drawn: the brick wall of the list
+    const brick = mk({}, (sc) => { for (const x of sc.walls) x.mat = 'brick'; }), lay = mk({}, (sc) => { for (const x of sc.walls) { x.mat = 'brick'; x.layers = [{ m: 'brick', t: x.t }]; } });
+    let same = true;
+    for (let c = 0; c < brick.sim.n && same; c++) same = brick.sim.kCond[c] === lay.sim.kCond[c] && brick.sim.rhoCp[c] === lay.sim.rhoCp[c] && brick.sim.tag[c] === lay.sim.tag[c] && brick.sim.absorb[c] === lay.sim.absorb[c];
+    const rb = Loads.report(brick.scene, brick.sim, { heat: WINTER }), rl = Loads.report(lay.scene, lay.sim, { heat: WINTER });
+    check('a wall of one layer of brick, as thick as it is drawn, is the brick wall of the list: every cell of the moving air the same to the last bit, and the report the same', same && rl.heat.total === rb.heat.total && rl.heat.walls === rb.heat.walls);
+    // 3D air: each face of wall trades heat through half the wall and a still-air film
+    const sumG = (set) => { const x = mk({}, set), air = S3.create3(x.scene, x.sim); let t = 0; for (let k = 0; k < air.wallN; k++) t += air.wallGa[k]; return t; };
+    const G0 = sumG(), GL = sumG((sc, a) => { a[3].layers = X6(); }), GR = sumG((sc, a) => { a[3].r = r6; });
+    check('3D air: the faces of a wall built up from layers trade heat as those of a wall with that R-value typed', GL < G0 && near(GL, GR, 1e-12), `${GL.toFixed(3)} W/K over all the faces (${G0.toFixed(3)} as drawn from the list)`);
+    // in words
+    const one = mk({}, (sc, a) => { a[3].layers = X6(); a[3].mat = 'insulated'; }), made = Report.constructions(one.scene, one.sim, {}, true), row = made.walls.find((x) => x.layers), rest = made.walls.find((x) => !x.layers);
+    check('the report to print lists the wall of layers as a kind of its own, with its layers in words, its R-value, its length and its outside area',
+      made.walls.length === 2 && /^Layers, from the outside in: Vinyl or aluminium siding; .*5 1\/2 in, between wood studs, 16 in \(400 mm\) apart; Drywall, 1\/2 in$/.test(row.what) && near(row.rsi, r6, 1e-12) && !row.typed && near(row.length, 4, 1e-9) && near(row.outside, 3.8 * 2.5, 0.02) && near(rest.length, 30, 1e-9),
+      row.what);
+    const lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text), thicker = mk({}, (sc, a) => { a[3].layers = X6(); a[3].layers[2].t = 0.184; a[3].mat = 'insulated'; });
+    const d1 = lines(base, one), d2 = lines(one, thicker), d3 = lines(one, base);
+    check('what is different between two versions says a wall is built up another way and what it went from and to; the same layers say nothing',
+      d1.length === 1 && d1[0] === `1 wall, built up another way: R 2.00 m²K/W → layers of R ${r6.toFixed(2)} m²K/W` && d2.length === 1 && /^1 wall, built up another way: layers of R 2\.\d\d m²K\/W → layers of R 3\.\d\d m²K\/W$/.test(d2[0])
+      && d3.length === 1 && /layers of R .* → R 2\.00 m²K\/W$/.test(d3[0]) && lines(one, one).length === 0, d1.concat(d2).join(' | '));
+  }
+
+  // --- a ceiling by its layers ---
+  {
+    const LAY = () => [{ m: 'batt', t: 0.1397, fr: 'joists24' }, { m: 'drywall', t: 0.0127 }], d = 0.0127 / M.drywall.k;
+    const rc = 1 / (0.93 / (LF + d + fill6) + 0.07 / (LF + d + wood6)) - LF;
+    const m = mk({ ceiling: 'layers', ceilingLayers: LAY() }), rep = Loads.report(m.scene, m.sim, { heat: WINTER }), usual = mk({ ceiling: 'layers' }), junk = mk({ ceiling: 'layers', ceilingLayers: [{ m: 'cheese' }] });
+    check('the building\'s ceiling by its layers: joists take a smaller share of it than studs do of a wall; the report loses its area x the difference, over that R-value and two still-air films',
+      near(S.ceilingRsi(m.scene.env), rc, 1e-12) && near(rep.rooms[0].heat.ceiling, areaA * dT * Uc(rc), 0.002) && near(rep.rooms[1].heat.ceiling, areaB * dT * Uc(rc), 0.002),
+      `R ${rc.toFixed(3)} m2K/W (R-${US(rc).toFixed(1)}); room A's ceiling ${rep.rooms[0].heat.ceiling.toFixed(1)} W (by hand ${(areaA * dT * Uc(rc)).toFixed(1)})`);
+    const r38 = S.layersR(S.ceilingLayersFor('r38')).r;
+    check('with no layers yet, or junk for layers, it is the usual build-up of an R-38 ceiling, which comes to what the list has within 3%; a ceiling of another kind keeps no layers',
+      JSON.stringify(usual.scene.env.ceilingLayers) === JSON.stringify(S.ceilingLayersFor('r38')) && JSON.stringify(junk.scene.env.ceilingLayers) === JSON.stringify(S.ceilingLayersFor('r38')) && near(r38, S.CEILINGS.r38.rsi, 0.03)
+      && near(S.layersR(S.ceilingLayersFor('r19')).r, S.CEILINGS.r19.rsi, 0.03) && mk({ ceiling: 'r19', ceilingLayers: LAY() }).scene.env.ceilingLayers === undefined,
+      `R-${US(r38).toFixed(1)} against the list's R-${US(S.CEILINGS.r38.rsi).toFixed(1)}`);
+    // a room's own
+    const own = mk({}, null, (scene, sim) => { S.nameRoom(scene, sim, 0, 'Shop'); S.setRoomShell(scene, sim, 0, { ceiling: 'layers', ceilingLayers: LAY() }); }), sh = S.roomShells(own.scene, own.sim);
+    const again = S.normalize(JSON.parse(JSON.stringify(own.scene))), side = S.normalize(Object.assign(JSON.parse(JSON.stringify(own.scene)), { mode: 'section' }));
+    const cA = own.sim.cellAt(4.5, 4), cB = own.sim.cellAt(9, 4);
+    check('a room\'s own ceiling by its layers is kept on its tag; the other room has the building\'s; a saved layout keeps it and a side view has none; flat air passes heat up through each by its own',
+      near(sh.ceil[0], rc, 1e-12) && sh.ceil[1] === S.CEILINGS.r19.rsi && sh.ownCeil === 1 && JSON.stringify(again.roomTags[0].ceilingLayers) === JSON.stringify(LAY()) && again.roomTags[0].ceiling === 'layers' && !side.roomTags.some((t) => t.ceiling)
+      && near(own.sim.topH[cA] * own.sim.depth, Uc(rc), 1e-5) && near(own.sim.topH[cB] * own.sim.depth, Uc(3.3), 1e-5), JSON.stringify(again.roomTags[0]));
+    S.setRoomShell(own.scene, own.sim, 0, { ceiling: 'r38' });
+    check('given a ceiling from the list again, the room keeps no layers', own.scene.roomTags[0].ceiling === 'r38' && own.scene.roomTags[0].ceilingLayers === undefined);
+    const facts = (x, us) => Report.constructions(x.scene, x.sim, {}, us).facts, get = (f, k) => (f.find((x) => x[0] === k) || [])[1];
+    const lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text), base = mk({}), more = mk({ ceiling: 'layers', ceilingLayers: [{ m: 'cellulose', t: 0.3 }].concat(LAY()) });
+    const d1 = lines(base, m), d2 = lines(m, more);
+    check('in words: the report to print says what the ceiling\'s layers come to and what they are; two versions say what the ceiling went from and to, also when only its layers changed',
+      get(facts(m, true), 'Ceiling') === 'R-' + Math.round(US(rc)) + ', from its layers: Batts: fiberglass or mineral wool, 5 1/2 in, between wood joists or trusses, 24 in (600 mm) apart; Drywall, 1/2 in'
+      && d1.length === 1 && d1[0] === `Ceiling: R-19 insulation → R ${rc.toFixed(2)} m²K/W, from its layers: Batts: fiberglass or mineral wool, 140 mm, between wood joists or trusses, 24 in (600 mm) apart; Drywall, 13 mm`
+      && d2.length === 1 && /^Ceiling: R 3\.\d\d m²K\/W, from its layers: Batts.* → R 1\d\.\d\d m²K\/W, from its layers: Blown cellulose/.test(d2[0]) && lines(m, m).length === 0, get(facts(m, true), 'Ceiling'));
+  }
+
+  // --- a floor by its R-value ---
+  {
+    const CR = S.FLOORS.crawl, u0 = 1 / (CR.rsi + film2), shareOf = (r, b) => 1 - (1 - b.share) * Math.sqrt((1 / (r + film2)) / (1 / (b.rsi + film2)));
+    const f19 = S.floorOf({ floor: 'crawl', floorR: 3.3 }), f19b = S.floorOf({ floor: 'crawl19', floorR: 3.3 }), f30 = S.floorOf({ floor: 'crawl', floorR: 5.3 }), bs = S.floorOf({ floor: 'basement', floorR: 3.3 });
+    check('a floor over a crawl space by its R-value: the space under a better floor sits nearer to outdoors, by the square root of what the floor passes; R-19 typed loses what the list\'s R-19 floor does, within 0.5%',
+      near(f19.share, shareOf(3.3, CR), 1e-12) && f19.rsi === 3.3 && f19.air === CR.air && f19.typed && near(S.floorU(f19), S.floorU(S.FLOORS.crawl19), 0.005) && f19b.share === f19.share && f19b.rsi === 3.3
+      && near(f30.share, shareOf(5.3, CR), 1e-12) && f30.share > f19.share && S.floorU(f30) < S.floorU(f19) && near(bs.share, shareOf(3.3, S.FLOORS.basement), 1e-12) && u0 > 0,
+      `R-19 typed: ${(S.floorU(f19) * 1000).toFixed(1)} mW/m2K to outdoors, the space under it ${(f19.share * 100).toFixed(1)}% of the way there (the list's: ${(S.floorU(S.FLOORS.crawl19) * 1000).toFixed(1)}, 90%); R-30: ${(S.floorU(f30) * 1000).toFixed(1)}`);
+    check('the same floor is the same thing every time it is asked for; with nothing typed it is the list\'s; a slab or a heated room below takes no R-value',
+      S.floorOf({ floor: 'crawl', floorR: 3.3 }) === f19 && f19 !== f30 && S.floorOf({ floor: 'crawl' }) === CR && S.floorOf({ floor: 'crawl', floorR: 'thick' }) === CR && S.floorOf({ floor: 'slab', floorR: 3.3 }) === S.FLOORS.slab
+      && S.floorOf({ floor: 'none', floorR: 3.3 }) === S.FLOORS.none && S.floorOf({}) === S.FLOORS.none && S.floorOf({ floor: 'crawl', floorR: 99 }).rsi === S.TYPED.floorR[1]);
+    // the building's floor at R-30 (5.3 m2.K/W), in the report
+    const m = mk({ floorR: 5.3 }), base = mk({}), rep = Loads.report(m.scene, m.sim, { heat: WINTER }), rep0 = Loads.report(base.scene, base.sim, { heat: WINTER });
+    const sh30 = shareOf(5.3, CR), handFloor = (areaA + areaB) * dT * sh30 / (5.3 + film2), via = (sh) => 1 - CR.air * (1 - sh);
+    check('the loads report: the floor loses its area x the difference x that share, over the typed R-value and two still-air films; the leak air that comes up through the floor is colder with the space under it',
+      near(rep.heat.floor, handFloor, 0.002) && rep.heat.floor < 0.2 * rep0.heat.floor && near(rep.heat.leaks / rep0.heat.leaks, via(sh30) / via(CR.share), 1e-9) && rep.heat.walls === rep0.heat.walls && rep.heat.ceiling === rep0.heat.ceiling,
+      `${rep.heat.floor.toFixed(0)} W down through the floor (by hand ${handFloor.toFixed(0)}; ${rep0.heat.floor.toFixed(0)} W not insulated); the leaks ${rep.heat.leaks.toFixed(0)} W (${rep0.heat.leaks.toFixed(0)})`);
+    const slab = S.normalize(Object.assign(JSON.parse(JSON.stringify(m.scene)), { env: Object.assign({}, m.scene.env, { floor: 'slab' }) }));
+    check('a saved layout keeps the typed R-value with a crawl space, and drops it with a slab', S.normalize(JSON.parse(JSON.stringify(m.scene))).env.floorR === 5.3 && slab.env.floorR === undefined && m.scene.env.floorR === 5.3);
+    // a room's own: room B over an unheated basement with an R-19 floor
+    const own = mk({}, null, (scene, sim) => { S.nameRoom(scene, sim, 1, 'Office'); S.setRoomShell(scene, sim, 1, { floor: 'basement', floorR: 3.3 }); }), sh = S.roomShells(own.scene, own.sim), sim = own.sim, cell = sim.dx * sim.dx * sim.depth;
+    let downB = 0; for (const c of sim.rooms[1]) downB += sim.botH[c] * cell;
+    const ro = Loads.report(own.scene, own.sim, { heat: WINTER }), again = S.normalize(JSON.parse(JSON.stringify(own.scene)));
+    check('a room\'s own floor by its R-value is kept on its tag; the other room has the building\'s; the report and the flat air take the room\'s floor by it; a saved layout keeps it',
+      sh.floor[1] === bs && sh.floor[0] === CR && sh.ownFloor === 1 && own.scene.roomTags[0].floorR === 3.3 && near(ro.rooms[1].heat.floor, areaB * dT * S.floorU(bs), 0.002) && near(downB, S.floorU(bs) * areaB, 0.01)
+      && ro.rooms[0].heat.floor === rep0.rooms[0].heat.floor && again.roomTags[0].floorR === 3.3 && again.roomTags[0].floor === 'basement',
+      `room B's floor ${ro.rooms[1].heat.floor.toFixed(1)} W (by hand ${(areaB * dT * S.floorU(bs)).toFixed(1)}); the flat air passes ${downB.toFixed(2)} W/K down (${(S.floorU(bs) * areaB).toFixed(2)})`);
+    S.setRoomShell(own.scene, own.sim, 1, { floor: 'slab', floorR: 3.3 });
+    const facts = (x, us) => Report.constructions(x.scene, x.sim, {}, us).facts, get = (f, k) => (f.find((x) => x[0] === k) || [])[1], lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text);
+    const d1 = lines(base, m), d2 = lines(m, mk({ floorR: 3.3 }));
+    check('given a slab the room keeps no R-value; in words: the report to print and two versions say the floor\'s typed R-value',
+      own.scene.roomTags[0].floor === 'slab' && own.scene.roomTags[0].floorR === undefined && get(facts(m, true), 'Under the floor') === 'Crawl space, floor of R-30 (typed), over dry or covered ground'
+      && d1.length === 1 && d1[0] === 'Under the floor: Crawl space, floor not insulated → Crawl space, floor of R 5.30 m²K/W (typed)' && d2.length === 1 && d2[0] === 'Under the floor: Crawl space, floor of R 5.30 m²K/W (typed) → Crawl space, floor of R 3.30 m²K/W (typed)' && lines(m, m).length === 0,
+      get(facts(m, true), 'Under the floor') + ' | ' + d1.concat(d2).join(' | '));
+  }
+
+  // --- a door by its kind ---
+  {
+    const door0 = (sc) => sc.openings.find((o) => o.kind === 'door'), as = (kind, dock) => (sc, a, b) => { openings(sc, a, b); const o = door0(sc); if (dock) o.dock = true; if (kind) o.door = kind; };
+    const D = S.DOORS, Ud = (c) => 1 / (film2 + 1 / c);
+    const kept = (kind, dock) => { const o = door0(mk({}, as(kind, dock)).scene); return [o.door, !!o.dock]; };
+    const s = S.newScene('plan'), w = S.addWall(s, 2, 2, 7, 2, 'stud2x4', 0.2), copy = S.addOpening(s, w, 2.5, 0.9, 'door', false, 'double', { door: 'steel' }), copy2 = S.addOpening(s, w, 4, 0.9, 'door', false, 'double', { door: 'overBare', dock: true }), copy3 = S.addOpening(s, w, 1, 0.9, 'door', false, 'double', { door: 'overBare' });
+    check('a door goes by its kind: without one a hinged door is solid wood and a dock door insulated sections, as before; the kinds of the two sorts do not mix; a saved layout keeps a kind that fits and drops one that does not',
+      S.doorOf({}) === D.wood && S.doorOf({ dock: true }) === D.over && S.doorOf({ door: 'steel' }) === D.steel && S.doorOf({ door: 'steel', dock: true }) === D.over && S.doorOf({ door: 'overBare' }) === D.wood && S.doorOf({ door: 'overBare', dock: true }) === D.overBare
+      && S.doorOf({ door: 'toString' }) === D.wood && D.wood.c === S.DOOR.c && D.over.c === S.DOCK.c
+      && kept('steel')[0] === 'steel' && kept('steel', true)[0] === undefined && kept('steel', true)[1] === true && kept('overBare')[0] === undefined && kept('overGlass', true)[0] === 'overGlass' && kept('revolving')[0] === undefined
+      && copy.door === 'steel' && copy2.door === 'overBare' && copy2.dock === true && copy3.door === undefined);
+    // the report: a 0.9 m by 2.03 m door in room B's east wall
+    const rep = (kind, dock, design) => { const m = mk({}, as(kind, dock)); return Loads.report(m.scene, m.sim, design || { heat: WINTER }); };
+    const wood = rep(), steel = rep('steel'), glassD = rep('glass'), bare = rep('overBare', true), dockH = Math.min(S.DOCK.z1, 2.5 - 0.15);
+    check('the loads report: a shut door loses its area x the difference, over what its kind passes and two still-air films',
+      near(wood.rooms[1].heat.doors, Udoor * door * dT, 0.002) && near(steel.rooms[1].heat.doors, Ud(D.steel.c) * door * dT, 0.002) && near(glassD.rooms[1].heat.doors, Ud(D.glass.c) * door * dT, 0.002)
+      && near(bare.rooms[1].heat.doors, Ud(D.overBare.c) * 0.9 * dockH * dT, 0.002) && steel.rooms[1].heat.walls === wood.rooms[1].heat.walls && steel.rooms[1].heat.windows === wood.rooms[1].heat.windows,
+      `solid wood ${wood.rooms[1].heat.doors.toFixed(1)} W, insulated steel ${steel.rooms[1].heat.doors.toFixed(1)} W (by hand ${(Ud(D.steel.c) * door * dT).toFixed(1)}), glass ${glassD.rooms[1].heat.doors.toFixed(1)} W, a bare steel dock door ${bare.rooms[1].heat.doors.toFixed(1)} W`);
+    // summer, the sun in the east
+    const SUMMER = { tout: 35, tin: 24, rhOut: 50, rhIn: 50, wind: 0, sun: 800, sunFrom: 'E', sunHeight: 30 }, I = 800 * Math.cos(Math.PI / 6);
+    const cw = rep(null, false, { cool: SUMMER }).rooms[1].cool, cg = rep('glass', false, { cool: SUMMER }).rooms[1].cool, cl = rep('glassLowe', false, { cool: SUMMER }).rooms[1].cool;
+    check('a glass door lets the sun in as a window does: its share of the sun on it; a wood door passes on only what its sun-warmed face does not lose to the outdoor air',
+      cw.sunGlass === 0 && near(cg.sunGlass, D.glass.sun * door * I, 0.002) && near(cl.sunGlass, D.glassLowe.sun * door * I, 0.002) && near(cw.sunWalls - cg.sunWalls, Udoor * door * 0.6 * I / FILM_STILL, 0.002),
+      `${cg.sunGlass.toFixed(0)} W of sun through the glass door (by hand ${(D.glass.sun * door * I).toFixed(0)}), ${cl.sunGlass.toFixed(0)} W with low-e glass; the wood door passes on ${(cw.sunWalls - cg.sunWalls).toFixed(1)} W`);
+    // the year's sums go by the same shell
+    {
+      const m = mk({ mass: 'medium' }, as('glass')), r = Loads.report(m.scene, m.sim, {}), sh = Loads.shell(m.scene, m.sim, {}), Dn = r.design;
+      const dTh = Dn.heat.tin - Dn.heat.tout, dTc = Dn.cool.tout - Dn.cool.tin, Lh = Loads.shellLoss(sh, dTh, Dn.heat.wind), Lc = Loads.shellLoss(sh, dTc, Dn.cool.wind), sun = Loads.shellSun(sh, Dn.cool.sun, S.COMPASS[Dn.cool.sunFrom], Dn.cool.sunHeight, 0, Dn.cool.wind);
+      check('the shell the year\'s sums use has the door by its kind, and a glass door as glass: it gives the report\'s own winter loss and summer gain',
+        near(Lh.total * dTh, r.heat.total, 1e-9) && near(Lc.total * dTc + sun + sh.people + sh.equipment, r.cool.total, 1e-9) && sh.faces.some((f) => f.glass === D.glass.sun && near(f.area, door, 0.002) && f.takes === 0));
+    }
+    // the moving air
+    const mw = mk({}, as()), ms = mk({}, as('steel')), mg = mk({}, as('glass')), doorCell = mw.sim.cellAt(10.95, 4.0), other = mw.sim.cellAt(4.05, 1.95);
+    check('flat air: a shut door conducts and stores by its kind, and a glass door lets the sun by',
+      mw.sim.solid[doorCell] === 1 && S.TAGS[mw.sim.tag[doorCell]] === 'Door' && near(ms.sim.kCond[doorCell] / mw.sim.kCond[doorCell], D.steel.c / D.wood.c, 1e-6) && near(ms.sim.rhoCp[doorCell], D.steel.rhoCp, 1e-6)
+      && mw.sim.trans[doorCell] === 0 && ms.sim.trans[doorCell] === 0 && near(mg.sim.trans[doorCell], D.glass.sun, 1e-6) && ms.sim.kCond[other] === mw.sim.kCond[other],
+      `insulated steel conducts ${(ms.sim.kCond[doorCell] / mw.sim.kCond[doorCell]).toFixed(3)} of what solid wood does; the glass door lets by ${mg.sim.trans[doorCell].toFixed(2)} of the sun`);
+    const air = (set) => { const x = mk({}, set); return S3.create3(x.scene, x.sim); }, sumG = (a3) => { let t = 0; for (let k = 0; k < a3.wallN; k++) t += a3.wallGa[k]; return t; };
+    const aw = air(as()), a1 = air(as('steel')), a2 = air(as('glassLowe')), ag = air(as('glass')), g = (r) => 1 / (r / 2 + 1 / FILM_STILL);
+    const hand = (g(1 / D.wood.c) - g(1 / D.steel.c)) / (g(1 / D.wood.c) - g(1 / D.glassLowe.c));
+    const sunny = (a3) => a3.sunWin.filter((q) => q.trans === D.glass.sun).length;
+    check('3D air: the faces of a shut door trade heat by its kind, and the sun comes in through the faces of a glass door and not of a wood one',
+      near((sumG(aw) - sumG(a1)) / (sumG(aw) - sumG(a2)), hand, 1e-3) && sunny(aw) === 0 && sunny(ag) > 0 && ag.sunWin.length === aw.sunWin.length + sunny(ag),
+      `insulated steel against low-e glass: ${((sumG(aw) - sumG(a1)) / (sumG(aw) - sumG(a2))).toFixed(4)} of the saving (by hand ${hand.toFixed(4)}); ${sunny(ag)} faces of glass door let the sun in`);
+    // in words
+    const made = (kind, dock, us) => { const m = mk({}, as(kind, dock)); return Report.constructions(m.scene, m.sim, {}, us).openings.find((o) => o.kind === 'door'); };
+    const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * Loads.cleanDesign({}).heat.wind, Uw = (c) => 1 / (1 / hi + 1 / c + 1 / ho);
+    const p0 = made(), p1 = made('steel'), p2 = made('glass'), p3 = made('overBare', true);
+    const lines = (x, y) => Cmp.differences(x.scene, y.scene).map((l) => l.text), d1 = lines(mw, ms), d2 = lines(mk({}, as(null, true)), mk({}, as('overBare', true))), d3 = lines(mw, mk({}, as(null, true)));
+    check('in words: the report to print says the kind of a door that was chosen, with its U-factor and the sun a glass door lets in; two versions say what a door went from and to',
+      p0.what === 'Door' && p0.shgc === null && near(p0.u, Uw(D.wood.c), 1e-9) && p1.what === 'Door, insulated steel or fiberglass' && near(p1.u, Uw(D.steel.c), 1e-9) && p2.what === 'Door, glass, double pane' && p2.shgc === D.glass.sun
+      && p3.what === 'Dock door, bare steel, not insulated' && d1.length === 1 && d1[0] === '1 door: solid wood → insulated steel or fiberglass' && d2.length === 1 && d2[0] === '1 dock door: insulated sections → bare steel, not insulated'
+      && d3.length === 1 && d3[0] === '1 opening changed to another kind' && lines(ms, ms).length === 0, [p1.what, p3.what].concat(d1, d2).join(' | '));
+  }
+}
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

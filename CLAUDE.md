@@ -220,6 +220,28 @@ known limit. This file is what to keep in mind when changing or publishing it.
     once where two rooms each bring a wall on the same line); the leak air is shared out by outside wall area where
     heights differ. Views: `view3d.js` (`hAt`, `openH`, the wall's stretches), `cutview.js` (`g.hAt`, `profile`,
     `openH`), page: the room's panel (`data-k` `roomheight`). Checks: group L21.
+- A wall or a ceiling can be built up from layers: `layers` on a wall, `ceilingLayers` beside `ceiling: 'layers'` (the
+  building's `env` or a room's tag): a list of `{ m, t, fr }` from the outside in (a ceiling: top down), `m` a key of
+  `S.LAYER_MATS`, `t` metres, `fr` a key of `S.FRAMING` on a layer that can lie between framing (`fill`).
+  `S.layersR(layers)` gives `{ r, cap, t, parts }`: wood framing by the parallel-path sum (every way through the
+  framed layers, each through all the layers and the label's air films), steel studs as the filling beside a fixed
+  path (ASHRAE 90.1's effective values, within 3%), and with no wood framing the layers add up exactly (so one layer of
+  brick as thick as the wall is the brick wall of the list, to the last bit). **Ask `S.wallR(w)` and `S.wallCap(w)`
+  for a wall's R-value and stored heat, `S.ceilingRsi(o)` for a ceiling's: never the material's figures directly.**
+  A wall with layers has no typed `r`; its `mat` follows its outermost layer (`S.layersLook`) and still says how it is
+  drawn and how much sun it takes. `S.cleanLayers` cleans a list (eight layers at most).
+- A floor over a crawl space or a basement can have its R-value typed: `floorR` beside `floor` (`env` or a room's
+  tag). **Ask `S.floorOf({ floor, floorR })` for the entry the sums use, never `S.FLOORS[key]`**: it gives the list's
+  entry, or one made for that R-value (the same object each time, since floors are told apart by identity), whose
+  `share` goes by the square root of what the floor passes. A slab takes no R-value.
+- A door has a kind: `door` on the opening, a key of `S.DOORS` (the hinged ones and, with `over`, the ones for a dock
+  door; the two sorts do not mix; without one it is solid wood or insulated sections, as before, and the usual kind is
+  not written down). **Ask `S.doorOf(o)`, or `S.shutOf(o)` for what any shut opening passes (`c`, `sun`, `rhoCp`),
+  never `S.DOOR` or `S.DOCK` for a conductance.** A glass door lets the sun in (`sun`): the flat air's `trans`, the 3D
+  air's `sunWin`, the report's `sunGlass`. In the loads takeoff a piece of wall has `doors` by kind.
+- Words for constructions are shared: `S.layersText`, `S.ceilingText`, `S.floorText`, `S.thinLen` (the page, the
+  report to print and two versions side by side). Page: `layersEditor` and `floorRField` in `app.js` (`data-k`
+  `wallbuilt`, `layerN`, `layertN`, `layerfrN`, `layeradd`, `floorr`, `doorkind`). Checks: group L22.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

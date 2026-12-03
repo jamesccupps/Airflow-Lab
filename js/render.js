@@ -627,7 +627,7 @@
           if (o.kind === 'door') {
             // a closed door: the slab in its frame, with a handle
             const th = Math.max(2, Math.min(half * 0.9, 0.05 * sc));
-            ctx.fillStyle = '#b07f4e'; ctx.fillRect(a + j, -th / 2, len - 2 * j, th);
+            ctx.fillStyle = S.doorOf(o).sun ? '#9fd4ff' : '#b07f4e'; ctx.fillRect(a + j, -th / 2, len - 2 * j, th);      // (a glass door: the colour of glass)
             ctx.strokeStyle = 'rgba(60,36,14,0.8)'; ctx.lineWidth = 1; ctx.strokeRect(a + j + 0.5, -th / 2 + 0.5, len - 2 * j - 1, th - 1);
             ctx.fillStyle = '#e8d9a8'; ctx.beginPath(); ctx.arc(a + len - j - Math.max(3, len * 0.1), 0, Math.max(1, th * 0.28), 0, 7); ctx.fill();
           } else if (o.kind === 'vent') {

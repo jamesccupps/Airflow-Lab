@@ -639,7 +639,7 @@
     let left = 0;
     for (const { w, ops } of data.walls) {
       const t = thick.reduce((b, x) => (Math.abs(x - w.t * k) < Math.abs(b - w.t * k) ? x : b), thick[0]);
-      const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t, w.r);
+      const nw = S.addWall(sc, X(w.x1), Y(w.y1), X(w.x2), Y(w.y2), w.mat, t, w.layers || w.r);
       for (const o of ops) { const no = S.addOpening(sc, nw, r4(o.pos * k), r4(o.w * k), o.kind, o.open, o.glazing, o); if (o.z0 != null && o.z1 != null) { no.z0 = o.z0; no.z1 = o.z1; } if (o.dock) no.dock = true; }
       made.push({ type: 'wall', id: nw.id });
     }
@@ -758,6 +758,64 @@
     lab.append(inp, el('span', null, label)); parent.append(lab);
     return lab;
   }
+  // The layers a wall or a ceiling is built up from: a block for each, from the outside in (a ceiling: from the top
+  // down), with what it is, how thick it is, what it is worth, and the framing an insulating layer lies between.
+  // onChange(list) is given the new list. forWall: studs are offered (else joists and rafters).
+  function layersEditor(body, layers, forWall, onChange) {
+    const sum = S.layersR(layers), box = el('div', 'layers'); box.dataset.k = 'layers';
+    const tc = us() ? { unit: 'in', to: (m) => m / 0.0254, from: (v) => v * 0.0254, step: 0.25, d: 2 } : { unit: 'mm', to: (m) => m * 1000, from: (v) => v / 1000, step: 5, d: 0 };
+    const change = (edit) => { const next = layers.map((l) => Object.assign({}, l)); edit(next); const clean = S.cleanLayers(next); if (clean) onChange(clean); };
+    const lower = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+    layers.forEach((l, i) => {
+      const m = S.LAYER_MATS[l.m] || S.LAYER_MATS.drywall, row = el('div', 'layer');
+      const what = el('select', 'layer-what'); what.setAttribute('aria-label', 'Layer ' + (i + 1) + ': what it is'); what.dataset.k = 'layer' + i;
+      for (const [k, x] of Object.entries(S.LAYER_MATS)) { const op = el('option', null, x.label); op.value = k; what.append(op); }
+      what.value = l.m;
+      what.addEventListener('change', () => change((n) => { const x = S.LAYER_MATS[what.value]; n[i] = { m: what.value, t: x.t }; if (x.fill && l.fr) n[i].fr = l.fr; }));
+      const ln = el('div', 'layer-line');
+      if (m.rsi == null || m.fill) {      // (a siding, a membrane or a metal skin is what it is at any thickness)
+        const t = el('input'); t.type = 'number'; t.step = tc.step; t.min = 0; t.value = String(+tc.to(l.t).toFixed(tc.d)); t.setAttribute('aria-label', 'Layer ' + (i + 1) + ': how thick'); t.dataset.k = 'layert' + i;
+        t.addEventListener('change', () => { const v = parseFloat(t.value); if (Number.isFinite(v) && v > 0) change((n) => { n[i].t = tc.from(v); }); else t.value = String(+tc.to(l.t).toFixed(tc.d)); });
+        ln.append(t, el('span', 'unit', tc.unit));
+      }
+      ln.append(el('span', 'layer-r', fmt.rvalue(sum.parts[i].r)));
+      const btn = (text, tip, fn, off) => { const b = el('button', 'btn mini', text); b.type = 'button'; b.dataset.tip = tip; b.setAttribute('aria-label', tip + ' (layer ' + (i + 1) + ')'); b.disabled = !!off; b.addEventListener('click', fn); return b; };
+      ln.append(btn('\u2191', forWall ? 'Move it outward' : 'Move it up', () => change((n) => { const x = n[i - 1]; n[i - 1] = n[i]; n[i] = x; }), i === 0),
+        btn('\u2193', forWall ? 'Move it inward' : 'Move it down', () => change((n) => { const x = n[i + 1]; n[i + 1] = n[i]; n[i] = x; }), i === layers.length - 1),
+        btn('\u00d7', 'Take this layer out', () => change((n) => { n.splice(i, 1); }), layers.length < 2));
+      row.append(what, ln);
+      if (m.fill) {
+        const fr = el('select', 'layer-fr'); fr.setAttribute('aria-label', 'Layer ' + (i + 1) + ': the framing it lies between'); fr.dataset.k = 'layerfr' + i;
+        const list = [['', 'Not between framing']].concat(Object.entries(S.FRAMING).filter(([k, f]) => !!f.wall === !!forWall || k === l.fr).map(([k, f]) => [k, f.label]));
+        for (const [k, text] of list) { const op = el('option', null, text); op.value = k; fr.append(op); }
+        fr.value = l.fr || '';
+        fr.addEventListener('change', () => change((n) => { if (fr.value) n[i].fr = fr.value; else delete n[i].fr; }));
+        row.append(fr);
+      }
+      box.append(row);
+    });
+    const add = el('button', 'btn', 'Add a layer'); add.type = 'button'; add.dataset.k = 'layeradd'; add.disabled = layers.length >= S.LAYERS_MOST;
+    add.addEventListener('click', () => change((n) => { n.push({ m: 'xps', t: S.LAYER_MATS.xps.t }); }));
+    const foot = el('div', 'actions'); foot.append(add); box.append(foot);
+    body.append(box);
+    const framed = layers.some((l) => l.fr && (S.LAYER_MATS[l.m] || {}).fill);
+    body.append(el('p', 'hintline', (forWall ? 'Listed from the outside in. ' : 'Listed from the top down. ') + 'Together they come to ' + fmt.rvalue(sum.r) + (framed ? ', framing and all' : '') + ', and ' + S.thinLen(sum.t, us()) + ' thick.'
+      + (framed ? ' Beside a layer is what its filling is worth by itself: the framing it lies between takes the whole down.' : '')));
+  }
+  // The R-value of a floor over a crawl space or a basement: the kind's own until another is typed.
+  // (o: the building's conditions or a room's own, with `floor` and `floorR`)
+  function floorRField(body, o, onSet) {
+    const usual = S.FLOORS[o.floor].rsi, kr = CONV.rvalue();
+    const row = numField(body, { label: 'R-value of the floor', conv: kr, value: o.floorR > 0 ? o.floorR : usual, min: S.TYPED.floorR[0], max: S.TYPED.floorR[1], onChange: (v) => onSet(typedOr(kr, v, usual)) });
+    row.querySelector('input').dataset.k = 'floorr'; row.title = 'The floor over that space: its insulation, framing and all. The better the floor, the colder the space under it sits.';
+    if (o.floorR > 0) body.append(el('p', 'hintline', 'Typed. This kind of floor is usually ' + fmt.rvalue(usual) + ': type that to go back to it.'));
+  }
+  // the walls with a room on one side and outdoors on the other (their ids)
+  function outsideWalls() {
+    const ids = new Set();
+    for (const rm of Loads.takeoff(state.scene, state.sim)) for (const q of rm.pieces) if (!q.above) ids.add(q.wall);
+    return ids;
+  }
   function actionRow(parent, buttons) {
     const row = el('div', 'actions');
     for (const [text, fn, cls, tip] of buttons) {
@@ -809,10 +867,14 @@
     if (on) numField(body, { label: 'Eaves past the walls', conv: smallConv(sc.dx), value: rf.over, min: 0, max: 1.3, onChange: (v) => { rf.over = Math.round(v / sc.dx) * sc.dx; redo(); } });
     selectField(body, { label: 'Ceiling insulation', wide: true, value: env.ceiling || 'r38', options: Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label]), onChange: (v) => {
       // (an R-value to type begins at the one it had)
-      if (v === 'set') { const was = S.ceilingRsi(env); env.ceilingR = was < Infinity ? was : S.CEILINGS.set.rsi; } else delete env.ceilingR;
+      // (and layers begin at what a ceiling of the kind it had is built up from)
+      const was = S.ceilingRsi(env), had = env.ceiling;
+      if (v === 'set') env.ceilingR = was < Infinity ? was : S.CEILINGS.set.rsi; else delete env.ceilingR;
+      if (v === 'layers') { if (had !== 'layers') env.ceilingLayers = S.ceilingLayersFor(had, was < Infinity ? was : 0); } else delete env.ceilingLayers;
       env.ceiling = v; redo();
     } });
     if (env.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: S.ceilingRsi(env), min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => { env.ceilingR = v; redo(); } });
+    if (env.ceiling === 'layers') layersEditor(body, env.ceilingLayers, false, (list) => { env.ceilingLayers = list; redo(); });
     { const n = ownShells().ownCeil; if (n) body.append(el('p', 'hintline', (n === 1 ? 'One room has' : n + ' rooms have') + ' a ceiling of ' + (n === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.')); }
     if (on && K.attic) selectField(body, { label: 'Attic vents', wide: true, value: rf.vent, options: Object.entries(RF.VENTS).map(([k, m]) => [k, m.label]), onChange: (v) => { rf.vent = v; redo(); } });
     // with 3D air, the attic's air is part of it (it moves, and is warmer at the ridge); or it can be kept at one temperature
@@ -1215,16 +1277,20 @@
         // its own ceiling and what is under its own floor, where they are not the building's (which are under Conditions)
         const mine = mine0, env = sc.env;
         const set = (change) => { S.setRoomShell(sc, state.sim, obj.room, Object.assign({}, S.roomShell(sc, state.sim, obj.room), change)); commit(); };
-        const asCeil = env.ceiling === 'set' ? fmt.rvalue(S.ceilingRsi(env)) + ', typed' : (S.CEILINGS[env.ceiling] || S.CEILINGS.r38).label, asFloor = (S.FLOORS[env.floor] || S.FLOORS.none).label;
+        const asCeil = env.ceiling === 'set' ? fmt.rvalue(S.ceilingRsi(env)) + ', typed' : env.ceiling === 'layers' ? fmt.rvalue(S.ceilingRsi(env)) + ', from its layers' : (S.CEILINGS[env.ceiling] || S.CEILINGS.r38).label, asFloor = S.floorText(env, fmt.rvalue);
         const c = selectField(body, { label: 'Ceiling insulation', wide: true, value: mine.ceiling || '', options: [['', 'As the building: ' + asCeil]].concat(Object.entries(S.CEILINGS).map(([k, m]) => [k, m.label])), onChange: (v) => {
           // (an R-value to type begins at the one the room had)
-          if (v === 'set') { const was = S.roomShells(sc, state.sim).ceil[obj.room]; set({ ceiling: 'set', ceilingR: was < Infinity ? was : S.CEILINGS.set.rsi }); }
-          else set({ ceiling: v || undefined, ceilingR: undefined });
+          const was = S.roomShells(sc, state.sim).ceil[obj.room], had = mine.ceiling || env.ceiling;
+          if (v === 'set') set({ ceiling: 'set', ceilingR: was < Infinity ? was : S.CEILINGS.set.rsi, ceilingLayers: undefined });
+          else if (v === 'layers') set({ ceiling: 'layers', ceilingR: undefined, ceilingLayers: had === 'layers' ? (mine.ceilingLayers || env.ceilingLayers) : S.ceilingLayersFor(had, was < Infinity ? was : 0) });
+          else set({ ceiling: v || undefined, ceilingR: undefined, ceilingLayers: undefined });
         } });
         c.querySelector('select').dataset.k = 'roomceiling'; c.title = 'The ceiling over this room, where it is not the one the building has (under Conditions).';
         if (mine.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: mine.ceilingR, min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => set({ ceilingR: v }) });
-        const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined }) });
+        if (mine.ceiling === 'layers') layersEditor(body, mine.ceilingLayers, false, (list) => set({ ceilingLayers: list }));
+        const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined, floorR: undefined }) });
         f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
+        if (mine.floor && S.FLOORS[mine.floor].rsi != null) floorRField(body, mine, (r) => set({ floorR: r || undefined }));
         // its own ceiling height: typing the building's height back makes it the building's again
         const hc = CONV.height(), hf = numField(body, { label: 'Ceiling height', conv: hc, value: mine.height || sc.depth, min: S.TYPED.height[0], max: S.TYPED.height[1], onChange: (v) => set({ height: typedOr(hc, v, sc.depth) || undefined }) });
         hf.querySelector('input').dataset.k = 'roomheight'; hf.title = 'How high this room\'s ceiling is, where it is not the height the building has (under Conditions): a shop floor with a high bay beside offices.';
@@ -1308,10 +1374,23 @@
     if (type === 'wall') {
       title.textContent = 'Wall';
       const m = S.MATERIALS[obj.mat] || S.MATERIALS.insulated;
-      selectField(body, { label: 'Built from', wide: true, value: obj.mat, options: materialOptions(), onChange: (v) => { obj.mat = v; delete obj.r; commit(); renderSel(); } });      // (what it is built from brings its own R-value)
+      const lay = obj.layers || null;
+      selectField(body, { label: 'Built from', wide: true, value: lay ? '*layers' : obj.mat, options: materialOptions().concat([['*layers', 'Layers I choose']]), onChange: (v) => {
+        // (what it is built from brings its own R-value; layers begin at what a wall of its material is usually built up from, and say how it looks)
+        if (v === '*layers') { obj.layers = S.layersFor(obj.mat, obj.t); delete obj.r; obj.mat = S.layersLook(obj.layers); }
+        else { obj.mat = v; delete obj.r; delete obj.layers; }
+        commit(); renderSel();
+      } }).querySelector('select').dataset.k = 'wallbuilt';
       selectField(body, { label: 'Thickness', value: obj.t, options: S.wallThicknesses(sc).map((t) => [t, fmt.thick(t)]), onChange: (v) => { obj.t = parseFloat(v); commit(); } });
       const drawn = 2 * S.rasterHalf(obj.t, sc.dx), usual = S.wallRsi(obj.mat, obj.t), kr = CONV.rvalue();
-      numField(body, { label: 'R-value', conv: kr, value: S.wallR(obj), min: S.TYPED.r[0], max: S.TYPED.r[1], onChange: (v) => { const r = typedOr(kr, v, usual); if (r) obj.r = r; else delete obj.r; commit(); renderSel(); } });
+      if (lay) {
+        layersEditor(body, lay, true, (list) => { obj.layers = list; obj.mat = S.layersLook(list); commit(); renderSel(); });
+        const out = outsideWalls(), others = sc.walls.filter((w) => w !== obj && out.has(w.id) && JSON.stringify(w.layers || null) !== JSON.stringify(lay));
+        if (out.has(obj.id) && others.length) actionRow(body, [['Use for all outside walls', () => {
+          for (const w of others) { w.layers = lay.map((l) => Object.assign({}, l)); delete w.r; w.mat = obj.mat; }
+          commit(); renderSel(); toast((others.length === 1 ? 'One more wall now has' : others.length + ' more walls now have') + ' these layers. Undo takes it back.', 4500);
+        }, '', 'Use for all outside walls|Gives these layers to the other walls that have a room on one side and outdoors on the other']]);
+      } else numField(body, { label: 'R-value', conv: kr, value: S.wallR(obj), min: S.TYPED.r[0], max: S.TYPED.r[1], onChange: (v) => { const r = typedOr(kr, v, usual); if (r) obj.r = r; else delete obj.r; commit(); renderSel(); } });
       lenField(body, 'Length', S.wallLen(obj), (v) => {
         const got = v > 0 ? S.setWallLength(sc, obj, v) : 0;
         if (!got) { toast('That length is too short, or it would push part of the building off the field.', 5000); renderSel(); return; }
@@ -1319,7 +1398,7 @@
         if (Math.abs(got - v) > 0.004) toast('Walls sit on the ' + fmt.thick(S.editStep(sc)) + ' grid: it is ' + fmt.len(got) + ' long.', 4500);
       });
       body.append(el('p', 'hintline', 'Type a length to change it: the left or upper end stays, and what is joined to the other end moves with it.'));
-      body.append(el('p', 'hintline', 'Stops air. ' + (obj.r > 0 ? 'Its R-value is typed: it stays that whatever thickness is drawn. Built this way a wall is usually ' + fmt.rvalue(usual) + ': type that to go back to it.'
+      body.append(el('p', 'hintline', 'Stops air. ' + (lay ? 'Built up from the layers above: its R-value is theirs whatever thickness is drawn, and it stores the heat they hold. Pick something else under "Built from" to go back to a wall from the list.' : obj.r > 0 ? 'Its R-value is typed: it stays that whatever thickness is drawn. Built this way a wall is usually ' + fmt.rvalue(usual) + ': type that to go back to it.'
         : (m.rsi != null ? 'A built-up wall: its R-value is for the whole wall, framing and all, and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.') + ' Another R-value can be typed over it, from the drawings or for a wall with more insulation.')
         + (drawn > obj.t + 1e-6 ? ' Drawn ' + fmt.thick(drawn) + ' thick on this grid; its insulation value is kept.' : '')));
       actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
@@ -1328,9 +1407,19 @@
 
     if (type === 'opening') {
       title.textContent = S.openingLabel(obj);
-      body.append(el('p', 'hintline', (obj.dock ? 'A dock door: an insulated door that rolls up overhead. Shut, it loses heat faster than the wall. Open, a lot of air passes: an air curtain over it stops part of that.' : obj.kind === 'gap' ? 'A doorway, archway or pass-through with no door in it: air always flows through. Set its bottom above the floor for a pass-through or a serving hatch.' : obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
+      body.append(el('p', 'hintline', (obj.dock ? 'A dock door: a door that rolls up overhead. Shut, it loses heat faster than the wall. Open, a lot of air passes: an air curtain over it stops part of that.' : obj.kind === 'gap' ? 'A doorway, archway or pass-through with no door in it: air always flows through. Set its bottom above the floor for a pass-through or a serving hatch.' : obj.kind === 'vent' ? 'A louvred vent, such as one under the eaves or at the ridge of an attic. Shut, it stops air but hardly insulates. Open, air flows through.' : 'Closed, it stops air but lets heat through faster than the wall. Open, air flows through.') + (plan ? ' With flat air it counts for the whole height of the wall; the Side view, 3D and 3D air use the heights below.' : '')));
       if (obj.kind !== 'gap') checkField(body, 'Open', obj.open, (v) => { obj.open = v; commit(); });
-      if (obj.kind === 'door') selectField(body, { label: 'Kind of door', wide: true, value: obj.dock ? 'dock' : 'door', options: [['door', 'A hinged door'], ['dock', 'A dock door, rolling up']], onChange: (v) => { if (v === 'dock') obj.dock = true; else delete obj.dock; commit(); renderSel(); } });
+      if (obj.kind === 'door') {
+        // a door by its kind: the ones on hinges or sliding, and the ones that roll up overhead (dock doors)
+        const dk = S.doorOf(obj), cur = Object.keys(S.DOORS).find((k) => S.DOORS[k] === dk);
+        selectField(body, { label: 'Kind of door', wide: true, value: cur, options: Object.entries(S.DOORS).map(([k, d]) => [k, (d.over ? 'Dock door, rolling up: ' : 'Door: ') + d.label.charAt(0).toLowerCase() + d.label.slice(1)]), onChange: (v) => {
+          const d = S.DOORS[v];
+          if (d.over) obj.dock = true; else delete obj.dock;
+          if (S.doorOf({ dock: obj.dock }) === d) delete obj.door; else obj.door = v;      // (the usual kind is not written down)
+          commit(); renderSel();
+        } }).querySelector('select').dataset.k = 'doorkind';
+        body.append(el('p', 'hintline', 'Shut, its U-factor is about ' + fmt.uvalue(S.labelU(dk.c)).replace(/^U-/, '') + (dk.sun ? ', and it lets the sun in as a window does: about ' + Math.round(dk.sun * 100) + '% of the sun on it ends up indoors.' : '.')));
+      }
       if ((obj.kind === 'door' || obj.kind === 'gap') && S.openShare(sc, obj) < 1) body.append(el('p', 'hintline', 'An air curtain hangs over it: while it stands open it passes ' + Math.round(100 * S.openShare(sc, obj)) + '% of the air it would.'));
       numField(body, {
         label: 'Width', conv: smallConv(sc.dx), value: obj.w, min: 3 * sc.dx, max: 20,
@@ -1676,8 +1765,9 @@
       }
       roofFields(body);
       body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
-      selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; commit(); renderEnv(); } });
-      const fl = S.FLOORS[env.floor] || S.FLOORS.none, ownFl = ownShells();
+      selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; delete env.floorR; commit(); renderEnv(); } });
+      const fl = S.floorOf(env), ownFl = ownShells();
+      if (fl.rsi != null) floorRField(body, env, (r) => { if (r) env.floorR = r; else delete env.floorR; commit(); renderEnv(); });
       if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
       else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
@@ -2182,12 +2272,12 @@
       if (h.type === 'opening') {
         const door = o.kind === 'door', vent = o.kind === 'vent', gap = o.kind === 'gap', rows = [['tip-title', S.openingLabel(o) + (gap ? ', no door' : o.open ? ', open' : vent ? ', shut' : ', closed')]];
         if (o.open) { const a = openingAir(o); rows.push(['tip-line', a ? a.a[0] + ' ' + fmt.flow(a.a[1]) + ' · ' + a.b[0].toLowerCase() + ' ' + fmt.flow(a.b[1]) : 'Air flows through it.']); }
-        else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through.' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + (o.u > 0 || o.shgc > 0 ? ', U-factor ' + fmt.uvalue(S.labelU(S.glassOf(o).c)).replace(/^U-/, '') + ', solar heat gain ' + S.glassOf(o).sun.toFixed(2) : '') + ').']);
+        else rows.push(['tip-line', door ? 'Stops air. Lets a little heat through (' + S.doorOf(o).label.charAt(0).toLowerCase() + S.doorOf(o).label.slice(1) + ', U-factor ' + fmt.uvalue(S.labelU(S.doorOf(o).c)).replace(/^U-/, '') + ').' : vent ? 'Stops air but hardly insulates.' : 'Stops air. Lets heat through faster than the wall (' + (S.GLAZING[o.glazing] || S.GLAZING.double).label.toLowerCase() + (o.u > 0 || o.shgc > 0 ? ', U-factor ' + fmt.uvalue(S.labelU(S.glassOf(o).c)).replace(/^U-/, '') + ', solar heat gain ' + S.glassOf(o).sun.toFixed(2) : '') + ').']);
         rows.push(['tip-hint', erase ? 'Click to remove it' : gap ? 'Click to change its size' : 'Double-click to ' + (o.open ? 'close' : 'open') + ' it']);
         return rows;
       }
-      return [['tip-title', (S.MATERIALS[o.mat] || S.MATERIALS.insulated).label + ', ' + fmt.thick(o.t)],
-        ['tip-line', 'Stops air. Insulation value ' + fmt.rvalue(S.wallR(o)) + (o.r > 0 ? ' (typed)' : '') + '.' + (cell >= 0 && sim.solid[cell] ? ' Inside the wall here: ' + fmt.temp(sim.T[cell]) + '.' + (sim.wet[cell] > 0.0005 ? (sim.T[cell] < 0 ? ' Frost has formed on it here.' : ' Water has condensed on it here.') : '') : '')],
+      return [['tip-title', (o.layers ? 'A wall built up from layers' : (S.MATERIALS[o.mat] || S.MATERIALS.insulated).label) + ', ' + fmt.thick(o.t)],
+        ['tip-line', 'Stops air. Insulation value ' + fmt.rvalue(S.wallR(o)) + (o.layers ? ' (from its layers)' : o.r > 0 ? ' (typed)' : '') + '.' + (cell >= 0 && sim.solid[cell] ? ' Inside the wall here: ' + fmt.temp(sim.T[cell]) + '.' + (sim.wet[cell] > 0.0005 ? (sim.T[cell] < 0 ? ' Frost has formed on it here.' : ' Water has condensed on it here.') : '') : '')],
         ['tip-hint', erase ? 'Click to remove it' : 'Click to change it · drag to move it']];
     }
     if (cell < 0 || sim.solid[cell]) return null;
@@ -2456,7 +2546,7 @@
     // what is different between the two
     {
       const money3 = (v) => '$' + v.toFixed(v < 1 ? 3 : 2);
-      const diffs = Compare.differences(K.scene, sc, { fmt: { temp: (c) => fmt.temp(c, 0), heat: fmt.heat, flow: fmt.flow, len: fmt.len, wind: fmt.wind, money: money3, rvalue: fmt.rvalue, uvalue: fmt.uvalue } }), box = el('div', 'cmp-diff');
+      const diffs = Compare.differences(K.scene, sc, { us: us(), fmt: { temp: (c) => fmt.temp(c, 0), heat: fmt.heat, flow: fmt.flow, len: fmt.len, wind: fmt.wind, money: money3, rvalue: fmt.rvalue, uvalue: fmt.uvalue } }), box = el('div', 'cmp-diff');
       box.id = 'cmpDiff';
       box.append(el('p', 'small', diffs.length ? 'What is different in ' + called + ', set against ' + calledA + ':' : 'Nothing these sums go by is different yet. Change the insulation, the windows, a unit or the place, and it shows here.'));
       if (diffs.length) {

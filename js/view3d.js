@@ -276,6 +276,7 @@
       this.wallLooks = [];
       const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });
       const doorMat = this.lam(0xb07f4e), ventMat = this.lam(0x59636f), frameMat = this.lam(0xe8edf2);
+      const doorOf = (o) => (S.doorOf(o).sun ? glass : doorMat);      // (a glass door is drawn as glass)
       const spanOf = (o) => S.openingSpan(o, this.openH(o));
       for (const w0 of scene.walls) {
         // (on the big cells a wall stands where the grid has it: S.rasterLine)
@@ -316,7 +317,7 @@
           s = b;
           if (sec) {
             // seen from the side an opening runs the whole depth of the slice
-            if (!o.open) piece(a, b, 0, dp, o.kind === 'door' ? doorMat : o.kind === 'vent' ? ventMat : glass, otag, o.kind === 'window' ? 0.05 : th * 0.5);
+            if (!o.open) piece(a, b, 0, dp, o.kind === 'door' ? doorOf(o) : o.kind === 'vent' ? ventMat : glass, otag, o.kind === 'window' ? 0.05 : th * 0.5);
             else { piece(a, a + 0.03, 0, dp, frameMat, otag); piece(b - 0.03, b, 0, dp, frameMat, otag); }
             continue;
           }
@@ -328,13 +329,13 @@
           } else if (o.kind === 'door') {
             piece(a, b, 0, sill, mat, tag); upTo(a, b, doorTop, mat, tag);
             if (!o.open) {
-              piece(a, b, sill, doorTop, doorMat, otag, 0.05);
+              piece(a, b, sill, doorTop, doorOf(o), otag, 0.05);
               const kx = b - 0.09, kz = sill + Math.min(1, (doorTop - sill) * 0.48);
               for (const sd of [-1, 1]) { const knob = new T.Mesh(new T.SphereGeometry(0.035, 12, 10), this.lam(0xd8c27a)); knob.position.copy(this.P(w.x1 + ux * kx - uy * sd * 0.06, w.y1 + uy * kx + ux * sd * 0.06, kz)); knob.userData = otag; this.root.add(knob); }
             } else {
               // standing open on its hinge, as the flat picture draws it
               const lx = a + 0.025, ly = half + o.w / 2;
-              this.box(w.x1 + ux * lx - uy * ly, w.y1 + uy * lx + ux * ly, deg + 90, o.w, 0.05, sill, doorTop, doorMat, otag);
+              this.box(w.x1 + ux * lx - uy * ly, w.y1 + uy * lx + ux * ly, deg + 90, o.w, 0.05, sill, doorTop, doorOf(o), otag);
             }
           } else if (o.kind === 'vent') {
             piece(a, b, 0, vent0, mat, tag); upTo(a, b, vent1, mat, tag);

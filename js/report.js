@@ -171,19 +171,20 @@
   function constructions(scene, sim, design, us) {
     const F = formats(us), D = Loads.cleanDesign(design), plan = scene.mode === 'plan', H = scene.depth, env = scene.env || {};
     const rooms = Loads.takeoff(scene, sim), keyOf = (mat, t, r) => (S.MATERIALS[mat] ? mat : 'insulated') + '|' + Math.round(t * 1e4) + '|' + Math.round(r * 1e3);
+    const wallKey = (w, r) => keyOf(w.mat, w.t, r) + (w.layers ? '|' + JSON.stringify(w.layers) : '');      // (a wall built up from layers is a kind of its own)
     const U = (r) => 1 / (1 / FILM_STILL + r + 1 / (FILM_STILL + FILM_PER_SPEED * D.heat.wind));      // with the winter design day's wind
     const walls = new Map();
     for (const w of scene.walls) {
       const L = S.wallLen(w);
       if (!(L > 1e-6)) continue;
       // (a wall with a typed R-value is a kind of its own)
-      const rsi = S.wallR(w), k = keyOf(w.mat, w.t, rsi), mat = k.split('|')[0];
-      if (!walls.has(k)) walls.set(k, { mat, what: S.MATERIALS[mat].label + (w.r > 0 ? ' (its R-value typed)' : ''), t: w.t, rsi, typed: w.r > 0, length: 0, outside: 0 });
+      const rsi = S.wallR(w), k = wallKey(w, rsi), mat = k.split('|')[0];
+      if (!walls.has(k)) walls.set(k, { mat, what: w.layers ? 'Layers, from the outside in: ' + S.layersText(w.layers, us) : S.MATERIALS[mat].label + (w.r > 0 ? ' (its R-value typed)' : ''), t: w.t, rsi, typed: w.r > 0 && !w.layers, layers: !!w.layers, length: 0, outside: 0 });
       walls.get(k).length += L;
     }
     let glass = 0, doors = 0;
     for (const rm of rooms) for (const p of rm.pieces) {
-      const g = walls.get(keyOf(p.mat, p.t, p.r));
+      const pw = p.above ? null : S.wallById(scene, p.wall), g = walls.get(pw ? wallKey(pw, p.r) : keyOf(p.mat, p.t, p.r));
       if (g) g.outside += p.wallArea;
       for (const q of Object.keys(p.windows)) glass += p.windows[q];
       doors += p.doorArea;
@@ -192,13 +193,14 @@
     for (const o of scene.openings) {
       const z = S.openingSpan(o, H), glazing = o.kind === 'window' ? (S.GLAZING[o.glazing] ? o.glazing : 'double') : '';
       const lab = glazing && (o.u > 0 || o.shgc > 0), gl = glazing ? S.glassOf(o) : null;
-      const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing, lab ? (o.u || '') + '/' + (o.shgc || '') : ''].join('|');
+      const dk = o.kind === 'door' && S.DOORS[o.door] ? S.doorOf(o) : null, pass = S.shutOf(o);      // (a door whose kind was chosen says it)
+      const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing, lab ? (o.u || '') + '/' + (o.shgc || '') : '', dk ? dk.label : ''].join('|');
       if (!openings.has(k)) {
         // (a window with figures typed from its label says so: the U-factor of the label, and the share of the sun)
-        openings.set(k, { kind: o.kind, what: S.openingLabel(o) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : '')
+        openings.set(k, { kind: o.kind, what: S.openingLabel(o) + (glazing ? ', ' + S.GLAZING[glazing].label.toLowerCase() : '') + (dk ? ', ' + dk.label.charAt(0).toLowerCase() + dk.label.slice(1) : '')
           + (lab ? ' (from its label: ' + [o.u > 0 ? 'U-factor ' + (us ? (o.u / 5.678).toFixed(2) : o.u.toFixed(2) + ' W/m²K') : '', o.shgc > 0 ? 'solar heat gain ' + o.shgc.toFixed(2) : ''].filter(Boolean).join(', ') + ')' : ''), w: o.w, h: z[1] - z[0], sill: z[0],
-          typed: !!lab, shgc: gl ? gl.sun : null,
-          u: o.kind === 'window' ? U(1 / gl.c) : o.kind === 'door' ? U(1 / (o.dock ? S.DOCK.c : S.DOOR.c)) : null, count: 0 });
+          typed: !!lab, shgc: gl ? gl.sun : o.kind === 'door' && pass.sun > 0 ? pass.sun : null,
+          u: o.kind === 'window' || o.kind === 'door' ? U(1 / pass.c) : null, count: 0 });
       }
       openings.get(k).count++;
     }
@@ -208,8 +210,8 @@
     if (plan) {
       const leak = S.LEAKS[env.leak] || S.LEAKS.none, mass = S.MASS[env.mass] || S.MASS.medium;
       // the ceiling and what is under the floor: the building's, and the rooms that have their own, named together under what they have
-      const ceilLab = (o) => (o.ceiling === 'set' ? 'Insulation of ' + F.rvalue(S.ceilingRsi(o)) + ' (typed)' : (S.CEILINGS[o.ceiling] || S.CEILINGS.r38).label);
-      const floorLab = (o) => { const f = S.FLOORS[o.floor] || S.FLOORS.none; return f.label + (f.air && S.GROUNDS[env.ground] ? ', over ' + S.GROUNDS[env.ground].label.toLowerCase() : ''); };
+      const ceilLab = (o) => S.ceilingText(o, F.rvalue, us);
+      const floorLab = (o) => { const f = S.floorOf(o); return S.floorText(o, F.rvalue) + (f.air && S.GROUNDS[env.ground] ? ', over ' + S.GROUNDS[env.ground].label.toLowerCase() : ''); };
       const part = (key, name, each, lab) => {
         const by = new Map();
         for (const rm of rooms) if (rm.own && rm.own[key]) { const l = lab(rm.own); if (!by.has(l)) by.set(l, []); by.get(l).push(rm.name); }

@@ -126,7 +126,7 @@
     s3.colRoom = colRoom; s3.colLevels = kc; s3.roomLevels = kr; s3.stepped = stepped;
     // the ceiling over each room and what is under its floor: the room's own, or the building's (S.roomShells)
     // (a room only the 3D air finds, numbered after the flat picture's, has the building's)
-    const shells = ((got) => ({ ceil: roomCols.map((_, r) => (r < got.ceil.length ? got.ceil[r] : S.ceilingRsi(scene.env))), floor: roomCols.map((_, r) => (r < got.floor.length ? got.floor[r] : S.FLOORS[scene.env.floor] || S.FLOORS.none)) }))(S.roomShells(scene, sim2));
+    const shells = ((got) => ({ ceil: roomCols.map((_, r) => (r < got.ceil.length ? got.ceil[r] : S.ceilingRsi(scene.env))), floor: roomCols.map((_, r) => (r < got.floor.length ? got.floor[r] : S.floorOf(scene.env))) }))(S.roomShells(scene, sim2));
     const ceilOf = (q) => (colRoom[q] >= 0 ? shells.ceil[colRoom[q]] : Infinity);
 
     // ---- an attic that is part of this air ---------------------------------------------------
@@ -207,7 +207,7 @@
       const w = scene.walls[wi], m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, L = S.wallLen(w);
       const ux = Math.abs(w.x2 - w.x1) / L, uy = Math.abs(w.y2 - w.y1) / L;
       const A = h * h / (ux + uy);                 // a slanted wall is drawn as steps: scale its faces back to its true area
-      const rWall = S.wallR(w), cWall = m.rsi != null ? m.cap : m.rho * m.cp * w.t;
+      const rWall = S.wallR(w), cWall = S.wallCap(w);
       // (ka, kb: the levels of room air on each side, none outdoors. The wall stands as high as the taller room; its
       // windows and doors go by its own height, which is the lower room's. A wall with no room beside it: every level.)
       const ka = colRoom[a2] >= 0 ? kc[a2] : 0, kb = colRoom[b2c] >= 0 ? kc[b2c] : 0, kTop = ka || kb ? Math.max(ka, kb) : nz;
@@ -222,21 +222,22 @@
           if (z > z0 && z < z1) { op = o; break; }
         }
         // glass, and anything standing open, lets the sun in (see sun3)
-        if (op && (op.open || op.kind === 'window')) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : S.glassOf(op).sun });
+        const pass = op ? S.shutOf(op) : null;      // (what it passes shut: a window, a door by its kind, a vent)
+        if (op && (op.open || pass.sun > 0)) sunWin.push({ a: a2 + sz * k, b: b2c + sz * k, isU, area: op.open ? A : A * share, trans: op.open ? 1 : pass.sun });
         const curtained = op && op.open && part(op) < 1 && Math.abs(s - op.pos) >= Math.max(part(op) * op.w / 2, 0.51 * h);
         if (op && op.open && !curtained) { if (op.through) holeArea.set(-op.id, (holeArea.get(-op.id) || 0) + A); continue; }      // air passes
         let r = rWall, cap = cWall;
         // (above the lower of two rooms the wall is an outside wall of the taller one, built like that room's other outside walls: S.upperR)
         if (stepped && ka && kb && k >= Math.min(ka, kb)) r = S.upperR(sim2, w, colRoom[ka > kb ? a2 : b2c]);
         if (op) {
-          r = 1 / (op.kind === 'door' ? (op.dock ? S.DOCK.c : S.DOOR.c) : op.kind === 'vent' ? S.GLAZING.single.c : S.glassOf(op).c);
+          r = 1 / pass.c;
           cap = op.kind === 'door' ? 1.5e4 : 1.0e4;
         }
         const g = (op ? A * share : A) / (r / 2 + 1 / FILM_STILL), a = a2 + sz * k, b = b2c + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
         if (isU) s3.fu[(idx2 % NU) + NU * (((idx2 / NU) | 0) + ny * k)] = BLOCKED;
         else s3.fv[(idx2 % nx) + nx * (((idx2 / nx) | 0) + (ny + 1) * k)] = BLOCKED;
         const t = prevT.has(key) ? prevT.get(key) : null, wt = prevW.get(key);
-        list.push({ a, b, ga: g, gb: g, c: Math.max(200, cap * A), t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: r, absorb: op ? (op.kind === 'window' ? 0 : 0.6) : (m.sun == null ? 0.6 : m.sun) });
+        list.push({ a, b, ga: g, gb: g, c: Math.max(200, cap * A), t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: r, absorb: op ? (pass.sun > 0 ? 0 : 0.6) : (m.sun == null ? 0.6 : m.sun) });
       }
     };
     for (let j = 0; j < ny; j++) for (let i = 1; i < nx; i++) { const q = i + NU * j; if (wu[q] >= 0) addFaces(true, q, wu[q], su[q], (i - 1) + nx * j, i + nx * j); }

@@ -160,7 +160,7 @@
         const [z0, z1] = S.openingSpan(o, this.openH(o)), x0 = X(sA), x1 = X(sB), y0 = Y(z1), y1 = Y(z0);
         ctx.globalAlpha = alpha;
         if (o.kind === 'gap') { ctx.fillStyle = 'rgba(224,185,140,0.10)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#e0b98c'; }      // nothing in it: the way through, lightly marked
-        else if (o.kind === 'door') { ctx.fillStyle = o.open ? 'rgba(176,127,78,0.25)' : '#b07f4e'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#5a3a18'; }
+        else if (o.kind === 'door' && !S.doorOf(o).sun) { ctx.fillStyle = o.open ? 'rgba(176,127,78,0.25)' : '#b07f4e'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#5a3a18'; }      // (a glass door is drawn as glass, below)
         else if (o.kind === 'vent') { ctx.fillStyle = o.open ? 'rgba(90,100,112,0.3)' : '#59636f'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#c9d1d9'; }
         else { ctx.fillStyle = o.open ? 'rgba(159,212,255,0.15)' : 'rgba(159,212,255,0.55)'; ctx.fillRect(x0, y0, x1 - x0, y1 - y0); ctx.strokeStyle = '#e8edf2'; }
         ctx.lineWidth = 1.5; ctx.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
@@ -216,7 +216,7 @@
           ctx.fillRect(x0, Y(z0), x1 - x0, z0 * sc); ctx.fillRect(x0, Y(wt), x1 - x0, (wt - z1) * sc);
           // the window, door or vent seen edge on
           const mid = (x0 + x1) / 2, tw = Math.max(2, 0.05 * sc);
-          if (!o.open) { ctx.fillStyle = o.kind === 'door' ? '#b07f4e' : o.kind === 'vent' ? '#59636f' : '#9fd4ff'; ctx.fillRect(mid - tw / 2, Y(z1), tw, (z1 - z0) * sc); }
+          if (!o.open) { ctx.fillStyle = o.kind === 'door' && !S.doorOf(o).sun ? '#b07f4e' : o.kind === 'vent' ? '#59636f' : '#9fd4ff'; ctx.fillRect(mid - tw / 2, Y(z1), tw, (z1 - z0) * sc); }
           else { ctx.strokeStyle = o.kind === 'door' || o.kind === 'gap' ? '#e0b98c' : '#bfe3ff'; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(mid, Y(z1)); ctx.lineTo(mid, Y(z0)); ctx.stroke(); ctx.setLineDash([]); }
           hit('opening', o, x0 - 3, Y(z1), x1 + 3, Y(z0), 'opening');
           if (isSel('opening', o.id)) outline(x0 - 3, Y(z1), x1 + 3, Y(z0));

@@ -81,9 +81,12 @@
   // A wall whose R-value has been typed keeps it in `r` (m2.K/W: the whole wall, framing and all, without its air
   // films), whatever it is built from and however thick it is drawn; what it is built from still says how much
   // heat it stores and how it looks. TYPED holds the range of each figure that can be typed.
-  const TYPED = { r: [0.05, 17.6], u: [0.5, 5.8], shgc: [0.05, 0.9], ceilingR: [0.1, 17.6], height: [1.8, 20] };
+  const TYPED = { r: [0.05, 17.6], u: [0.5, 5.8], shgc: [0.05, 0.9], ceilingR: [0.1, 17.6], height: [1.8, 20], floorR: [0.1, 17.6] };
   const typed = (k, v) => (v !== null && v !== '' && Number.isFinite(+v) && +v > 0 ? Math.max(TYPED[k][0], Math.min(TYPED[k][1], +v)) : null);
-  const wallR = (w) => (w.r > 0 ? w.r : wallRsi(w.mat, w.t));
+  // (a wall built up from layers, `layers`, goes by them: see layersR)
+  const wallR = (w) => (w.layers ? layersR(w.layers).r : w.r > 0 ? w.r : wallRsi(w.mat, w.t));
+  // the heat a wall stores for each m2 of it, J/m2.K
+  const wallCap = (w) => { if (w.layers) return layersR(w.layers).cap; const m = MATERIALS[w.mat] || MATERIALS.insulated; return m.rsi != null ? m.cap : m.rho * m.cp * w.t; };
   // Conductance of a closed window without its surface films, W/m2.K, and the share of sunlight it lets through
   // (from whole-window U-factors of about 5.8, 2.8, 1.7 and 1.0 W/m2.K).
   const GLAZING = {
@@ -100,7 +103,142 @@
   const labelU = (c) => 1 / (1 / c + LABEL_FILMS);
   const glassOf = (o) => { const g = GLAZING[o.glazing] || GLAZING.double; return { c: o.u > 0 ? 1 / (1 / o.u - LABEL_FILMS) : g.c, sun: o.shgc > 0 ? o.shgc : g.sun }; };
   const DOOR = { c: 3.0, rhoCp: 3.0e5 };
-  const gridOf = (s) => (s.grid === 'ft' ? 'ft' : 'm');
+  // A door by its kind (`door` on the opening; without it a hinged door is solid wood and a dock door an insulated
+  // one, as before). c: its conductance shut, W/m2.K, without the air films (from the handbooks' whole-door
+  // U-factors: solid wood about 0.36 BTU/h.ft2.F, an insulated steel or fiberglass door about 0.21, a hollow-core
+  // door about 0.47, glass doors as the same glass in a window, bare sheet steel little more than its two air
+  // films). sun: the share of the sun on a glass door that ends up indoors. over: a door that rolls up overhead
+  // (`dock` on the opening); the kinds of the two sorts do not mix.
+  const DOORS = {
+    wood: { label: 'Solid wood', c: DOOR.c, rhoCp: DOOR.rhoCp },
+    steel: { label: 'Insulated steel or fiberglass', c: 1.45, rhoCp: 1.2e5 },
+    hollow: { label: 'Hollow core (an inside door)', c: 4.4, rhoCp: 1.0e5 },
+    glass: { label: 'Glass, double pane', c: GLAZING.double.c, rhoCp: 1.0e5, sun: 0.6 },
+    glassLowe: { label: 'Glass, double pane, low-e', c: GLAZING.lowe.c, rhoCp: 1.0e5, sun: 0.35 },
+    over: { label: 'Insulated sections', c: DOCK.c, rhoCp: DOCK.rhoCp, over: true },
+    overBare: { label: 'Bare steel, not insulated', c: 55, rhoCp: 0.6e5, over: true },
+    overGlass: { label: 'Glass in aluminium frames', c: GLAZING.double.c, rhoCp: 1.0e5, sun: 0.6, over: true },
+  };
+  const doorOf = (o) => { const d = o && own(DOORS, o.door) ? DOORS[o.door] : null; return d && !d.over === !o.dock ? d : o && o.dock ? DOORS.over : DOORS.wood; };
+  // what a shut window, door or vent passes: { c: W/m2.K without the films, sun: the share of the sun on it that
+  // ends up indoors, rhoCp }
+  const shutOf = (o) => (o.kind === 'door' ? { c: doorOf(o).c, sun: doorOf(o).sun || 0, rhoCp: doorOf(o).rhoCp } : o.kind === 'vent' ? { c: GLAZING.single.c, sun: 0, rhoCp: 1.0e5 } : { c: glassOf(o).c, sun: glassOf(o).sun, rhoCp: 1.0e5 });
+
+  // A wall, a ceiling or a roof built up layer by layer. Each layer is { m: a key of LAYER_MATS, t: its thickness
+  // in metres, fr: a key of FRAMING where the layer lies between framing }, listed from the outside in (a
+  // ceiling: from the top down).
+  //  - a material with `k` (W/m.K), `rho` (kg/m3) and `cp` (J/kg.K) insulates and stores heat by its thickness;
+  //    one with `rsi` (m2.K/W) and `cap` (J/m2.K) is what it is at any thickness (a siding, an air space, a membrane)
+  //  - `t` is the thickness a new layer of it begins with; `fill` says it can lie between framing; `look` is the
+  //    wall material (MATERIALS) a wall with this layer outermost is drawn as
+  // (handbook figures: batts R-3.7 an inch, blown cellulose R-3.6, closed-cell foam R-6, EPS R-3.9, XPS R-5,
+  //  polyiso R-5.7, softwood R-1.25, an air space about R-1)
+  const LAYER_MATS = {
+    vinyl: { label: 'Vinyl or aluminium siding', rsi: 0.11, cap: 4.0e3, t: 0.012, look: 'insulated' },
+    woodSiding: { label: 'Wood or fiber-cement siding', k: 0.14, rho: 700, cp: 1300, t: 0.0159, look: 'insulated' },
+    stucco: { label: 'Stucco', k: 0.72, rho: 1860, cp: 840, t: 0.0222, look: 'insulated' },
+    brick: { label: 'Brick', k: MATERIALS.brick.k, rho: MATERIALS.brick.rho, cp: MATERIALS.brick.cp, t: 0.0921, look: 'brick' },
+    metalSkin: { label: 'Metal panel, sheet or deck', rsi: 0.001, cap: 3.5e3, t: 0.001, look: 'metal' },
+    membrane: { label: 'Roofing: membrane or shingles', rsi: 0.06, cap: 1.2e4, t: 0.006, look: 'roofDeck' },
+    air: { label: 'Air space', rsi: 0.17, cap: 0, t: 0.0191, fill: true },
+    osb: { label: 'Plywood, OSB or boards', k: 0.115, rho: 550, cp: 1300, t: 0.0111 },
+    batt: { label: 'Batts: fiberglass or mineral wool', k: 0.0389, rho: 14, cp: 840, t: 0.1397, fill: true },
+    cellulose: { label: 'Blown cellulose or fiberglass', k: 0.040, rho: 45, cp: 1380, t: 0.2667, fill: true },
+    sprayOpen: { label: 'Spray foam, open cell', k: 0.038, rho: 8, cp: 1500, t: 0.1397, fill: true },
+    sprayClosed: { label: 'Spray foam, closed cell', k: 0.024, rho: 32, cp: 1500, t: 0.0508, fill: true },
+    eps: { label: 'Foam board, white (EPS)', k: 0.037, rho: 20, cp: 1300, t: 0.0508, fill: true },
+    xps: { label: 'Foam board, pink or blue (XPS)', k: 0.029, rho: 30, cp: 1300, t: 0.0508, fill: true },
+    polyiso: { label: 'Foam board, foil faced (polyiso)', k: 0.025, rho: 32, cp: 1400, t: 0.0508, fill: true },
+    mineralBoard: { label: 'Mineral wool board', k: 0.035, rho: 120, cp: 840, t: 0.0508, fill: true },
+    concrete: { label: 'Poured concrete', k: MATERIALS.concrete.k, rho: MATERIALS.concrete.rho, cp: MATERIALS.concrete.cp, t: 0.2032, look: 'concrete' },
+    block: { label: 'Concrete block', k: MATERIALS.block.k, rho: MATERIALS.block.rho, cp: MATERIALS.block.cp, t: 0.2032, look: 'block' },
+    wood: { label: 'Solid wood (timber, log, CLT)', k: MATERIALS.wood.k, rho: MATERIALS.wood.rho, cp: MATERIALS.wood.cp, t: 0.1397, look: 'wood' },
+    drywall: { label: 'Drywall', k: 0.16, rho: 800, cp: 1090, t: 0.0127 },
+    plaster: { label: 'Plaster on lath', k: 0.5, rho: 1400, cp: 840, t: 0.0191 },
+  };
+  // Framing that an insulating layer lies between. Wood: `share` of the wall's face is wood (studs, plates and
+  // headers: a quarter at 16 in apart, 22% at 24 in; ceiling joists and trusses a tenth and 7%), and the heat
+  // takes both ways side by side, each through the whole build-up and its air films (the parallel-path sum of
+  // the handbooks). Steel studs carry far more: the layer is worth what ASHRAE 90.1 lists for it (R-13 batts
+  // between steel studs 16 in apart are worth R-6.0, R-19 are worth R-7.1; at 24 in, R-7.2 and R-8.6), which is
+  // the filling side by side with a path of `rs` m2.K/W, to within 3%.
+  const FRAMING = {
+    studs16: { label: 'Between wood studs, 16 in (400 mm) apart', share: 0.25, wall: true },
+    studs24: { label: 'Between wood studs, 24 in (600 mm) apart', share: 0.22, wall: true },
+    steel16: { label: 'Between steel studs, 16 in (400 mm) apart', rs: 11 * 0.1761, wall: true },
+    steel24: { label: 'Between steel studs, 24 in (600 mm) apart', rs: 16.5 * 0.1761, wall: true },
+    joists16: { label: 'Between wood joists or rafters, 16 in (400 mm) apart', share: 0.10 },
+    joists24: { label: 'Between wood joists or trusses, 24 in (600 mm) apart', share: 0.07 },
+  };
+  const FRAME_WOOD = { k: 0.115, rho: 510, cp: 1380 };
+  const LAYERS_MOST = 8, LAYER_T = [0.001, 1];
+  const cleanLayers = (list) => {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    for (const l of list) {
+      if (out.length >= LAYERS_MOST || !l || typeof l !== 'object' || !own(LAYER_MATS, l.m)) continue;
+      const m = LAYER_MATS[l.m], t = Number(l.t), o = { m: l.m, t: r4(Number.isFinite(t) && t > 0 ? Math.max(LAYER_T[0], Math.min(LAYER_T[1], t)) : m.t) };
+      if (m.fill && own(FRAMING, l.fr)) o.fr = l.fr;
+      out.push(o);
+    }
+    return out.length ? out : null;
+  };
+  // What one layer is by itself: { r: m2.K/W, cap: J/m2.K, t: m } (between framing: the filling alone)
+  const layerOf = (l) => { const m = LAYER_MATS[l.m] || LAYER_MATS.drywall, t = l.t > 0 ? l.t : m.t; return m.rsi != null ? { r: m.rsi, cap: m.cap, t } : { r: t / m.k, cap: m.rho * m.cp * t, t }; };
+  // The whole build-up: { r: its R-value, framing and all, without the air films (m2.K/W); cap: the heat it stores
+  // (J/m2.K); t: how thick it is (m); parts: for each layer { r: what it is worth in the build-up's sum (between
+  // wood framing: the filling alone), t } }.
+  function layersR(layers) {
+    let series = 0, cap = 0, t = 0;
+    const wood = [], parts = [];
+    for (const l of layers || []) {
+      const x = layerOf(l), f = own(FRAMING, l.fr) && (LAYER_MATS[l.m] || {}).fill ? FRAMING[l.fr] : null;
+      t += x.t;
+      if (f && f.rs) { const r = 1 / (1 / x.r + 1 / f.rs); series += r; cap += x.cap; parts.push({ r, t: x.t }); }
+      else if (f) { wood.push({ share: f.share, fill: x.r, wood: x.t / FRAME_WOOD.k }); cap += (1 - f.share) * x.cap + f.share * FRAME_WOOD.rho * FRAME_WOOD.cp * x.t; parts.push({ r: x.r, t: x.t }); }
+      else { series += x.r; cap += x.cap; parts.push({ r: x.r, t: x.t }); }
+    }
+    // every way through the wood-framed layers (filling or wood in each), side by side
+    let u = 0;
+    for (let mask = 0; mask < (1 << wood.length); mask++) {
+      let share = 1, r = LABEL_FILMS + series;
+      wood.forEach((w, i) => { const viaWood = (mask >> i) & 1; share *= viaWood ? w.share : 1 - w.share; r += viaWood ? w.wood : w.fill; });
+      u += share / r;
+    }
+    // (with no wood framing the layers simply add up)
+    return { r: Math.max(0.002, Math.min(TYPED.r[1], wood.length ? 1 / u - LABEL_FILMS : series)), cap, t, parts };
+  }
+  // The layers a wall of a material from the list is usually built up from: where "Layers I choose" begins.
+  function layersFor(mat, t) {
+    const L = (m, th, fr) => (fr ? { m, t: th, fr } : { m, t: th });
+    const th = t > 0 ? t : 0.2;
+    const sets = {
+      insulated: [L('vinyl', 0.012), L('osb', 0.0111), L('batt', 0.1397, 'studs16'), L('drywall', 0.0127)],
+      stud2x4: [L('vinyl', 0.012), L('osb', 0.0111), L('batt', 0.0889, 'studs16'), L('drywall', 0.0127)],
+      studEmpty: [L('woodSiding', 0.0159), L('osb', 0.0191), L('air', 0.0889, 'studs16'), L('plaster', 0.0191)],
+      drywall: [L('drywall', 0.0127), L('air', 0.0889, 'studs16'), L('drywall', 0.0127)],
+      sip: [L('osb', 0.0111), L('eps', 0.1397), L('osb', 0.0111)],
+      icf: [L('stucco', 0.0222), L('eps', 0.0635), L('concrete', 0.1524), L('eps', 0.0635), L('drywall', 0.0127)],
+      roof38: [L('membrane', 0.006), L('osb', 0.0159), L('cellulose', 0.2667, 'joists24'), L('drywall', 0.0127)],
+      roofDeck: [L('membrane', 0.006), L('osb', 0.0159)],
+      brick: [L('brick', th)], concrete: [L('concrete', th)], block: [L('block', th)], wood: [L('wood', th)],
+      metal: [L('metalSkin', 0.001)],
+    };
+    return cleanLayers(sets[mat] || sets.insulated);
+  }
+  // ... and a ceiling of a kind from the list (insulation blown over the joists buries them: the part above them is whole)
+  function ceilingLayersFor(kind, r) {
+    const sets = {
+      r38: [{ m: 'cellulose', t: 0.1778 }, { m: 'cellulose', t: 0.0889, fr: 'joists24' }, { m: 'drywall', t: 0.0127 }],
+      r19: [{ m: 'batt', t: 0.1397, fr: 'joists24' }, { m: 'drywall', t: 0.0127 }],
+      bare: [{ m: 'air', t: 0.0889, fr: 'joists24' }, { m: 'drywall', t: 0.0127 }],
+    };
+    if (kind === 'set' && r > 0) return cleanLayers([{ m: 'cellulose', t: Math.max(0.02, Math.min(1, (r - 0.08) * LAYER_MATS.cellulose.k)) }, { m: 'drywall', t: 0.0127 }]);
+    return cleanLayers(sets[kind] || sets.r38);
+  }
+  // the wall material a build-up is drawn as: by its outermost layer that has a look
+  const layersLook = (layers) => { for (const l of layers || []) { const m = LAYER_MATS[l.m]; if (m && m.look) return m.look; } return 'insulated'; };
+  const gridOf =(s) => (s.grid === 'ft' ? 'ft' : 'm');
   const unitOf = (s) => GRID_UNIT[gridOf(s)];
   const isFine = (s) => s.dx < unitOf(s) * 0.75;
   // The field a layout is drawn on: 128 by 80 units (12.8 by 8 m, or 42 ft 8 in by 26 ft 8 in), or the large
@@ -390,15 +528,20 @@
     return { kind: u.kind, people: n(u.people, 500), lights: n(u.lights, 20), plugs: n(u.plugs, 50) };
   };
   // A room's own ceiling and floor, where it has them (null where it goes by the building's, under Conditions):
-  // { ceiling, ceilingR, floor, height }. ceiling is a key of CEILINGS (with 'set', ceilingR is the R-value typed, m2.K/W),
-  // floor a key of FLOORS, height the room's own ceiling height in metres; any may be missing. They are kept on the
+  // { ceiling, ceilingR, ceilingLayers, floor, floorR, height }. ceiling is a key of CEILINGS (with 'set', ceilingR is the
+  // R-value typed, m2.K/W; with 'layers', ceilingLayers is its build-up), floor a key of FLOORS (floorR: its R-value where
+  // one is typed), height the room's own ceiling height in metres; any may be missing. They are kept on the
   // room's tag, beside its name and its use.
   const own = (table, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(table, k);
   const cleanRoomShell = (o) => {
     if (!o || typeof o !== 'object') return null;
     const out = {};
-    if (own(CEILINGS, o.ceiling)) { out.ceiling = o.ceiling; if (o.ceiling === 'set') out.ceilingR = typed('ceilingR', o.ceilingR) || CEILINGS.set.rsi; }
-    if (own(FLOORS, o.floor)) out.floor = o.floor;
+    if (own(CEILINGS, o.ceiling)) {
+      out.ceiling = o.ceiling;
+      if (o.ceiling === 'set') out.ceilingR = typed('ceilingR', o.ceilingR) || CEILINGS.set.rsi;
+      if (o.ceiling === 'layers') out.ceilingLayers = cleanLayers(o.ceilingLayers) || ceilingLayersFor('r38');
+    }
+    if (own(FLOORS, o.floor)) { out.floor = o.floor; if (FLOORS[o.floor].rsi != null && typed('floorR', o.floorR)) out.floorR = typed('floorR', o.floorR); }
     const h = typed('height', o.height);
     if (h) out.height = h;
     return out.ceiling || out.floor || out.height ? out : null;
@@ -409,8 +552,8 @@
       if (!t.ceiling && !t.floor && !t.height) continue;
       const c = sim.cellAt(t.x, t.y);
       if (!(c >= 0 && sim.roomOf[c] === r)) continue;
-      if (!out.ceiling && own(CEILINGS, t.ceiling)) { out.ceiling = t.ceiling; if (t.ceiling === 'set') out.ceilingR = t.ceilingR > 0 ? t.ceilingR : CEILINGS.set.rsi; }
-      if (!out.floor && own(FLOORS, t.floor)) out.floor = t.floor;
+      if (!out.ceiling && own(CEILINGS, t.ceiling)) { out.ceiling = t.ceiling; if (t.ceiling === 'set') out.ceilingR = t.ceilingR > 0 ? t.ceilingR : CEILINGS.set.rsi; if (t.ceiling === 'layers') out.ceilingLayers = cleanLayers(t.ceilingLayers) || ceilingLayersFor('r38'); }
+      if (!out.floor && own(FLOORS, t.floor)) { out.floor = t.floor; if (FLOORS[t.floor].rsi != null && t.floorR > 0) out.floorR = t.floorR; }
       if (!out.height && t.height > 0) out.height = t.height;
     }
     return out.ceiling || out.floor || out.height ? out : null;
@@ -421,14 +564,14 @@
   // count the rooms that have their own.
   function roomShells(scene, sim) {
     const n = sim.rooms ? sim.rooms.length : 0, env = scene.env || {};
-    const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(FLOORS[env.floor] || FLOORS.none), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
+    const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(floorOf(env)), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
     const high = new Array(n).fill(scene.depth), hasH = new Uint8Array(n);
     for (const t of scene.roomTags || []) {
       if (!t.ceiling && !t.floor && !t.height) continue;
       const c = sim.cellAt(t.x, t.y), r = c >= 0 ? sim.roomOf[c] : -1;
       if (!(r >= 0 && r < n)) continue;
       if (!hasC[r] && own(CEILINGS, t.ceiling)) { hasC[r] = 1; ceil[r] = ceilingRsi(t); }
-      if (!hasF[r] && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = FLOORS[t.floor]; }
+      if (!hasF[r] && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = floorOf(t); }
       if (!hasH[r] && scene.mode === 'plan' && t.height > 0) { hasH[r] = 1; high[r] = t.height; }
     }
     return { ceil, floor, high, ownCeil: hasC.reduce((a, v) => a + v, 0), ownFloor: hasF.reduce((a, v) => a + v, 0), ownHigh: hasH.reduce((a, v) => a + v, 0) };
@@ -583,9 +726,11 @@
     return Math.abs(lx) <= b.pw * b.mpp / 2 && Math.abs(ly) <= b.ph * b.mpp / 2;
   }
 
+  // (r: an R-value typed, or the layers the wall is built up from)
   function addWall(scene, x1, y1, x2, y2, mat, t, r) {
     const w = { id: scene.seq++, x1, y1, x2, y2, mat: mat || 'insulated', t: t || 0.2 };
-    if (typed('r', r)) w.r = typed('r', r);
+    if (Array.isArray(r)) { const l = cleanLayers(r); if (l) w.layers = l; }
+    else if (typed('r', r)) w.r = typed('r', r);
     scene.walls.push(w); return w;
   }
   function addRoom(scene, x1, y1, x2, y2, mat, t, r) {
@@ -594,10 +739,11 @@
       addWall(scene, x2, y2, x1, y2, mat, t, r), addWall(scene, x1, y2, x1, y1, mat, t, r),
     ];
   }
-  // (label: a window's typed figures, { u, shgc })
+  // (label: a window's typed figures, { u, shgc }; a door's kind, { door, dock })
   function addOpening(scene, wall, pos, w, kind, open, glazing, label) {
     const o = { id: scene.seq++, wall: wall.id, pos, w, kind: kind || 'window', open: kind === 'gap' ? true : !!open, glazing: glazing || 'double' };
     if (label && o.kind === 'window') { if (typed('u', label.u)) o.u = typed('u', label.u); if (typed('shgc', label.shgc)) o.shgc = typed('shgc', label.shgc); }
+    if (label && o.kind === 'door') { if (label.dock) o.dock = true; if (own(DOORS, label.door) && !DOORS[label.door].over === !o.dock) o.door = label.door; }
     scene.openings.push(o); return o;
   }
   function addDevice(scene, kind, x, y, angle, over) {
@@ -786,10 +932,15 @@
     r19: { label: 'R-19 insulation', rsi: 3.3 },
     bare: { label: 'No insulation (bare drywall)', rsi: 0.35 },
     set: { label: 'An R-value I type', rsi: 6.7 },
+    layers: { label: 'Layers I choose', rsi: 6.7 },
     none: { label: 'A heated room above (loses nothing)', rsi: Infinity },
   };
-  // (with 'set', the R-value typed is env.ceilingR, m2.K/W)
-  const ceilingRsi = (env) => { const k = env && CEILINGS[env.ceiling] ? env.ceiling : 'r38'; return k === 'set' && env.ceilingR > 0 ? env.ceilingR : CEILINGS[k].rsi; };
+  // (with 'set', the R-value typed is env.ceilingR, m2.K/W; with 'layers', env.ceilingLayers is the build-up, from the top down: see layersR)
+  const ceilingRsi = (env) => {
+    const k = env && CEILINGS[env.ceiling] ? env.ceiling : 'r38';
+    if (k === 'layers' && env.ceilingLayers) return Math.max(TYPED.ceilingR[0], layersR(env.ceilingLayers).r);
+    return k === 'set' && env.ceilingR > 0 ? env.ceilingR : CEILINGS[k].rsi;
+  };
   // How leaky the shell of the building is. Leaks are sized the way a blower-door test sizes them:
   // the air changes an hour it takes to hold the building 50 Pa below outdoors (ACH50). That gives a
   // leakage area (at 4 Pa, with the usual flow exponent of 0.65), and the air that really passes
@@ -812,9 +963,9 @@
   // heat-loss handbooks), taken from the strip of floor along those walls.
   const FLOORS = {
     none: { label: 'A heated room below (loses nothing)' },
-    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9, air: 0.5 },
-    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75, air: 0.5 },
-    basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5, air: 0.5 },
+    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9, air: 0.5, bare: 'crawl', short: 'Crawl space' },
+    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75, air: 0.5, short: 'Crawl space' },
+    basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5, air: 0.5, short: 'Unheated basement' },
     slabIns: { label: 'Slab on the ground, edge insulated', edge: 0.85 },
     slab: { label: 'Slab on the ground, not insulated', edge: 1.26 },
   };
@@ -828,6 +979,41 @@
   const GROUNDS = { dry: { label: 'Dry or covered ground' }, damp: { label: 'Damp bare earth' } };
   // the air a leak brings in holds this much water (kg/kg): outdoor air, or part of it by way of the damp ground
   const leakHumidity = (wOut, ground) => (ground ? wOut + ground.share * (psy.wSat(ground.t) - wOut) : wOut);
+  // A floor over a crawl space or a basement by its R-value (`floorR` beside `floor`, on the building's conditions or
+  // on a room's tag; m2.K/W, the floor alone, framing and all, without its air films). The space under a better
+  // floor gets less of the building's heat and sits nearer to outdoors: its share goes by the square root of what
+  // the floor passes, from the bare floor's figure (which puts R-19 over a crawl space at 0.90, as listed).
+  // floorOf({ floor, floorR }) gives the entry the sums use: one of FLOORS, or one made for that R-value (the same
+  // object every time, so floors can be told apart by it).
+  const floorsTyped = new Map();
+  function floorOf(o) {
+    const key = o && own(FLOORS, o.floor) ? o.floor : 'none', f = FLOORS[key], r = o ? typed('floorR', o.floorR) : null;
+    if (!r || f.rsi == null) return f;
+    const id = key + '|' + r.toFixed(4);
+    let got = floorsTyped.get(id);
+    if (!got) {
+      const b = FLOORS[f.bare || key], u0 = 1 / (b.rsi + 2 / FILM_STILL), u = 1 / (r + 2 / FILM_STILL);
+      got = { label: f.short + ', floor of a typed R-value', short: f.short, rsi: r, share: Math.min(0.98, 1 - (1 - b.share) * Math.sqrt(u / u0)), air: f.air, typed: true, kind: key };
+      floorsTyped.set(id, got);
+    }
+    return got;
+  }
+  // Constructions in words: the page, the report to print and two versions side by side say them the same way.
+  // (us: feet and inches on screen; rv: writes an R-value in the units on screen)
+  const thinLen = (t, us) => {
+    if (!us) return (t < 0.0095 ? Math.round(t * 1e4) / 10 : Math.round(t * 1000)) + ' mm';
+    const s = Math.max(1, Math.round(t / IN * 16)), whole = Math.floor(s / 16);
+    let f = s % 16, d = 16;
+    while (f && f % 2 === 0) { f /= 2; d /= 2; }
+    return (whole ? whole + (f ? ' ' : '') : '') + (f ? f + '/' + d : '') + ' in';
+  };
+  const layersText = (layers, us) => (layers || []).map((l) => {
+    const m = LAYER_MATS[l.m] || LAYER_MATS.drywall, f = m.fill && own(FRAMING, l.fr) ? FRAMING[l.fr] : null;
+    return m.label + (m.rsi != null && !m.fill ? '' : ', ' + thinLen(l.t, us)) + (f ? ', ' + f.label.charAt(0).toLowerCase() + f.label.slice(1) : '');
+  }).join('; ');
+  const ceilingText = (o, rv, us) => (o.ceiling === 'set' ? 'Insulation of ' + rv(ceilingRsi(o)) + ' (typed)'
+    : o.ceiling === 'layers' ? rv(ceilingRsi(o)) + ', from its layers: ' + layersText(o.ceilingLayers, us) : (CEILINGS[o.ceiling] || CEILINGS.r38).label);
+  const floorText = (o, rv) => { const f = floorOf(o); return f.typed ? f.short + ', floor of ' + rv(f.rsi) + ' (typed)' : f.label; };
   const FLOOR_STRIP = 1.0;      // m of floor along the outside walls that a slab's edge loss is taken from
   const floorU = (f) => (f && f.rsi != null ? f.share / (f.rsi + 2 / FILM_STILL) : 0);      // W/m2.K, to the outdoor temperature
   const wallById = (scene, id) => scene.walls.find((w) => w.id === id);
@@ -1054,7 +1240,7 @@
       const half = rasterHalf(w.t, dx), h2 = (half - EPS) * (half - EPS);
       // the grid may draw the wall thicker than it is: keep its R-value and heat capacity
       const drawn = 2 * half;
-      const rcEff = m.rsi != null ? m.cap / drawn : m.rho * m.cp * w.t / drawn;
+      const rcEff = Math.max(wallCap(w0), 2.0e3) / drawn;
       // (the cap keeps the explicit conduction step stable for thin, very conductive walls)
       const kEff = Math.min(drawn / wallR(w0), 0.1 * rcEff * dx * dx / SIM_DT);
       const i0 = clampI(Math.floor((Math.min(w.x1, w.x2) - half) / dx)), i1 = clampI(Math.ceil((Math.max(w.x1, w.x2) + half) / dx));
@@ -1084,7 +1270,7 @@
       const half = rasterHalf(w.t, dx);
       const isOpen = o.open && !opts.forceClosed;
       // a shut vent is a thin louvre: it stops air but hardly insulates
-      const cond = o.kind === 'door' ? (o.dock ? DOCK.c : DOOR.c) : o.kind === 'vent' ? GLAZING.single.c : glassOf(o).c;
+      const pass = shutOf(o), cond = pass.c;
       // (share: on the big cells an opening is whole cells; shut, it passes the heat and the sun of its real width)
       const { cells, share } = openingCells(sim, w, o, half);
       // an air curtain over an open doorway: only the middle part of it passes air (openShare), at least one cell
@@ -1099,8 +1285,8 @@
         else {
           solid[c] = 1; tag[c] = o.kind === 'door' ? TAG_DOOR : o.kind === 'vent' ? TAG_VENT : TAG_WINDOW;
           kCond[c] = cond * 2 * half * share;
-          rhoCp[c] = o.kind === 'door' ? (o.dock ? DOCK.rhoCp : DOOR.rhoCp) : 1.0e5;
-          sim.absorb[c] = 0.6; sim.trans[c] = o.kind === 'window' ? Math.min(1, glassOf(o).sun * share) : 0;
+          rhoCp[c] = pass.rhoCp;
+          sim.absorb[c] = 0.6; sim.trans[c] = pass.sun > 0 ? Math.min(1, pass.sun * share) : 0;
           shut.push({ c, cond: cond * share, wall: 1 / wallR(w0), thick: 2 * half });
         }
       }
@@ -2542,6 +2728,8 @@
       weather: normWeather(s.env && s.env.weather),
     };
     if (out.env.ceiling === 'set') out.env.ceilingR = typed('ceilingR', s.env.ceilingR) || CEILINGS.set.rsi;
+    if (out.env.ceiling === 'layers') out.env.ceilingLayers = cleanLayers(s.env.ceilingLayers) || ceilingLayersFor('r38');
+    if (FLOORS[out.env.floor].rsi != null && typed('floorR', s.env.floorR)) out.env.floorR = typed('floorR', s.env.floorR);
     let seq = 1;
     const W = sceneW(out), H = sceneH(out), ids = new Map();
     for (const w of Array.isArray(s.walls) ? s.walls : []) {
@@ -2549,7 +2737,8 @@
         id: seq++, x1: num(w.x1, 0, -5, W + 5), y1: num(w.y1, 0, -5, H + 5), x2: num(w.x2, 0, -5, W + 5), y2: num(w.y2, 0, -5, H + 5),
         mat: MATERIALS[w.mat] ? w.mat : 'insulated', t: nearest(wallThicknesses(out), Number(w.t), 1),
       };
-      if (typed('r', w.r)) nw.r = typed('r', w.r);
+      const lay = cleanLayers(w.layers);
+      if (lay) nw.layers = lay; else if (typed('r', w.r)) nw.r = typed('r', w.r);
       ids.set(w.id, nw.id); out.walls.push(nw);
     }
     for (const o of Array.isArray(s.openings) ? s.openings : []) {
@@ -2559,6 +2748,7 @@
         kind: OPENING_LABEL[o.kind] ? o.kind : 'window', open: o.kind === 'gap' ? true : !!o.open, glazing: GLAZING[o.glazing] ? o.glazing : 'double',
       };
       if (o.dock && no.kind === 'door') no.dock = true;
+      if (no.kind === 'door' && own(DOORS, o.door) && !DOORS[o.door].over === !no.dock) no.door = o.door;
       if (no.kind === 'window') { if (typed('u', o.u)) no.u = typed('u', o.u); if (typed('shgc', o.shgc)) no.shgc = typed('shgc', o.shgc); }
       // its bottom and top above the floor, when they have been set by hand
       if (Number.isFinite(o.z0) && Number.isFinite(o.z1) && o.z1 > o.z0) { no.z0 = num(o.z0, 0, 0, 50); no.z1 = num(o.z1, 1, 0, 50); }
@@ -3069,7 +3259,7 @@
   ];
 
   return {
-    SIM_DT, MATERIALS, GLAZING, TYPED, typed, wallR, glassOf, labelU, LABEL_FILMS, ceilingRsi, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
+    SIM_DT, MATERIALS, GLAZING, TYPED, typed, wallR, wallCap, glassOf, DOORS, doorOf, shutOf, LAYER_MATS, FRAMING, LAYERS_MOST, LAYER_T, cleanLayers, layerOf, layersR, layersFor, ceilingLayersFor, layersLook, floorOf, thinLen, layersText, ceilingText, floorText, labelU, LABEL_FILMS, ceilingRsi, DEVICES, TAGS, EXAMPLES, OPENING_LABEL, MASS, STORE_AREA, SOAK, GROUNDS, leakHumidity, airNetwork, settleAir, pressureAt, fanPmax, PMAX,
     newScene, sceneW, sceneH, roomName, nameRoom, roomUse, setRoomUse, roomShell, setRoomShell, roomShells, floorAir, airVolume, heightAt, topHeight, wallProfile, ductOver, upperR, addWall, addRoom, addOpening, addDevice, addDuct, addRun, DUCT_DEFAULTS, Ducts, Roof,
     ductLen, ductEndsOn, ductEndsAt, setDuctEnd, projectOnDuct, splitDuct, openingSpan, deviceSpan, seenSpan, outdoorShare, econOf, supplySetting, boxTargets, boxUnits, redo, SAT_USUAL, GAS, burnsGas, makeupGas, gasUse, hoodArea, openShare, curtainDoor, DOCK, openingLabel, OPENING_TOOLS, heatMost, deviceTop, inAttic, CEILINGS, LEAKS, FLOORS, FLOOR_STRIP, floorU, leakArea, leakFlow, updateLeak, DOOR, cutOf, defaultCut, snapCut,
     wallById, wallLen, rasterHalf, projectOnWall, pointInDevice,

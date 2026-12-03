@@ -135,7 +135,7 @@
   const WORD = { on: 'switched on or off', sheet: 'its data sheet', fuel: 'its fuel', heatBy: 'what it heats with', econ: 'its economizer', dcv: 'outdoor air by CO₂', mode: 'heating or cooling', run: 'how it runs', tstat: 'its thermostat', back: 'where its air goes', sash: 'its sash', stops: 'the share it stops', catch: 'the share it catches', qmin: 'its least air', fan: 'its fan', thru: 'its air' };
   const PLACE = new Set(['x', 'y', 'angle', 'z', 'w', 'h']);
   function differences(a, b, opts) {
-    const fmt = Object.assign({}, SI, (opts && opts.fmt) || {}), lines = [];
+    const fmt = Object.assign({}, SI, (opts && opts.fmt) || {}), lines = [], us = !!(opts && opts.us);
     const add = (what, text) => lines.push({ what, text });
     // on the same grid, so the same place has the same numbers (switching units moves a layout cell for cell)
     if (S.gridOf(a) !== S.gridOf(b)) { a = JSON.parse(JSON.stringify(a)); S.convertGrid(a, S.gridOf(b)); }
@@ -183,7 +183,7 @@
     }
     // the rooms with a ceiling or a floor of their own: by the room's name where it has one
     {
-      const ceil = (t) => (!S.CEILINGS[t.ceiling] ? '' : t.ceiling === 'set' ? 'Insulation of ' + fmt.rvalue(S.ceilingRsi(t)) + ' (typed)' : label(S.CEILINGS, t.ceiling)), floor = (t) => (S.FLOORS[t.floor] ? label(S.FLOORS, t.floor) : '');
+      const ceil = (t) => (!S.CEILINGS[t.ceiling] ? '' : S.ceilingText(t, fmt.rvalue, us)), floor = (t) => (S.FLOORS[t.floor] ? S.floorText(t, fmt.rvalue) : '');
       const own = (s) => (s.roomTags || []).filter((t) => t.ceiling || t.floor || t.height > 0).map((t) => ({ name: t.name || '', ceil: ceil(t), floor: floor(t), high: t.height > 0 ? fmt.len(t.height) : '' }));
       const A = own(a), B = own(b), named = (l) => new Map(l.filter((x) => x.name).map((x) => [x.name, x])), na = named(A), nb = named(B), none = { ceil: '', floor: '', high: '' }, said = (v) => v || 'as the building';
       for (const name of new Set([...na.keys(), ...nb.keys()])) {
@@ -200,8 +200,9 @@
     // the settings that are not drawn
     const ea = a.env || {}, eb = b.env || {};
     for (const [key, name, table] of [['ceiling', 'Ceiling', S.CEILINGS], ['leak', 'Air leaks', S.LEAKS], ['floor', 'Under the floor', S.FLOORS], ['ground', 'The ground under it', S.GROUNDS], ['mass', 'What is in the rooms', S.MASS]]) {
-      const lab = (e) => (key === 'ceiling' && e.ceiling === 'set' ? 'Insulation of ' + fmt.rvalue(S.ceilingRsi(e)) + ' (typed)' : label(table, e[key]));
-      if (ea[key] !== eb[key]) add('env', name + ': ' + lab(ea) + ARROW + lab(eb));
+      const lab = (e) => (key === 'ceiling' && S.CEILINGS[e.ceiling] ? S.ceilingText(e, fmt.rvalue, us) : key === 'floor' && S.FLOORS[e.floor] ? S.floorText(e, fmt.rvalue) : label(table, e[key]));
+      // (the same kind on both sides with other layers, or another R-value typed for the floor, is a change too)
+      if (ea[key] !== eb[key] || ((key === 'ceiling' && ea.ceiling === 'layers') || key === 'floor') && lab(ea) !== lab(eb)) add('env', name + ': ' + lab(ea) + ARROW + lab(eb));
     }
     if (ea.ceiling === 'set' && eb.ceiling === 'set' && pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue)) add('env', 'Ceiling, R-value: ' + pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue));
     if (!near(a.depth, b.depth)) add('env', 'Ceiling height: ' + fmt.len(a.depth) + ARROW + fmt.len(b.depth));
@@ -209,26 +210,30 @@
     if (JSON.stringify(a.roof || null) !== JSON.stringify(b.roof || null)) add('roof', 'The roof');
     // walls
     {
-      const A = byId(a.walls), B = byId(b.walls), mats = new Map(), rs = new Map();
+      const A = byId(a.walls), B = byId(b.walls), mats = new Map(), rs = new Map(), layers = new Map();
       let added = 0, gone = 0, moved = 0;
       for (const [id, w] of B) {
         const o = A.get(id);
         if (!o) { added++; continue; }
-        if (o.mat !== w.mat) { const k = o.mat + '|' + w.mat; mats.set(k, (mats.get(k) || 0) + 1); }
+        // (a wall built up from layers on either side says what its layers come to: its look follows its layers)
+        const lay = o.layers || w.layers;
+        if (o.mat !== w.mat && !lay) { const k = o.mat + '|' + w.mat; mats.set(k, (mats.get(k) || 0) + 1); }
+        if (lay && JSON.stringify(o.layers || null) !== JSON.stringify(w.layers || null)) { const say = (x) => (x.layers ? 'layers of ' : '') + fmt.rvalue(S.wallR(x)), k = say(o) + ARROW + say(w); layers.set(k, (layers.get(k) || 0) + 1); }
         // an R-value typed, changed or taken back (a wall built another way says so above, unless its R-value was typed)
-        if ((o.r > 0 || w.r > 0) && !near(S.wallR(o), S.wallR(w))) { const k = pair(S.wallR(o), S.wallR(w), fmt.rvalue); if (k) rs.set(k, (rs.get(k) || 0) + 1); }
+        if (!lay && (o.r > 0 || w.r > 0) && !near(S.wallR(o), S.wallR(w))) { const k = pair(S.wallR(o), S.wallR(w), fmt.rvalue); if (k) rs.set(k, (rs.get(k) || 0) + 1); }
         if (!(near(o.x1, w.x1) && near(o.y1, w.y1) && near(o.x2, w.x2) && near(o.y2, w.y2) && near(o.t, w.t))) moved++;
       }
       for (const id of A.keys()) if (!B.has(id)) gone++;
       for (const [k, n] of mats) { const [from, to] = k.split('|'); add('walls', count(n, 'wall', 'walls') + ': ' + label(S.MATERIALS, from) + ARROW + label(S.MATERIALS, to)); }
       for (const [k, n] of rs) add('walls', count(n, 'wall', 'walls') + ', R-value: ' + k);
+      for (const [k, n] of layers) add('walls', count(n, 'wall', 'walls') + ', built up another way: ' + k);
       if (moved) add('walls', count(moved, 'wall', 'walls') + ' moved or made thicker or thinner');
       if (added) add('walls', count(added, 'wall', 'walls') + ' added');
       if (gone) add('walls', count(gone, 'wall', 'walls') + ' taken out');
     }
     // windows, doors and other openings
     {
-      const A = byId(a.openings), B = byId(b.openings), glass = new Map(), labels = new Map(), names = (list) => { const m = new Map(); for (const o of list) { const n = S.openingLabel(o).toLowerCase(); m.set(n, (m.get(n) || 0) + 1); } return [...m].map(([n, c]) => (c === 1 ? 'a ' + n : c + ' ' + n + 's')).join(', '); };
+      const A = byId(a.openings), B = byId(b.openings), glass = new Map(), labels = new Map(), doors = new Map(), names = (list) => { const m = new Map(); for (const o of list) { const n = S.openingLabel(o).toLowerCase(); m.set(n, (m.get(n) || 0) + 1); } return [...m].map(([n, c]) => (c === 1 ? 'a ' + n : c + ' ' + n + 's')).join(', '); };
       const added = [], gone = [];
       let sized = 0, kind = 0;
       for (const [id, o] of B) {
@@ -236,6 +241,7 @@
         if (!p) { added.push(o); continue; }
         if (p.kind !== o.kind || !!p.dock !== !!o.dock) { kind++; continue; }
         if (o.kind === 'window' && p.glazing !== o.glazing) { const k = p.glazing + '|' + o.glazing; glass.set(k, (glass.get(k) || 0) + 1); }
+        if (o.kind === 'door' && S.doorOf(p) !== S.doorOf(o)) { const k = (o.dock ? 'dock door' : 'door') + '|' + S.doorOf(p).label.toLowerCase() + ARROW + S.doorOf(o).label.toLowerCase(); doors.set(k, (doors.get(k) || 0) + 1); }
         // the figures of its label, typed, changed or taken back
         if (o.kind === 'window' && (p.u > 0 || o.u > 0 || p.shgc > 0 || o.shgc > 0)) {
           const x = S.glassOf(p), y = S.glassOf(o), u = pair(S.labelU(x.c), S.labelU(y.c), fmt.uvalue), g = pair(x.sun, y.sun, (v) => v.toFixed(2));
@@ -247,6 +253,7 @@
       for (const [id, o] of A) if (!B.has(id)) gone.push(o);
       for (const [k, n] of glass) { const [from, to] = k.split('|'); add('openings', count(n, 'window', 'windows') + ': ' + label(S.GLAZING, from).toLowerCase() + ARROW + label(S.GLAZING, to).toLowerCase()); }
       for (const [k, n] of labels) add('openings', count(n, 'window', 'windows') + ', ' + k);
+      for (const [k, n] of doors) { const [what, how] = k.split('|'); add('openings', count(n, what, what + 's') + ': ' + how); }
       if (kind) add('openings', count(kind, 'opening', 'openings') + ' changed to another kind');
       if (sized) add('openings', count(sized, 'window or door', 'windows or doors') + ' moved or resized');
       if (added.length) add('openings', 'Added: ' + names(added));

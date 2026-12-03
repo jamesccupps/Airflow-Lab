@@ -249,22 +249,26 @@
             const tall = HH(a) > HH(b) ? a : b, low = tall === a ? b : a, key = sim.cellAt(px + (tall === a ? nx : -nx) * reach, py + (tall === a ? ny : -ny) * reach);
             if (!claim.has(key)) claim.set(key, w.id); else if (claim.get(key) !== w.id) continue;
             let p = above.get(tall);
-            if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.upperR(sim, w, tall), ox: tall === a ? -nx : nx, oy: tall === a ? -ny : ny, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, above: true }; above.set(tall, p); rooms[tall].pieces.push(p); }
+            if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.upperR(sim, w, tall), ox: tall === a ? -nx : nx, oy: tall === a ? -ny : ny, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, doors: {}, above: true }; above.set(tall, p); rooms[tall].pieces.push(p); }
             p.length += ds; p.wallArea += ds * (HH(tall) - HH(low));
           }
           continue;
         }
         const Hr = HH(r);
         let p = found.get(r);
-        // (r: the wall's R-value, typed or its material's; windows: m2 of glass by kind, a kind with typed figures apart; glass: what each kind passes)
-        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0 }; found.set(r, p); rooms[r].pieces.push(p); }
+        // (r: the wall's R-value: its layers', typed, or its material's; windows: m2 of glass by kind, a kind with typed figures apart; glass: what each
+        // kind passes; doors: by kind of door, { area, c: what it passes shut without the films, sun: the share of the sun a glass door lets in })
+        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, doors: {} }; found.set(r, p); rooms[r].pieces.push(p); }
         p.length += ds; rooms[r].outside += ds; rooms[r].outsideArea += ds * Hr;
         const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
         if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * Hr; continue; }
         const z = S.openingSpan(o, Hr), tall = Math.max(0, Math.min(Hr, z[1]) - Math.max(0, z[0]));
         p.wallArea += ds * (Hr - tall);
         if (o.kind === 'window') { const g = (S.GLAZING[o.glazing] ? o.glazing : 'double') + (o.u > 0 || o.shgc > 0 ? '|' + (o.u || '') + '|' + (o.shgc || '') : ''); p.windows[g] = (p.windows[g] || 0) + ds * tall; p.glass[g] = p.glass[g] || S.glassOf(o); if (o.open) rooms[r].openOut += ds * tall; }
-        else if (o.kind === 'door') { p.doorArea += ds * tall; p.doorC += ds * tall * (o.dock ? S.DOCK.c : S.DOOR.c); if (o.open) rooms[r].openOut += ds * tall; }
+        else if (o.kind === 'door') {
+          const dk = S.doorOf(o), key = (o.dock ? 'over:' : 'door:') + dk.label, e = p.doors[key] || (p.doors[key] = { area: 0, c: dk.c, sun: dk.sun || 0, label: dk.label, over: !!o.dock });
+          e.area += ds * tall; p.doorArea += ds * tall; p.doorC += ds * tall * dk.c; if (o.open) rooms[r].openOut += ds * tall;
+        }
         else rooms[r].openOut += ds * tall;      // a vent standing open, or an opening with no door, to outdoors: a hole
       }
     }
@@ -329,9 +333,11 @@
       return rooms.map((rm, i) => {
         const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeilOf(rm) * rm.area * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
-          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = sunOn(p.ox, p.oy), ud = U(p.doorArea > 0 ? p.doorArea / p.doorC : 1 / S.DOOR.c);
-          L.walls += uw * p.wallArea * dT; L.doors += ud * p.doorArea * dT;
-          L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + ud * p.doorArea * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
+          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = sunOn(p.ox, p.oy);
+          L.walls += uw * p.wallArea * dT;
+          let dark = 0;      // W/K through the doors that are not glass: the sun warms their faces
+          for (const k of Object.keys(p.doors)) { const e = p.doors[k], ud = U(1 / e.c); L.doors += ud * e.area * dT; if (e.sun > 0) L.sunGlass += e.sun * e.area * sun; else dark += ud * e.area; }
+          L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + dark * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
           for (const g of Object.keys(p.windows)) { L.windows += U(1 / p.glass[g].c) * p.windows[g] * dT; L.sunGlass += p.glass[g].sun * p.windows[g] * sun; }
         }
         L.floor = floorOf(rm) * dT;
@@ -392,7 +398,7 @@
       for (const p of rm.pieces) {
         const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
         if (p.wallArea > 0) faces.push({ r: p.r, area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
-        if (p.doorArea > 0) faces.push({ r: p.doorArea / p.doorC, area: p.doorArea, ox: p.ox, oy: p.oy, glass: 0, takes: 0.6 });
+        for (const k of Object.keys(p.doors)) { const e = p.doors[k]; faces.push({ r: 1 / e.c, area: e.area, ox: p.ox, oy: p.oy, glass: e.sun, takes: e.sun > 0 ? 0 : 0.6 }); }
         for (const g of Object.keys(p.windows)) faces.push({ r: 1 / p.glass[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: p.glass[g].sun, takes: 0 });
       }
       for (const d of rm.units) units.push(d);

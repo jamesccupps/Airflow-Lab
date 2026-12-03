@@ -202,6 +202,16 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .live .readings { margin-bottom: 5px; }
 .live-title { font-size: 11px; color: var(--dim); margin-bottom: 6px; }
 /* a heat pump's data sheet: one small table for each outdoor temperature */
+/* the layers a wall or a ceiling is built up from: a block for each */
+.layers { margin: 0 0 8px; }
+.layer { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px; margin-bottom: 6px; display: grid; gap: 5px; }
+.layer select, .layer input[type=number] { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 5px; height: 26px; padding: 0 4px; width: 100%; min-width: 0; }
+.layer-line { display: flex; align-items: center; gap: 5px; }
+.layer .layer-line input[type=number] { width: 62px; flex: none; padding: 0 6px; user-select: text; }
+.layer-line .unit { color: var(--dim); font-size: 11px; }
+.layer-r { margin-left: auto; margin-right: 4px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.btn.mini { height: 22px; width: 22px; padding: 0; font-size: 12px; flex: none; }
+.layers .actions { margin: 0; }
 .sheet { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 10px; margin-bottom: 10px; }
 .sheet-title { font-size: 11px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; color: var(--dim); margin: 2px 0 7px; }
 .sheet-add + .sheet-title { margin-top: 14px; }
