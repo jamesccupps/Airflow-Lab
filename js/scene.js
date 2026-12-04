@@ -564,14 +564,15 @@
   // count the rooms that have their own.
   function roomShells(scene, sim) {
     const n = sim.rooms ? sim.rooms.length : 0, env = scene.env || {};
-    const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(floorOf(env)), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
+    const upper = storeyNow(scene) > 0;      // (an upper storey stands on the storey below: what is under the building is under the lowest one)
+    const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(upper ? FLOORS.none : floorOf(env)), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
     const high = new Array(n).fill(scene.depth), hasH = new Uint8Array(n);
     for (const t of scene.roomTags || []) {
       if (!t.ceiling && !t.floor && !t.height) continue;
       const c = sim.cellAt(t.x, t.y), r = c >= 0 ? sim.roomOf[c] : -1;
       if (!(r >= 0 && r < n)) continue;
       if (!hasC[r] && own(CEILINGS, t.ceiling)) { hasC[r] = 1; ceil[r] = ceilingRsi(t); }
-      if (!hasF[r] && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = floorOf(t); }
+      if (!hasF[r] && !upper && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = floorOf(t); }
       if (!hasH[r] && scene.mode === 'plan' && t.height > 0) { hasH[r] = 1; high[r] = t.height; }
     }
     return { ceil, floor, high, ownCeil: hasC.reduce((a, v) => a + v, 0), ownFloor: hasF.reduce((a, v) => a + v, 0), ownHigh: hasH.reduce((a, v) => a + v, 0) };
@@ -612,6 +613,167 @@
     if (shell) Object.assign(tag, shell);
     scene.roomTags.push(tag);
     return true;
+  }
+
+  // --- more than one storey ------------------------------------------------------
+  // A building of several storeys is several plans on the same grid, one above the other: scene.storeys, from the
+  // bottom up, and scene.storey, the one shown. The plan of the storey shown is the scene's own (walls, openings,
+  // devices, ducts, roomTags, depth, seq), exactly as in a building of one storey, and its place in the list holds
+  // only its name; the others keep their plan there. The weather, the conditions, the roof, the design days and the
+  // cut belong to the building. A layout of one storey has no list at all, and nothing here touches it.
+  //   - A ceiling with a storey above it and a floor with a storey below it lose nothing: the storeys are taken to
+  //     be at the same temperature. The part of a storey that nothing covers has the roof and the ceiling's
+  //     insulation; a floor that sticks out over outdoor air is FLOOR_OVER. What is under the floor (Conditions) is
+  //     under the lowest storey only.
+  //   - The air that moves is the air of the storey shown. No air passes from one storey to another.
+  //   - The air leaks go by how many storeys the building has (leakFlow), each storey's cracks by its own volume.
+  const STOREYS_MOST = 8, FLOOR_T = 0.3048;      // (FLOOR_T: the floor between two storeys, 1 ft: a storey's floor is that far above the ceiling below)
+  const PLAN_KEYS = ['depth', 'walls', 'openings', 'devices', 'ducts', 'roomTags', 'seq'];
+  const FLOOR_OVER = { label: 'A floor over outdoor air (R-19)', short: 'Over outdoor air', rsi: 3.3, share: 1, over: true };
+  const STOREY_NAMES = ['First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor', 'Sixth floor', 'Seventh floor', 'Eighth floor'];
+  const storeyCount = (s) => (s && s.mode === 'plan' && Array.isArray(s.storeys) && s.storeys.length > 1 ? s.storeys.length : 1);
+  const storeyNow = (s) => (storeyCount(s) > 1 ? Math.max(0, Math.min(s.storeys.length - 1, s.storey | 0)) : 0);
+  const storeyName = (s, k) => { const p = storeyCount(s) > 1 ? s.storeys[k] : null; return (p && p.name) || STOREY_NAMES[k] || 'Floor ' + (k + 1); };
+  const planOf = (s) => { const p = {}; for (const k of PLAN_KEYS) p[k] = s[k]; return p; };
+  // The plan of storey k: the scene's own lists for the one shown.
+  const storeyPlan = (scene, k) => (storeyCount(scene) < 2 || k === storeyNow(scene) ? planOf(scene) : scene.storeys[k]);
+  // every plan of the building that holds coordinates: the scene itself (the storey shown) and the stored ones
+  const everyPlan = (scene) => [scene].concat(storeyCount(scene) > 1 ? scene.storeys.filter((p) => p && Array.isArray(p.walls)) : []);
+  // (after stored plans were changed in place: new objects, so nothing remembered about the old ones is used)
+  const freshPlans = (scene) => { if (storeyCount(scene) > 1) scene.storeys = scene.storeys.map((p) => Object.assign({}, p)); };
+  // A scene object for storey k: the building's settings with that storey's plan (the scene itself for the one shown).
+  // It is for reading: a change to its lists is a change to the storey, but a list that is replaced is not put back.
+  function storeyScene(scene, k) {
+    const n = storeyCount(scene), now = storeyNow(scene);
+    if (n < 2 || k === now || !(k >= 0 && k < n)) return scene;
+    const sc = Object.assign({}, scene, planOf(scene.storeys[k]));
+    sc.storeys = scene.storeys.map((p, j) => (j === now ? Object.assign({ name: p.name || '' }, planOf(scene)) : p));
+    sc.storey = k;
+    return sc;
+  }
+  // Show storey k: its plan becomes the scene's own, and the plan that was shown goes into the list.
+  function showStorey(scene, k) {
+    const n = storeyCount(scene), now = storeyNow(scene);
+    if (n < 2 || k === now || !(k >= 0 && k < n)) return false;
+    const there = scene.storeys[k];
+    scene.storeys[now] = Object.assign({ name: scene.storeys[now].name || '' }, planOf(scene));
+    for (const key of PLAN_KEYS) scene[key] = there[key];
+    scene.storeys[k] = { name: there.name || '' };
+    scene.storey = k;
+    return true;
+  }
+  // Add a storey on top and show it. walls: walls to begin it with (copies are made: the outside walls of the storey
+  // below, as a rule). It has the ceiling height of the storey under it. false when there are STOREYS_MOST already.
+  function addStorey(scene, walls) {
+    if (scene.mode !== 'plan') return false;
+    const many = storeyCount(scene) > 1, list = many ? scene.storeys : [{ name: '' }], now = many ? storeyNow(scene) : 0;
+    if (list.length >= STOREYS_MOST) return false;
+    const top = list.length - 1, depth = top === now ? scene.depth : list[top].depth;
+    let seq = 1;
+    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; return c; });
+    list.push({ name: '', depth, walls: copies, openings: [], devices: [], ducts: [], roomTags: [], seq });
+    scene.storeys = list; scene.storey = now;
+    showStorey(scene, list.length - 1);
+    return true;
+  }
+  // Take storey k away, with everything on it (another one is shown first if it was the one shown). With one storey
+  // left the layout is a building of one storey again.
+  function removeStorey(scene, k) {
+    const n = storeyCount(scene);
+    if (n < 2 || !(k >= 0 && k < n)) return false;
+    if (k === storeyNow(scene)) showStorey(scene, k > 0 ? k - 1 : 1);
+    const now = storeyNow(scene);
+    scene.storeys.splice(k, 1);
+    scene.storey = now > k ? now - 1 : now;
+    if (scene.storeys.length < 2) { delete scene.storeys; delete scene.storey; }
+    return true;
+  }
+  function nameStorey(scene, k, name) {
+    if (storeyCount(scene) < 2 || !scene.storeys[k]) return false;
+    scene.storeys[k].name = String(name || '').trim().slice(0, 24);
+    return true;
+  }
+  // How high the floor of storey k is above the floor of the lowest one, m.
+  function storeyBase(scene, k) {
+    let z = 0;
+    for (let j = 0, n = storeyCount(scene); j < k && j < n; j++) z += storeyPlan(scene, j).depth + FLOOR_T;
+    return z;
+  }
+  // The cells of a plan that are inside the building (its rooms and the walls round them), with every window and
+  // door taken as shut. sc: a scene object with that plan's walls.
+  function planFoot(sc) {
+    const nx = sc.nx, ny = sc.ny, dx = sc.dx, n = nx * ny, solid = new Uint8Array(n);
+    const clampI = (v) => Math.max(0, Math.min(nx - 1, v)), clampJ = (v) => Math.max(0, Math.min(ny - 1, v));
+    for (const w0 of sc.walls || []) {
+      // (the cells a wall takes, as rasterize finds them)
+      const w = rasterLine(w0, dx), half = rasterHalf(w.t, dx), h2 = (half - EPS) * (half - EPS);
+      const i0 = clampI(Math.floor((Math.min(w.x1, w.x2) - half) / dx)), i1 = clampI(Math.ceil((Math.max(w.x1, w.x2) + half) / dx));
+      const j0 = clampJ(Math.floor((Math.min(w.y1, w.y2) - half) / dx)), j1 = clampJ(Math.ceil((Math.max(w.y1, w.y2) + half) / dx));
+      const ex = w.x2 - w.x1, ey = w.y2 - w.y1, L2 = ex * ex + ey * ey;
+      for (let j = j0; j <= j1; j++) {
+        const py = (j + 0.5) * dx;
+        for (let i = i0; i <= i1; i++) {
+          const px = (i + 0.5) * dx;
+          let t = L2 > 0 ? ((px - w.x1) * ex + (py - w.y1) * ey) / L2 : 0;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          const qx = px - (w.x1 + t * ex), qy = py - (w.y1 + t * ey);
+          if (qx * qx + qy * qy < h2) solid[i + j * nx] = 1;
+        }
+      }
+    }
+    // outdoors: what the air reaches from the edge of the field
+    const roomOf = new Int8Array(n), stack = new Int32Array(n);
+    let sp = 0;
+    for (let c = 0; c < n; c++) if (solid[c]) roomOf[c] = -1;
+    const reach = (c) => { if (roomOf[c] === 0) { roomOf[c] = -2; stack[sp++] = c; } };
+    for (let i = 0; i < nx; i++) { reach(i); reach(i + (ny - 1) * nx); }
+    for (let j = 0; j < ny; j++) { reach(j * nx); reach(nx - 1 + j * nx); }
+    while (sp) {
+      const c = stack[--sp], i = c % nx, j = (c / nx) | 0;
+      if (i > 0) reach(c - 1); if (i < nx - 1) reach(c + 1); if (j > 0) reach(c - nx); if (j < ny - 1) reach(c + nx);
+    }
+    return Roof.footprint(roomOf, nx, ny, dx);
+  }
+  // (the footprint of a stored storey is kept with its plan; the storey shown is worked out each time)
+  const footCache = new WeakMap();
+  function footOfPlan(scene, j) {
+    const p = scene.storeys[j];
+    if (!p || !Array.isArray(p.walls)) return planFoot(scene);
+    const key = scene.nx + '|' + scene.ny + '|' + scene.dx;
+    let got = footCache.get(p);
+    if (!got || got.key !== key) { got = { key, foot: planFoot(Object.assign({}, scene, planOf(p))) }; footCache.set(p, got); }
+    return got.foot;
+  }
+  // What stands over and under the storey shown: n storeys, this is storey k, over[c] / under[c]: cell c has a storey
+  // right above / right below it (null: there is no such storey).
+  function storeyMasks(scene) {
+    const n = storeyCount(scene), k = storeyNow(scene);
+    if (n < 2) return { n: 1, k: 0, over: null, under: null };
+    return { n, k, over: k < n - 1 ? footOfPlan(scene, k + 1) : null, under: k > 0 ? footOfPlan(scene, k - 1) : null };
+  }
+  // A solver object for every storey, from the bottom up: [{ k, live, scene, sim, foot, base, name }]. The storey shown
+  // has the one given; each of the others has one made for its plan and kept until that plan, the building's grid, its
+  // heat store, leaks or roof, or the footprint of the storey above or below it changes. They are for reading what a
+  // layout is (its rooms, its stores, its ducts, its roof): nothing steps them. foot: the storey's cells inside the
+  // building (null in a building of one storey); base: the height of its floor.
+  const simCache = new WeakMap();
+  const hashOf = (a) => { let h = 2166136261; if (a) for (let i = 0; i < a.length; i++) { h ^= a[i]; h = Math.imul(h, 16777619); } return h >>> 0; };
+  function storeySims(scene, sim) {
+    const n = storeyCount(scene), now = storeyNow(scene);
+    if (n < 2) return [{ k: 0, live: true, scene, sim, foot: null, base: 0, name: '' }];
+    const foots = [];
+    for (let j = 0; j < n; j++) foots.push(j === now ? Roof.footprint(sim.roomOf, sim.nx, sim.ny, sim.dx) : footOfPlan(scene, j));
+    const env = scene.env || {}, common = [scene.nx, scene.ny, scene.dx, env.mass, env.leak, JSON.stringify(scene.roof || null)].join('|');
+    const out = [];
+    for (let j = 0; j < n; j++) {
+      const base = storeyBase(scene, j), name = storeyName(scene, j);
+      if (j === now) { out.push({ k: j, live: true, scene, sim, foot: foots[j], base, name }); continue; }
+      const p = scene.storeys[j], sig = common + '|' + hashOf(foots[j - 1]) + '|' + hashOf(foots[j + 1]), sc = storeyScene(scene, j);
+      let got = simCache.get(p);
+      if (!got || got.sig !== sig) { got = { sig, sim: createSim(sc) }; simCache.set(p, got); }
+      out.push({ k: j, live: false, scene: sc, sim: got.sim, foot: foots[j], base, name });
+    }
+    return out;
   }
 
   // --- typed sizes -------------------------------------------------------------
@@ -955,7 +1117,12 @@
     drafty: { label: 'Very leaky: old and drafty', ach50: 20 },
   };
   const leakArea = (ach50, volume) => ach50 * volume / 3600 * Math.pow(4 / 50, 0.65) / Math.sqrt(2 * 4 / AIR.rho) * 1e4;      // cm2
-  const leakFlow = (area, dT, wind) => area * Math.sqrt(0.000145 * Math.abs(dT) + 0.000174 * wind * wind) / 1000;           // m3/s
+  // (storeys: how many the building has. The model's own figures for one, two and three storeys, in a street of
+  // buildings about as tall (its shelter class 3); beyond three the first figure goes on by the height and the second
+  // by the height to the power 0.4, which is how the table's three figures run)
+  const LEAK_STACK = [0.000145, 0.000290, 0.000435], LEAK_WIND = [0.000174, 0.000231, 0.000271];
+  const leakCoef = (storeys) => { const n = Math.max(1, Math.round(storeys || 1)); return n <= 3 ? [LEAK_STACK[n - 1], LEAK_WIND[n - 1]] : [LEAK_STACK[0] * n, LEAK_WIND[0] * Math.pow(n, 0.4)]; };
+  const leakFlow = (area, dT, wind, storeys) => { const k = leakCoef(storeys); return area * Math.sqrt(k[0] * Math.abs(dT) + k[1] * wind * wind) / 1000; };           // m3/s
   // What is under the floor of a floor plan, and the heat that goes down through it. The space below
   // is not drawn: it is taken to sit part of the way (`share`) from the rooms to the outdoor
   // temperature, which gives a loss per m2 of floor to outdoors. A slab on the ground loses its heat
@@ -1299,10 +1466,11 @@
     sim.clearSources();
     setHeights(scene, sim, gap, owner, shut);
     // the ceiling over the rooms, and the roof and attic above it (floor plans)
+    { const st = storeyMasks(scene); sim.storeys = st.n; sim.storey = st.k; sim.over = st.over; sim.under = st.under; }      // (a building of several storeys: what is right above and below this one)
     if (scene.mode === 'plan') {
       let R = sim.planRoof;
       if (!R || R.nx !== nx || R.ny !== ny || R.dx !== dx) R = sim.planRoof = new Roof.Roof(nx, ny, dx);
-      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), roomCeil: roomShells(scene, sim).ceil, depth: scene.depth, roomHigh: sim.tall ? sim.roomHigh : null });
+      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), roomCeil: roomShells(scene, sim).ceil, depth: scene.depth, roomHigh: sim.tall ? sim.roomHigh : null, covered: sim.over });
       const list = [];
       for (let c = 0; c < n; c++) { const u = R.ceilU[c]; sim.topH[c] = u > 0 ? u / sim.depth : 0; if (u > 0) list.push(c); }
       sim.topCells = Int32Array.from(list);
@@ -2080,6 +2248,13 @@
       }
     }
     sim.botCells = kinds.length > 1 ? Int32Array.from(list).sort() : Int32Array.from(list);
+    if (sim.under) {
+      // an upper storey: over the storey below its floor loses nothing; where it sticks out, it is a floor over outdoor air
+      const u = floorU(FLOOR_OVER), over = [];
+      sim.botH.fill(0);
+      for (const c of indoor) if (!sim.under[c]) { sim.botH[c] = u / sim.depth; over.push(c); }
+      sim.botCells = Int32Array.from(over);
+    }
   }
   // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
   // (works for the flat solver and for 3D air alike)
@@ -2122,7 +2297,7 @@
     // Wind and warmth move air through the cracks both ways; a fan that is not matched by another pushes air through
     // them one way. The two do not add: together they come to the root of the sum of their squares (the usual rule
     // for an unbalanced fan), so the two-way trade is what is left of that once the fan's own air is taken off.
-    const natural = leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0), fans = sim.mechLeak || 0;
+    const natural = leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0, sim.storeys), fans = sim.mechLeak || 0;
     sim.setLeak(Math.max(0, Math.sqrt(natural * natural + fans * fans) - fans));
   }
 
@@ -2642,9 +2817,11 @@
     const u = unitOf(scene), W0 = sceneW(scene), H0 = sceneH(scene), W = to.n[0] * to.k * u, H = to.n[1] * to.k * u, cell = to.k * u;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const see = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
-    for (const w of scene.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
-    for (const d of scene.devices) see(d.x, d.y);
-    for (const d of scene.ducts || []) { see(d.x1, d.y1); see(d.x2, d.y2); }
+    for (const p of everyPlan(scene)) {      // (every storey)
+      for (const w of p.walls) { see(w.x1, w.y1); see(w.x2, w.y2); }
+      for (const d of p.devices) see(d.x, d.y);
+      for (const d of p.ducts || []) { see(d.x1, d.y1); see(d.x2, d.y2); }
+    }
     // from the middle of the old field to the middle of the new one, in whole drawing units; into a smaller
     // field, as near to that as keeps everything a cell clear of its edge
     let sx = (W - W0) / 2, sy = (H - H0) / 2;
@@ -2654,10 +2831,13 @@
       sx = fit(x0, x1, W, sx); sy = fit(y0, y1, H, sy);
     }
     sx = r4(Math.round(sx / u) * u); sy = r4(Math.round(sy / u) * u);
-    for (const w of scene.walls) { w.x1 = r4(w.x1 + sx); w.y1 = r4(w.y1 + sy); w.x2 = r4(w.x2 + sx); w.y2 = r4(w.y2 + sy); }
-    for (const d of scene.devices) { d.x = r4(d.x + sx); d.y = r4(d.y + sy); }
-    for (const d of scene.ducts || []) { d.x1 = r4(d.x1 + sx); d.y1 = r4(d.y1 + sy); d.x2 = r4(d.x2 + sx); d.y2 = r4(d.y2 + sy); }
-    for (const t of scene.roomTags || []) { t.x = r4(t.x + sx); t.y = r4(t.y + sy); }
+    for (const p of everyPlan(scene)) {
+      for (const w of p.walls) { w.x1 = r4(w.x1 + sx); w.y1 = r4(w.y1 + sy); w.x2 = r4(w.x2 + sx); w.y2 = r4(w.y2 + sy); }
+      for (const d of p.devices) { d.x = r4(d.x + sx); d.y = r4(d.y + sy); }
+      for (const d of p.ducts || []) { d.x1 = r4(d.x1 + sx); d.y1 = r4(d.y1 + sy); d.x2 = r4(d.x2 + sx); d.y2 = r4(d.y2 + sy); }
+      for (const t of p.roomTags || []) { t.x = r4(t.x + sx); t.y = r4(t.y + sy); }
+    }
+    freshPlans(scene);
     if (scene.blueprint) { scene.blueprint.cx += sx; scene.blueprint.cy += sy; }
     if (scene.cut) scene.cut.at = r4(scene.cut.at + (scene.cut.dir === 'x' ? sy : sx));
     scene.dx = r4(cell); scene.nx = to.n[0]; scene.ny = to.n[1];
@@ -2674,16 +2854,19 @@
     if (from === to) return 1;
     const k = (v) => r4(Math.round(v / from * 1e4) / 1e4 * to);
     scene.dx = k(scene.dx);
-    for (const w of scene.walls) { w.x1 = k(w.x1); w.y1 = k(w.y1); w.x2 = k(w.x2); w.y2 = k(w.y2); w.t = k(w.t); }
-    for (const o of scene.openings) { o.pos = k(o.pos); o.w = k(o.w); }
-    for (const d of scene.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
-    for (const d of scene.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
-    for (const t of scene.roomTags || []) { t.x = k(t.x); t.y = k(t.y); if (t.height > 0) t.height = scene.grid === 'ft' ? Math.round(t.height / FT * 2) / 2 * FT : Math.round(t.height * 10) / 10; }
+    for (const p of everyPlan(scene)) {      // (every storey)
+      for (const w of p.walls) { w.x1 = k(w.x1); w.y1 = k(w.y1); w.x2 = k(w.x2); w.y2 = k(w.y2); w.t = k(w.t); }
+      for (const o of p.openings) { o.pos = k(o.pos); o.w = k(o.w); }
+      for (const d of p.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
+      for (const d of p.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
+      for (const t of p.roomTags || []) { t.x = k(t.x); t.y = k(t.y); if (t.height > 0) t.height = scene.grid === 'ft' ? Math.round(t.height / FT * 2) / 2 * FT : Math.round(t.height * 10) / 10; }
+    }
     if (scene.blueprint) { const b = scene.blueprint, f = to / from; b.cx *= f; b.cy *= f; b.mpp *= f; }
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
     // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
-    scene.depth = scene.grid === 'ft' ? Math.round(scene.depth / FT * 2) / 2 * FT : Math.round(scene.depth * 10) / 10;
+    for (const p of everyPlan(scene)) p.depth = scene.grid === 'ft' ? Math.round(p.depth / FT * 2) / 2 * FT : Math.round(p.depth * 10) / 10;
+    freshPlans(scene);
     return to / from;
   }
 
@@ -2843,6 +3026,18 @@
       }
     }
     out.seq = seq;
+    // the other storeys of a building of several: each is checked like the plan above, on the same grid
+    if (out.mode === 'plan' && Array.isArray(s.storeys) && s.storeys.length > 1) {
+      const list = s.storeys.slice(0, STOREYS_MOST), now = Math.max(0, Math.min(list.length - 1, s.storey | 0));
+      out.storeys = list.map((p, j) => {
+        const name = p && typeof p.name === 'string' ? p.name.trim().slice(0, 24) : '';
+        if (j === now) return { name };
+        const src = p && typeof p === 'object' ? p : {};
+        const q = normalize({ mode: 'plan', grid: s.grid, dx: s.dx, nx: s.nx, ny: s.ny, depth: src.depth, walls: src.walls, openings: src.openings, devices: src.devices, ducts: src.ducts, roomTags: src.roomTags });
+        return Object.assign({ name }, planOf(q));
+      });
+      out.storey = now;
+    }
     return out;
   }
   function num(v, dflt, lo, hi) {
@@ -3269,5 +3464,6 @@
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
+    STOREYS_MOST, FLOOR_T, FLOOR_OVER, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, leakCoef,
   };
 });

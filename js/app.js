@@ -367,7 +367,7 @@
     if (S.gridOf(state.scene) !== wantGrid()) { S.convertGrid(state.scene, wantGrid()); json = JSON.stringify(state.scene); }
     lastCommitted = json;
     if (prev.dx !== state.scene.dx || prev.nx !== state.scene.nx) makeSim();
-    else if (prev.mode !== state.scene.mode) resetSim();
+    else if (prev.mode !== state.scene.mode || S.storeyNow(prev) !== S.storeyNow(state.scene) || S.storeyCount(prev) !== S.storeyCount(state.scene)) { state.sel = null; state.multi = null; resetSim(); }      // (another storey is shown: its air starts from rest)
     else markDirty();
     if (state.multi) { state.multi = state.multi.filter(itemOf); if (state.multi.length < 2) state.multi = null; }
     if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = state.multi ? state.multi[0] : null;
@@ -393,6 +393,62 @@
   }
   function undo() { if (undoStack.length) { redoStack.push(lastCommitted); restore(undoStack.pop()); } }
   function redo() { if (redoStack.length) { undoStack.push(lastCommitted); restore(redoStack.pop()); } }
+
+  // --- storeys ---------------------------------------------------------------------
+  // The storey shown has changed (another one was picked, one was added or taken away, or an undo step went back to
+  // another): nothing stays picked, and its air starts from rest. Picking a storey is not an undo step of its own.
+  function storeyChanged() {
+    state.sel = null; state.multi = null;
+    if (app.editor) app.editor.cancel(true);
+    lastCommitted = JSON.stringify(state.scene);
+    resetSim(); autosave(); refreshAll(); chartRefresh(true);
+    setDock(state.dockOpen && sensors().length > 0);
+    if (state.show === 'plan' && renderer.cssW > 1) renderer.wallsDirty = true;
+  }
+  function showStorey(k) { if (S.showStorey(state.scene, k)) storeyChanged(); }
+  function addStorey() {
+    const sc = state.scene;
+    if (sc.mode !== 'plan') return;
+    if (S.storeyCount(sc) >= S.STOREYS_MOST) { toast('A building here has ' + S.STOREYS_MOST + ' storeys at most.', 4000); return; }
+    if (state.dirty) { S.rasterize(sc, state.sim); state.dirty = false; }
+    // it starts with the outside walls of the top storey
+    const sts = S.storeySims(sc, state.sim), top = sts[sts.length - 1], ids = new Set();
+    for (const rm of Loads.takeoff(sc, state.sim)) if ((rm.storey || 0) === top.k) for (const q of rm.pieces) if (!q.above) ids.add(q.wall);
+    const walls = top.scene.walls.filter((w) => ids.has(w.id));
+    if (!walls.length) { toast('Draw the rooms of this storey first: a new storey starts with the outside walls of the one under it.', 5000); return; }
+    undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
+    redoStack.length = 0;
+    S.addStorey(sc, walls);
+    storeyChanged();
+    toast(S.storeyName(sc, S.storeyNow(sc)) + ' added, with the outside walls of the storey under it. Draw its rooms, windows and equipment.', 6000);
+  }
+  function removeStorey(k) {
+    const sc = state.scene, name = S.storeyName(sc, k);
+    if (S.storeyCount(sc) < 2) return;
+    undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
+    redoStack.length = 0;
+    S.removeStorey(sc, k);
+    storeyChanged();
+    toast(name + ' taken away, with everything on it. Undo brings it back.', 5000);
+  }
+  // The storeys under Conditions: each with its name, and a button to take it away.
+  function storeyFields(body) {
+    const sc = state.scene, n = S.storeyCount(sc), now = S.storeyNow(sc);
+    if (n < 2) return;
+    const box = el('div', 'storeys'); box.id = 'storeyList';
+    box.append(el('div', 'live-title', 'Storeys, from the top down'));
+    for (let k = n - 1; k >= 0; k--) {
+      const row = el('div', 'storey-row' + (k === now ? ' on' : '')), inp = el('input'), go = el('button', 'btn mini wide', k === now ? 'Shown' : 'Show'), del = el('button', 'btn mini', '×');
+      inp.type = 'text'; inp.maxLength = 24; inp.value = S.storeyName(sc, k); inp.dataset.k = 'storeyname' + k; inp.setAttribute('aria-label', 'Name of storey ' + (k + 1));
+      inp.addEventListener('change', () => { S.nameStorey(sc, k, inp.value.trim() === S.storeyName(Object.assign({}, sc, { storeys: sc.storeys.map(() => ({})) }), k) ? '' : inp.value); commit(); });
+      go.type = 'button'; go.disabled = k === now; go.dataset.k = 'storeyshow' + k; go.addEventListener('click', () => showStorey(k));
+      del.type = 'button'; del.dataset.k = 'storeydel' + k; del.title = 'Take this storey away, with everything on it'; del.setAttribute('aria-label', 'Take ' + S.storeyName(sc, k) + ' away'); del.addEventListener('click', () => removeStorey(k));
+      row.append(inp, go, del); box.append(row);
+    }
+    body.append(box);
+    body.append(el('p', 'hintline', 'The drawing, the ceiling height and the room settings are those of the storey shown: ' + S.storeyName(sc, now) + '. A ceiling under a storey above and a floor over a storey below lose nothing; '
+      + 'the roof and the ceiling insulation are over whatever no storey covers. The air that moves is this storey\'s: none passes between storeys.'));
+  }
 
   // --- selection ---------------------------------------------------------------
   // A room is selected by a point inside it, since rooms are whatever the walls enclose.
@@ -813,7 +869,8 @@
   // the walls with a room on one side and outdoors on the other (their ids)
   function outsideWalls() {
     const ids = new Set();
-    for (const rm of Loads.takeoff(state.scene, state.sim)) for (const q of rm.pieces) if (!q.above) ids.add(q.wall);
+    const now = S.storeyNow(state.scene);      // (of the storey shown)
+    for (const rm of Loads.takeoff(state.scene, state.sim)) if ((rm.storey || 0) === now) for (const q of rm.pieces) if (!q.above) ids.add(q.wall);
     return ids;
   }
   function actionRow(parent, buttons) {
@@ -1288,9 +1345,12 @@
         c.querySelector('select').dataset.k = 'roomceiling'; c.title = 'The ceiling over this room, where it is not the one the building has (under Conditions).';
         if (mine.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: mine.ceilingR, min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => set({ ceilingR: v }) });
         if (mine.ceiling === 'layers') layersEditor(body, mine.ceilingLayers, false, (list) => set({ ceilingLayers: list }));
-        const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined, floorR: undefined }) });
-        f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
-        if (mine.floor && S.FLOORS[mine.floor].rsi != null) floorRField(body, mine, (r) => set({ floorR: r || undefined }));
+        if (S.storeyNow(sc) > 0) body.append(el('p', 'hintline', 'This storey stands on the one below: its floor loses nothing, except where it sticks out over outdoor air.'));
+        else {
+          const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined, floorR: undefined }) });
+          f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
+          if (mine.floor && S.FLOORS[mine.floor].rsi != null) floorRField(body, mine, (r) => set({ floorR: r || undefined }));
+        }
         // its own ceiling height: typing the building's height back makes it the building's again
         const hc = CONV.height(), hf = numField(body, { label: 'Ceiling height', conv: hc, value: mine.height || sc.depth, min: S.TYPED.height[0], max: S.TYPED.height[1], onChange: (v) => set({ height: typedOr(hc, v, sc.depth) || undefined }) });
         hf.querySelector('input').dataset.k = 'roomheight'; hf.title = 'How high this room\'s ceiling is, where it is not the height the building has (under Conditions): a shop floor with a high bay beside offices.';
@@ -1744,6 +1804,7 @@
     const body = $('envBody'), sc = state.scene, env = sc.env, section = sc.mode === 'section';
     body.textContent = '';
     if (!section) {
+      storeyFields(body);
       const u3 = S.unitOf(sc);
       selectField(body, {
         label: 'Air moves', wide: true, value: !sc.air3d ? 'flat' : sc.air3dFine ? 'fine' : '3d',
@@ -1767,6 +1828,7 @@
       body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
       selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; delete env.floorR; commit(); renderEnv(); } });
       const fl = S.floorOf(env), ownFl = ownShells();
+      if (S.storeyCount(sc) > 1) body.append(el('p', 'hintline', 'This is under the lowest storey. An upper storey stands on the one below it; where it sticks out over outdoor air its floor is taken as insulated to ' + fmt.rvalue(S.FLOOR_OVER.rsi) + '.'));
       if (fl.rsi != null) floorRField(body, env, (r) => { if (r) env.floorR = r; else delete env.floorR; commit(); renderEnv(); });
       if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
@@ -1812,7 +1874,7 @@
     }
     selectField(body, { label: 'Rooms hold heat and moisture like', wide: true, value: env.mass || 'medium', options: Object.entries(S.MASS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.mass = v; commit(); } });
     body.append(el('p', 'hintline', (env.mass || 'medium') === 'none' ? 'Bare air: temperature and humidity change in minutes.' : 'Floors, walls and furnishings hold heat and water vapour, so the air changes over hours, as in a lived-in room.'));
-    numField(body, { label: section ? 'Room depth' : 'Ceiling height', conv: CONV.height(), value: sc.depth, min: 0.5, max: 20, onChange: (v) => { sc.depth = v; commit(); } });
+    numField(body, { label: section ? 'Room depth' : S.storeyCount(sc) > 1 ? 'Ceiling height of this storey' : 'Ceiling height', conv: CONV.height(), value: sc.depth, min: 0.5, max: 20, onChange: (v) => { sc.depth = v; commit(); } });
     { const n = ownShells().ownHigh; if (n) body.append(el('p', 'hintline', (n === 1 ? 'One room has' : n + ' rooms have') + ' a ceiling height of ' + (n === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.')); }
     if (section) {
       // weather on a roof drawn in the slice (a building drawn from above has these with its roof settings)
@@ -2148,6 +2210,18 @@
     setSeg($('unitSeg'), 'units', state.units);
     $('btnUndo').disabled = !undoStack.length; $('btnRedo').disabled = !redoStack.length;
     document.title = state.scene.name + ' – Airflow Lab';
+    {
+      // the storey shown (floor plans): the storeys from the top down
+      const sc = state.scene, box = $('storeyBox'), sel = $('storeySel'), n = S.storeyCount(sc), now = S.storeyNow(sc);
+      box.hidden = sc.mode !== 'plan';
+      const want = Array.from({ length: n }, (_, i) => n - 1 - i).map((k) => k + ':' + (n > 1 ? S.storeyName(sc, k) : 'One storey')).join('|');
+      if (sel.dataset.list !== want) {
+        sel.dataset.list = want; sel.textContent = '';
+        for (let k = n - 1; k >= 0; k--) { const o = el('option', null, n > 1 ? S.storeyName(sc, k) : 'One storey'); o.value = String(k); sel.append(o); }
+      }
+      sel.value = String(now); sel.disabled = n < 2;
+      $('btnStorey').disabled = n >= S.STOREYS_MOST;
+    }
   }
   function refreshNote() {
     const sc = state.scene, show = !!sc.note && !state.noteHidden;
@@ -2741,29 +2815,33 @@
         for (const h of ['Room', 'Floor, ' + (usu ? 'sq ft' : 'm²'), 'Used as', usu ? 'People for each 1,000 sq ft' : 'People for each 100 m²', 'Lights, ' + perArea.unit, 'Plugs, ' + perArea.unit, 'People', 'Lights and plugs, W', 'Outdoor air, ' + CONV.flow().unit]) hr.append(el('th', null, h));
         t.append(el('thead')); t.tHead.append(hr); t.append(tb);
         const some = (v, d) => String(+v.toFixed(d));
+        // (a room of another storey: its use is kept on that storey's plan)
+        const storeyOf = (r) => S.storeySims(sc, state.sim)[r.storey || 0];
+        const useOf = (r) => { const st = storeyOf(r); return S.roomUse(st.scene, st.sim, r.index); };
+        const setUse = (r, use) => { const st = storeyOf(r); S.setRoomUse(st.scene, st.sim, r.index, use); if (!st.live) sc.storeys[st.k].roomTags = st.scene.roomTags; commit(); };
         rep.rooms.forEach((r, i) => {
           const by = I.rooms[i], g = by.group, tr = el('tr'), own = g.ownUse;
-          tr.append(el('td', null, r.name), el('td', null, usu ? commas(r.area * 10.7639) : r.area.toFixed(1)));
+          tr.append(el('td', null, r.label || r.name), el('td', null, usu ? commas(r.area * 10.7639) : r.area.toFixed(1)));
           {
-            const td = el('td'), sel = el('select'); sel.dataset.k = 'roomuse'; sel.dataset.room = String(r.index); sel.setAttribute('aria-label', 'Used as, ' + r.name);
+            const td = el('td'), sel = el('select'); sel.dataset.k = 'roomuse'; sel.dataset.room = String(r.index); sel.dataset.storey = String(r.storey || 0); sel.setAttribute('aria-label', 'Used as, ' + (r.label || r.name));
             for (const [v, text] of roomUseOptions()) { const op = el('option', null, text); op.value = v; sel.append(op); }
             sel.value = own ? g.kind : '';
-            sel.addEventListener('change', () => { S.setRoomUse(sc, state.sim, r.index, sel.value ? { kind: sel.value } : null); commit(); });
+            sel.addEventListener('change', () => setUse(r, sel.value ? { kind: sel.value } : null));
             td.append(sel); tr.append(td);
           }
           // its figures: boxes to type over where the room has a use of its own, the building's figures otherwise
           const fig = (k, field, label, conv, value, usual, hi) => {
             const td = el('td');
             if (!own || !g.on) { td.textContent = g.on ? some(conv.to(value), conv.d) : '–'; td.className = 'zero'; tr.append(td); return; }
-            const inp = el('input'); inp.type = 'number'; inp.step = conv.step; inp.className = 'num'; inp.dataset.k = k; inp.dataset.room = String(r.index); inp.setAttribute('aria-label', label + ', ' + r.name);
+            const inp = el('input'); inp.type = 'number'; inp.step = conv.step; inp.className = 'num'; inp.dataset.k = k; inp.dataset.room = String(r.index); inp.dataset.storey = String(r.storey || 0); inp.setAttribute('aria-label', label + ', ' + (r.label || r.name));
             const show = (v) => some(conv.to(v), conv.d);
             inp.value = show(value);
             inp.addEventListener('change', () => {
               const raw = parseFloat(inp.value);
               if (!Number.isFinite(raw)) { inp.value = show(value); return; }
-              const v = Math.max(0, Math.min(hi, conv.from(raw))), use = Object.assign({}, S.roomUse(sc, state.sim, r.index));
+              const v = Math.max(0, Math.min(hi, conv.from(raw))), use = Object.assign({}, useOf(r));
               use[field] = show(v) === show(usual) ? null : v;      // (the usual figure typed again is the usual figure)
-              S.setRoomUse(sc, state.sim, r.index, use); commit();
+              setUse(r, use);
             });
             td.append(inp); tr.append(td);
           };
@@ -2827,7 +2905,9 @@
         }
         tb.append(tr);
       };
-      for (const r of rep.rooms) line(r.name, r.area, r[season], season === 'heat' ? r.canHeat : r.canCool);
+      for (const r of rep.rooms) line(r.label || r.name, r.area, r[season], season === 'heat' ? r.canHeat : r.canCool);
+      // (each storey's sum, in a building of several)
+      if (rep.storeys.length > 1) for (const st of rep.storeys) { const mine = rep.rooms.filter((r) => r.storey === st.k), L = {}; for (const key of Object.keys(rep[season])) L[key] = mine.reduce((a, r) => a + (r[season][key] || 0), 0); line(st.name + ', all of it', st.area, L, mine.reduce((a, r) => a + (season === 'heat' ? r.canHeat : r.canCool), 0), 'all storey'); }
       line('Whole building', rep.area, rep[season], season === 'heat' ? rep.canHeat : rep.canCool, 'all');
       wrap.append(t); body.append(wrap);
     };
@@ -2931,7 +3011,7 @@
       body.append(h2);
       const say = { right: 'About right', none: '–', own: 'Has a heater or cooler of its own', nothing: 'No supply air and nothing of its own' };
       table('chooseAir', ['Room', 'Air to carry its heating', 'Air to carry its cooling', 'Its registers and units move now', 'How it compares'],
-        C.rooms.map((r) => ({ cells: [r.name, r.airHeat > 0 ? fmt.flow(r.airHeat) : '–', r.airCool > 0 ? fmt.flow(r.airCool) : '–', r.gets > 0 ? fmt.flow(r.gets) : '–',
+        C.rooms.map((r) => ({ cells: [r.label || r.name, r.airHeat > 0 ? fmt.flow(r.airHeat) : '–', r.airCool > 0 ? fmt.flow(r.airCool) : '–', r.gets > 0 ? fmt.flow(r.gets) : '–',
           r.verdict === 'short' ? 'Short: ' + pct(r.gets, r.air) + ' of what it needs' : r.verdict === 'over' ? 'More than it needs: ' + pct(r.gets, r.air) : say[r.verdict]], warn: r.verdict === 'short' || r.verdict === 'nothing' ? 4 : -1 })));
       body.append(el('p', 'small', 'A room that gets much less air than its load needs runs warm in summer or cool in winter however big the unit is: open its damper, give it a bigger duct, or add a register. One that gets far more is drafty and takes air the others need. The air needed is at the usual supply temperatures ('
         + (usu ? '30 °F' : '17 °C') + ' above the room for heating, ' + (usu ? '20 °F' : '11 °C') + ' below it for cooling); what the registers move is what the ducts give them now, with every box and damper as it stands.'));
@@ -2995,18 +3075,22 @@
     };
     const some = (v, f) => (v > 0 ? f(v) : '–');
 
-    // the first page: the name, and the drawing to scale
+    // the first page: the name, and the drawing to scale (a building of several storeys: a page for each, from the bottom up)
+    const sts = plan ? S.storeySims(sc, sim) : [{ k: 0, live: true, name: '' }], many = sts.length > 1, tagsAll = many ? Report.tagged(sc, sim) : null;
+    for (const st of sts) {
+    const draw1 = st.live ? draw : Report.drawing(st.scene, st.sim, Object.assign(reportFit(), { sheet: fit.sheet, sideways: fit.sideways, tags: tagsAll.filter((q) => q.storey === st.k) }));
     const first = el('div', 'rp-first'), head = el('div', 'rp-head');
-    head.append(el('h1', null, sc.name && sc.name !== 'Untitled' ? sc.name : 'Untitled layout'), el('div', 'rp-sub', (plan ? 'Floor plan' : 'Side view') + (draw.empty ? '' : ' · scale ' + draw.scale.label) + ' · ' + today));
+    head.append(el('h1', null, sc.name && sc.name !== 'Untitled' ? sc.name : 'Untitled layout'), el('div', 'rp-sub', (plan ? 'Floor plan' : 'Side view') + (many ? ', ' + st.name : '') + (draw1.empty ? '' : ' · scale ' + draw1.scale.label) + ' · ' + today));
     first.append(head);
-    if (draw.empty) first.append(el('p', null, 'Nothing is drawn yet.'));
+    if (draw1.empty) first.append(el('p', null, 'Nothing is drawn yet.'));
     else {
       const holder = el('div', 'rp-drawing');
-      holder.innerHTML = draw.svg;      // (report.js builds it from the layout's numbers; every name in it is escaped there)
-      first.append(holder, el('p', 'rp-note', 'To scale (' + draw.scale.label + ') when printed at 100%, "actual size", on ' + paper + '; the scale bar stays right at any size. '
+      holder.innerHTML = draw1.svg;      // (report.js builds it from the layout's numbers; every name in it is escaped there)
+      first.append(holder, el('p', 'rp-note', 'To scale (' + draw1.scale.label + ') when printed at 100%, "actual size", on ' + paper + '; the scale bar stays right at any size. '
         + 'The sizes along the outside walls are between wall centres. Dashed outlines are overhead: a unit on the roof, a ceiling fan, a door that lifts. Each tag is listed under Equipment.'));
     }
     sheet.append(first);
+    }
 
     // the equipment, by its tags
     const rest = el('div', 'rp-rest'); sheet.append(rest);
@@ -3551,6 +3635,8 @@
   $('guideClose').addEventListener('click', () => showGuide(false));
   $('guide').addEventListener('pointerdown', (e) => { if (e.target === $('guide')) showGuide(false); });
   $('btnLoads').addEventListener('click', () => showLoads(true));
+  $('storeySel').addEventListener('change', () => showStorey(+$('storeySel').value));
+  $('btnStorey').addEventListener('click', addStorey);
   $('loadsClose').addEventListener('click', () => showLoads(false));
   $('loads').addEventListener('pointerdown', (e) => { if (e.target === $('loads')) showLoads(false); });
   $('loadsPrint').addEventListener('click', () => { showLoads(false); showReport(true); });

@@ -681,6 +681,7 @@
       }
 
       this.drawBlueprint(ctx, app);
+      this.drawStoreyUnder(ctx, state);
 
       // drawing grid while a drawing tool is active
       if (state.tool !== 'select' && state.tool !== 'erase') {
@@ -798,6 +799,19 @@
     // A picture of a floor plan laid on the field, to trace walls over. `scene.blueprint` says where it lies and how
     // big it is; the app holds the picture (app.blueprint). It shows through at the strength set for it: as it is, or
     // only its dark lines (multiplied onto the colours), or its lines turned light (for line drawings on white paper).
+    // A building of several storeys: the walls of the storey under the one shown (of the one over it, on the lowest),
+    // as faint dashed lines under the drawing, to line this storey's walls up with.
+    drawStoreyUnder(ctx, state) {
+      const scene = state.scene, n = S.storeyCount(scene);
+      if (n < 2 || scene.mode !== 'plan') return;
+      const now = S.storeyNow(scene), plan = S.storeyPlan(scene, now > 0 ? now - 1 : 1), v = state.view, sc = v.scale;
+      ctx.save();
+      ctx.strokeStyle = state.layer === 'smoke' ? 'rgba(0,0,0,0.35)' : 'rgba(255,255,255,0.42)'; ctx.lineWidth = 1.5; ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      for (const w of plan.walls) { ctx.moveTo((w.x1 - v.x) * sc, (w.y1 - v.y) * sc); ctx.lineTo((w.x2 - v.x) * sc, (w.y2 - v.y) * sc); }
+      ctx.stroke();
+      ctx.restore();
+    }
     drawBlueprint(ctx, app) {
       const state = app.state, b = state.scene.blueprint, pic = app.blueprint;
       if (!b || !pic || !pic.img || pic.id !== b.id || state.scene.mode !== 'plan') return;

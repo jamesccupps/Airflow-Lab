@@ -54,7 +54,10 @@
       for (const w of scene.walls) { lo = Math.min(lo, g.A(w.x1, w.y1), g.A(w.x2, w.y2)); hi = Math.max(hi, g.A(w.x1, w.y1), g.A(w.x2, w.y2)); }
       if (!(hi > lo)) { lo = 0; hi = g.span; } else { lo = Math.max(0, lo - 0.7); hi = Math.min(g.span, hi + 0.7); }
       const R = this.app.state.sim.planRoof, roofOn = R && R.cells.length && this.app.state.roofShow !== 'off';
-      const zLo = -0.35, zHi = g.depth + (roofOn ? Math.max(0.9, 1.0 + Math.max(0, ...R.zones.map((z) => z.height), R.heel)) : 0.9);
+      // (a building of several storeys: down to the ground under the lowest, up to the ceiling of the highest)
+      let under = 0, upTo = g.depth;
+      { const n = S.storeyCount(scene), now = S.storeyNow(scene); if (n > 1) { under = S.storeyBase(scene, now); upTo = Math.max(upTo, S.storeyBase(scene, n - 1) + S.storeyPlan(scene, n - 1).depth - under + (now < n - 1 ? 0.6 : 0)); } }
+      const zLo = -0.35 - under, zHi = upTo + (roofOn ? Math.max(0.9, 1.0 + Math.max(0, ...R.zones.map((z) => z.height), R.heel)) : 0.9);
       const scale = Math.min(this.cssW / (hi - lo), (this.cssH - 30) / (zHi - zLo));
       this.cam.scale = scale;
       this.cam.s0 = (lo + hi) / 2 - this.cssW / scale / 2;
@@ -112,6 +115,74 @@
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(this.img, this.X(0), this.Y(top), g.span * this.cam.scale, top * this.cam.scale);
     }
+    // The other storeys of a building of several, where the cut passes through them: each as a band below or above
+    // the storey shown (whose floor stays at height 0), with its floor, its ceilings, the walls the cut goes through
+    // with the window or door in the way, the walls that lie in the cut, and its roof as a line. Its air is not
+    // worked out, so its rooms are one plain colour. Nothing of it can be clicked here.
+    drawStoreys(g) {
+      const state = this.app.state, scene = state.scene, ctx = this.ctx, sc = this.cam.scale;
+      this.base = 0;
+      if (S.storeyCount(scene) < 2) return;
+      const sts = S.storeySims(scene, state.sim), now = S.storeyNow(scene), base0 = sts[now].base;
+      this.base = base0;
+      const X = (s) => this.X(s);
+      for (const st of sts) {
+        if (st.live) continue;
+        const z0 = st.base - base0, Y = (z) => this.Y(z + z0), ps = st.scene, sm = st.sim, coarse = S.isCoarse(ps);
+        if (st.k > now && state.roofShow === 'off') continue;      // (the storeys above go by the roof's setting, as in 3D)
+        // the rooms along the cut: plain air, a floor under them, a ceiling over them
+        const roomAt = (s) => { const p = g.pt(s), c = sm.cellAt(p[0], p[1]); return c >= 0 ? sm.roomOf[c] : -1; };
+        const runs = [];
+        { let cur = -9, s0 = 0; const step = sm.dx; for (let s = step / 2; s < g.span + step; s += step) { const r = s < g.span ? roomAt(s) : -9; if (r !== cur) { if (cur >= 0) runs.push({ room: cur, s0, s1: s - step / 2 }); cur = r; s0 = s - step / 2; } } }
+        const highOf = (room) => (sm.tall && room < sm.roomHigh.length ? sm.roomHigh[room] : ps.depth);
+        for (const r of runs) {
+          const h = highOf(r.room);
+          ctx.fillStyle = '#263243'; ctx.fillRect(X(r.s0), Y(h), (r.s1 - r.s0) * sc, h * sc);
+          ctx.fillStyle = '#4a4338'; ctx.fillRect(X(r.s0), Y(0), (r.s1 - r.s0) * sc, Math.max(3, 0.1 * sc));
+          ctx.fillStyle = '#c9d1d9'; ctx.fillRect(X(r.s0), Y(h) - Math.max(2, 0.05 * sc), (r.s1 - r.s0) * sc, Math.max(2, 0.05 * sc));
+        }
+        // its walls
+        for (const w0 of ps.walls) {
+          const w = coarse ? Object.assign({}, w0, S.rasterLine(w0, ps.dx)) : w0, L = S.wallLen(w);
+          if (L < 1e-6) continue;
+          const half = S.rasterHalf(w.t, ps.dx), m = S.MATERIALS[w.mat] || S.MATERIALS.insulated;
+          const a1 = g.A(w.x1, w.y1), a2 = g.A(w.x2, w.y2), c1 = g.C(w.x1, w.y1), c2 = g.C(w.x2, w.y2), prof = S.wallProfile(ps, sm, w);
+          ctx.fillStyle = m.color;
+          if (Math.abs(c2 - c1) < 1e-6) {
+            if (Math.abs(g.beyond(c1)) > half + 1e-6) continue;
+            for (const p of prof) { const sa = a1 + (a2 - a1) * p.s0 / L, sb = a1 + (a2 - a1) * p.s1 / L; ctx.fillRect(X(Math.min(sa, sb)), Y(p.top), Math.abs(sb - sa) * sc, p.top * sc); }
+            continue;
+          }
+          const t = (g.cut.at - c1) / (c2 - c1);
+          if (t < -half / L || t > 1 + half / L) continue;
+          const s = a1 + t * (a2 - a1), sin = Math.abs(c2 - c1) / L, th = Math.min(4 * half, half / Math.max(0.25, sin)), pos = t * L;
+          const o = ps.openings.find((q) => q.wall === w.id && pos >= q.pos - q.w / 2 && pos < q.pos + q.w / 2), run = prof.find((p) => pos >= p.s0 && pos <= p.s1), wt = run ? run.top : ps.depth;
+          const x0 = X(s - th), x1 = X(s + th);
+          if (!o) ctx.fillRect(x0, Y(wt), x1 - x0, wt * sc);
+          else {
+            const [q0, q1] = S.openingSpan(o, run ? run.low : ps.depth);
+            ctx.fillRect(x0, Y(q0), x1 - x0, q0 * sc); ctx.fillRect(x0, Y(wt), x1 - x0, (wt - q1) * sc);
+            if (!o.open && o.kind !== 'gap') { const tw = Math.max(2, 0.05 * sc); ctx.fillStyle = o.kind === 'door' && !S.doorOf(o).sun ? '#b07f4e' : o.kind === 'vent' ? '#59636f' : '#9fd4ff'; ctx.fillRect((x0 + x1) / 2 - tw / 2, Y(q1), tw, (q1 - q0) * sc); }
+          }
+        }
+        // its roof, where it has one: the line of it along the cut
+        const Rf = sm.planRoof;
+        if (Rf && Rf.cells.length && state.roofShow !== 'off') {
+          ctx.strokeStyle = '#a89684'; ctx.lineWidth = Math.max(2, 0.06 * sc); ctx.beginPath();
+          let pen = false;
+          for (let s = sm.dx / 2; s < g.span; s += sm.dx) {
+            const p = g.pt(s), c = Rf.cellAt(p[0], p[1]);
+            if (c < 0 || !Rf.cover[c]) { pen = false; continue; }
+            const z = (sm.tall ? Rf.base[c] : ps.depth) + Rf.zAt(c, p[0], p[1]);
+            if (pen) ctx.lineTo(X(s), Y(z)); else ctx.moveTo(X(s), Y(z));
+            pen = true;
+          }
+          ctx.stroke();
+        }
+        // which storey this is
+        if (runs.length) { ctx.fillStyle = 'rgba(232,237,242,0.75)'; ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left'; ctx.fillText(st.name, X(runs[0].s0) + 6, Y(highOf(runs[0].room)) + 5); }
+      }
+    }
     // The stretches of a wall by the rooms beside it (S.wallProfile), and the height an opening's wall gives it.
     profile(w) { const st = this.app.state; return S.wallProfile(st.scene, st.sim, w); }
     openH(o) {
@@ -127,7 +198,7 @@
     frame(dtFrame, dtVis) {
       const app = this.app, state = app.state, scene = state.scene, sim = state.sim, ctx = this.ctx, g = this.geom();
       this.t = (this.t || 0) + (state.playing ? dtFrame || 0 : 0);
-      const key = scene.name + '|' + g.cut.dir + '|' + S.sceneW(scene).toFixed(2) + '|' + this.cssW + 'x' + this.cssH + '|' + scene.walls.length + '|' + (scene.roof ? scene.roof.kind + scene.roof.pitch : '') + state.roofShow;
+      const key = scene.name + '|' + g.cut.dir + '|' + S.sceneW(scene).toFixed(2) + '|' + this.cssW + 'x' + this.cssH + '|' + scene.walls.length + '|' + (scene.roof ? scene.roof.kind + scene.roof.pitch : '') + state.roofShow + '|' + S.storeyNow(scene) + '/' + S.storeyCount(scene);
       if (key !== this.fitted) { this.fitted = key; this.fit(); }
       const sc = this.cam.scale, X = (s) => this.X(s), Y = (z) => this.Y(z), dp = g.depth;
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -140,8 +211,11 @@
       const outline = (x0, y0, x1, y1) => { ctx.strokeStyle = ACCENT; ctx.lineWidth = 2; ctx.strokeRect(Math.min(x0, x1) - 3, Math.min(y0, y1) - 3, Math.abs(x1 - x0) + 6, Math.abs(y1 - y0) + 6); };
 
       // the ground, the floor, and the ceiling over the rooms
-      ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(0), this.cssW, this.cssH - Y(0));
-      ctx.fillStyle = '#5f8f4a'; ctx.fillRect(0, Y(0), this.cssW, 2);
+      // (the ground is under the lowest storey: this.base below the floor of the storey shown)
+      this.base = S.storeyCount(scene) > 1 ? S.storeyBase(scene, S.storeyNow(scene)) : 0;
+      ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(-this.base), this.cssW, this.cssH - Y(-this.base));
+      ctx.fillStyle = '#5f8f4a'; ctx.fillRect(0, Y(-this.base), this.cssW, 2);
+      this.drawStoreys(g);
       const roomAtS = (s) => { const p = g.pt(s), c = sim.cellAt(p[0], p[1]); return c >= 0 ? sim.roomOf[c] : -1; };
       const runs = [];                       // stretches of the cut that lie in one room
       { let cur = -9, s0 = 0; const step = sim.dx; for (let s = step / 2; s < g.span + step; s += step) { const r = s < g.span ? roomAtS(s) : -9; if (r !== cur) { if (cur >= 0) runs.push({ room: cur, s0, s1: s - step / 2 }); cur = r; s0 = s - step / 2; } } }

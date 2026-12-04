@@ -319,11 +319,15 @@
     const cls = S.MASS[scene.env.mass] || S.MASS.medium;
     s3.tAbove = s3.tout; s3.tBelow = s3.tout;
     s3.planRoof = R;
+    // a building of several storeys: the columns with a storey right above them, and right below (more than half of the column's flat cells)
+    const mask3 = (m) => { if (!m) return null; const out = new Uint8Array(nx * ny); for (let q = 0; q < nx * ny; q++) { const i0 = (q % nx) * f, j0 = ((q / nx) | 0) * f; let k = 0; for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) if (m[i0 + a + sim2.nx * (j0 + b)]) k++; out[q] = 2 * k > f * f ? 1 : 0; } return out; };
+    const over3 = mask3(sim2.over), under3 = mask3(sim2.under);
+    s3.storeys = sim2.storeys || 1;
     const uRoom = rooms2.map((cells) => { let u = 0, k = 0; if (R) for (const c of cells) if (R.ceilU[c] > 0) { u += R.ceilU[c]; k++; } return k ? u / k : 0; });
     let any = false;
     for (let c = 0; c < nx * ny; c++) {
       const inRoom = colRoom[c] >= 0;
-      s3.topG[c] = inRoom && colRoom[c] < uRoom.length ? h * h * uRoom[colRoom[c]] : 0;
+      s3.topG[c] = inRoom && colRoom[c] < uRoom.length && !(over3 && over3[c]) ? h * h * uRoom[colRoom[c]] : 0;      // (nothing where a storey stands above)
       s3.topCell[c] = c + sz * (kc[c] - 1);
       if (airy && colFoot[c]) {
         // under a roof whose attic is part of this air: the highest attic cell of the column trades heat
@@ -430,6 +434,8 @@
           if (u > 0) for (const q of cols) if (mine(q)) s3.botG[q] = u * h * h;
         }
       }
+      // an upper storey: nothing through the floor over the storey below; where it sticks out, a floor over outdoor air
+      if (under3) { const u = S.floorU(S.FLOOR_OVER); for (const q of cols) s3.botG[q] = under3[q] ? 0 : u * h * h; }
     }
     if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
     // what the roof model is told about each attic that is part of this air: its temperature, the air

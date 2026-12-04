@@ -210,6 +210,7 @@
         if (o.geometry) o.geometry.dispose();
         for (const m of o.material ? [].concat(o.material) : []) {
           if (m.map && m.map !== this.fieldTex && m.map !== this.stripe && !(m.map.userData && m.map.userData.keep)) m.map.dispose();
+          if (m.alphaMap) m.alphaMap.dispose();
           m.dispose();
         }
       });
@@ -265,7 +266,7 @@
       ground.rotation.x = -Math.PI / 2;
       ground.position.set(W / 2, -0.012, sec ? -dp / 2 : H / 2);
       ground.receiveShadow = true;
-      this.root.add(ground);
+      this.root.add(ground); this.ground = ground;
       if (sec) {
         // the floor of the slice itself, so the rooms do not float
         const slab = new T.Mesh(new T.PlaneGeometry(W, dp), new T.MeshLambertMaterial({ color: 0x4a4338 }));
@@ -453,6 +454,8 @@
       // the roof, with its snow
       this.roofM = null;
       if (!sec && sim.planRoof && sim.planRoof.cells.length && app.state.roofShow !== 'off') this.buildRoof(sim.planRoof);
+      // the other storeys of the building
+      this.buildStoreys();
       // flow streaks
       { let m = 0; for (const r of sim.rooms || []) m += r.length; this.roomCells = new Int32Array(m); m = 0; for (const r of sim.rooms || []) { this.roomCells.set(r, m); m += r.length; } }
       // the middle of the rooms (walls between it and the eye are the ones in the way)
@@ -497,16 +500,17 @@
         this.lightAt = { c, r };
       }
       this.dirty = false; this.selKey = '?'; this.hoverKey = '?';
-      const key = scene.mode + '|' + W.toFixed(2) + '|' + H.toFixed(2) + '|' + (!sec && scene.roof && app.state.roofShow !== 'off' ? scene.roof.kind : '');
+      const key = scene.mode + '|' + W.toFixed(2) + '|' + H.toFixed(2) + '|' + (!sec && scene.roof && app.state.roofShow !== 'off' ? scene.roof.kind : '') + '|' + S.storeyNow(scene) + '/' + S.storeyCount(scene);
       if (key !== this.homeFor) { this.homeFor = key; this.home(); }
     }
 
     // The roof of a floor plan: one small panel for every cell of the plan it covers, at the height
     // the roof model gives, plus the upright end walls of the attic. Snow, ice and meltwater lie
     // on a second sheet just above it, redrawn as they change. "See-through" keeps the rooms in view.
-    buildRoof(R) {
-      const T = this.T, dp = this.depth, dx = R.dx, nx = R.nx, cells = R.cells, n = cells.length;
-      const ghost = this.app.state.roofShow !== 'solid', stepped = !!this.app.state.sim.tall;
+    // (other: the roof of another storey of the building, { parent, depth, stepped, k }: drawn into its group, with no snow sheet)
+    buildRoof(R, other) {
+      const T = this.T, dp = other ? other.depth : this.depth, dx = R.dx, nx = R.nx, cells = R.cells, n = cells.length;
+      const ghost = this.app.state.roofShow !== 'solid', stepped = other ? other.stepped : !!this.app.state.sim.tall, into = other ? other.parent : this.root;
       const pos = new Float32Array(n * 12), idx = new Uint32Array(n * 6), base = new Float32Array(n * 4), uvs = new Float32Array(n * 8);
       const shingle = R.flat ? null : M.surface(T, 'shingle'), tile = shingle ? shingle.userData.tile : [1, 1];
       const wallPos = [];
@@ -535,17 +539,18 @@
         };
         side(0, 1, j > 0 ? c - nx : -1); side(1, 2, i < nx - 1 ? c + 1 : -1); side(2, 3, j < R.ny - 1 ? c + nx : -1); side(3, 0, i > 0 ? c - 1 : -1);
       }
-      const tag = { type: 'roof', id: 0 };
+      const tag = other ? { storey: other.k } : { type: 'roof', id: 0 };
       const geo = new T.BufferGeometry();
       geo.setAttribute('position', new T.BufferAttribute(pos, 3)); geo.setAttribute('uv', new T.BufferAttribute(uvs, 2)); geo.setIndex(new T.BufferAttribute(idx, 1)); geo.computeVertexNormals();
       const mesh = new T.Mesh(geo, new T.MeshLambertMaterial({ color: shingle ? 0x8f7f73 : 0x77695f, map: shingle, side: T.DoubleSide, transparent: ghost, opacity: ghost ? 0.34 : 1, depthWrite: !ghost }));
-      mesh.userData = tag; mesh.renderOrder = 2; mesh.castShadow = !ghost; this.root.add(mesh);
+      mesh.userData = tag; mesh.renderOrder = 2; mesh.castShadow = !ghost; into.add(mesh);
       if (wallPos.length) {
         const wg = new T.BufferGeometry();
         wg.setAttribute('position', new T.BufferAttribute(Float32Array.from(wallPos), 3)); wg.computeVertexNormals();
         const wm = new T.Mesh(wg, new T.MeshLambertMaterial({ color: 0xcfc6b4, side: T.DoubleSide, transparent: ghost, opacity: ghost ? 0.3 : 1, depthWrite: !ghost }));
-        wm.userData = tag; wm.renderOrder = 2; wm.castShadow = !ghost; this.root.add(wm);
+        wm.userData = tag; wm.renderOrder = 2; wm.castShadow = !ghost; into.add(wm);
       }
+      if (other) return;
       // the sheet of snow, ice and water: the same panels, lifted by what lies on each
       const sgeo = new T.BufferGeometry();
       sgeo.setAttribute('position', new T.BufferAttribute(new Float32Array(n * 12), 3));
@@ -582,6 +587,87 @@
       if (any) { m.snow.geometry.attributes.position.needsUpdate = true; m.snow.geometry.attributes.color.needsUpdate = true; m.snow.geometry.computeVertexNormals(); }
     }
 
+
+    // The other storeys of a building of several: their walls, windows and doors, the floor each stands on and the
+    // roof over what no storey covers, below and above the storey shown (whose floor stays at height 0). The storeys
+    // above it go by the roof's setting: see-through, solid, or not shown. None of it can be clicked.
+    buildStoreys() {
+      const T = this.T, app = this.app, scene = app.state.scene, sim = app.state.sim;
+      this.base = 0;
+      if (this.section || S.storeyCount(scene) < 2) return;
+      const sts = S.storeySims(scene, sim), now = S.storeyNow(scene), base0 = sts[now].base, show = app.state.roofShow;
+      this.base = base0;
+      this.ground.position.y = -0.012 - base0;
+      const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });
+      const doorMat = this.lam(0xb07f4e), ventMat = this.lam(0x59636f), slabMat = this.lam(0x8d8478);
+      const faint = new T.MeshLambertMaterial({ color: 0xcfd6de, transparent: true, opacity: 0.18, depthWrite: false });
+      const dx = sim.dx, nx = sim.nx, ny = sim.ny;
+      // a plate under a footprint: one box for each run of cells, runs that repeat row after row joined
+      const plate = (foot, g, t0, t1, mat) => {
+        let open = new Map();
+        for (let j = 0; j <= ny; j++) {
+          const next = new Map();
+          if (j < ny) for (let i = 0; i < nx; i++) {
+            if (!foot[i + j * nx]) continue;
+            let e = i; while (e + 1 < nx && foot[e + 1 + j * nx]) e++;
+            const key = i + ':' + e, was = open.get(key);
+            if (was) { was.j1 = j; next.set(key, was); open.delete(key); } else next.set(key, { i0: i, i1: e, j0: j, j1: j });
+            i = e;
+          }
+          for (const r of open.values()) this.box((r.i0 + r.i1 + 1) / 2 * dx, (r.j0 + r.j1 + 1) / 2 * dx, 0, (r.i1 - r.i0 + 1) * dx, (r.j1 - r.j0 + 1) * dx, t0, t1, mat, null, g);
+          open = next;
+        }
+      };
+      // the storey shown, where it is not the lowest: the floor it stands on, and the air's colours only where it is
+      if (now > 0) {
+        plate(sts[now].foot, this.root, -S.FLOOR_T, -0.006, slabMat);
+        const cv = document.createElement('canvas'); cv.width = nx; cv.height = ny;
+        const c2 = cv.getContext('2d'), im = c2.createImageData(nx, ny), foot = sts[now].foot;
+        for (let c = 0; c < nx * ny; c++) { const v = foot[c] ? 255 : 0; im.data[4 * c] = v; im.data[4 * c + 1] = v; im.data[4 * c + 2] = v; im.data[4 * c + 3] = 255; }
+        c2.putImageData(im, 0, 0);
+        const tex = new T.CanvasTexture(cv); tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestFilter; tex.generateMipmaps = false;
+        const m = this.fieldPlane.material; m.alphaMap = tex; m.alphaTest = 0.5; m.needsUpdate = true;
+        this.shade.visible = false;      // (shadows would lie on the air around the storey)
+      }
+      for (const st of sts) {
+        if (st.live) continue;
+        const above = st.k > now;
+        if (above && show === 'off') continue;
+        const thin = above && show !== 'solid', g = new T.Group();
+        g.position.y = st.base - base0; g.userData = { storey: st.k };
+        const sc = st.scene, sm = st.sim;
+        for (const w0 of sc.walls) {
+          const w = S.isCoarse(sc) ? Object.assign({}, w0, S.rasterLine(w0, sc.dx)) : w0, L = S.wallLen(w);
+          if (L < 1e-6) continue;
+          const m = S.MATERIALS[w.mat] || S.MATERIALS.insulated, half = S.rasterHalf(w.t, sc.dx), th = 2 * half;
+          const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, deg = Math.atan2(uy, ux) * 180 / Math.PI;
+          const mat = thin ? faint : this.wallLook(w, m).out;
+          const piece = (s0, s1, t0, t1, material, wid) => { if (s1 - s0 < 1e-4 || t1 - t0 < 1e-4) return; const mid = (s0 + s1) / 2; this.box(w.x1 + ux * mid, w.y1 + uy * mid, deg, s1 - s0, wid || th, t0, t1, material, null, g); };
+          const runs = S.wallProfile(sc, sm, w);
+          const upTo = (s0, s1, t0) => { for (const p of runs) piece(Math.max(s0, p.s0), Math.min(s1, p.s1), t0, p.top, mat); };
+          let s = -half;
+          for (const o of sc.openings.filter((q) => q.wall === w.id).sort((a, b) => a.pos - b.pos)) {
+            const a = o.pos - o.w / 2, b = o.pos + o.w / 2, run = runs.find((p) => o.pos >= p.s0 && o.pos <= p.s1);
+            const [sill, head] = S.openingSpan(o, run ? run.low : sc.depth);
+            upTo(s, a, 0); s = b;
+            piece(a, b, 0, sill, mat); upTo(a, b, head);
+            if (thin || o.open || o.kind === 'gap') continue;
+            if (o.kind === 'window' || (o.kind === 'door' && S.doorOf(o).sun)) piece(a, b, sill, head, glass, 0.04);
+            else if (o.kind === 'door') piece(a, b, sill, head, doorMat, 0.05);
+            else if (o.kind === 'vent') piece(a, b, sill, head, ventMat, th * 0.6);
+          }
+          upTo(s, L + half, 0);
+        }
+        // the floor it stands on (the lowest: a thin one on the ground)
+        if (st.foot) plate(st.foot, g, st.k > 0 ? -S.FLOOR_T : -0.03, st.k > 0 ? -0.006 : 0, thin ? faint : slabMat);
+        // its roof, over what no storey covers
+        const Rf = sm.planRoof;
+        if (Rf && Rf.cells.length && show !== 'off') this.buildRoof(Rf, { parent: g, depth: S.topHeight(sc, sm), stepped: !!sm.tall, k: st.k });
+        g.traverse((o) => { o.raycast = () => {}; });      // (a click goes through to the storey shown)
+        this.root.add(g);
+      }
+    }
+
     // ---- camera -----------------------------------------------------------------------
     // Look at the whole building from a little above and to one side.
     home() {
@@ -600,7 +686,7 @@
       const vf = this.camera ? this.camera.fov * Math.PI / 180 : 0.56, hf = 2 * Math.atan(Math.tan(vf / 2) * this.cssW / Math.max(1, this.cssH));
       c.dist = Math.max(4, r / Math.sin(Math.min(vf, hf) / 2) * 0.92);
       if (this.section) { c.yaw = -0.42; c.pitch = 0.2; c.tx = cx; c.ty = Math.max(0.5, (this.H - cy) * 0.9); c.tz = -this.depth / 2; }
-      else { c.yaw = -0.5; c.pitch = 0.8; c.tx = cx; c.ty = this.depth * 0.3 + 0.4 * rise; c.tz = cy; }
+      else { c.yaw = -0.5; c.pitch = 0.8; c.tx = cx; c.ty = this.depth * 0.3 + 0.4 * rise - 0.5 * (this.base || 0); c.tz = cy; c.dist += 0.9 * (this.base || 0); }      // (the storeys below are in the picture too)
     }
     zoom(f) { this.cam.dist = Math.max(1.5, Math.min(120, this.cam.dist * f)); }
     place() {

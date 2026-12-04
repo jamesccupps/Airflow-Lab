@@ -1984,5 +1984,203 @@ console.log('L22. a wall and a ceiling by their layers, a floor by its R-value, 
       && d3.length === 1 && d3[0] === '1 opening changed to another kind' && lines(ms, ms).length === 0, [p1.what, p3.what].concat(d1, d2).join(' | '));
   }
 }
+console.log('L23. more than one storey');
+{
+  const Report = require(path.join(__dirname, '..', 'js', 'report.js')), Cmp = require(path.join(__dirname, '..', 'js', 'compare.js')), S3 = require(path.join(__dirname, '..', 'js', 'scene3.js')), Sizing = require(path.join(__dirname, '..', 'js', 'sizing.js'));
+  // The two rooms of these checks (room A 4.8 by 3.8 m inside with 13.4 m of outside wall, room B 3.8 by 3.8 m with
+  // 11.4 m, 2.5 m high, over a crawl space, R-19 over the ceiling, leaky), and a second storey over room A alone: one
+  // room C, 4.8 by 3.8 m inside, with outdoors on all four sides (17.2 m of outside wall). Room B is a wing of one
+  // storey. `upper` draws something else upstairs instead. The scene comes back showing the upper storey.
+  const two = (env, more, upper) => {
+    const scene = build(env || {}, more === undefined ? openings : more);
+    S.addStorey(scene, upper ? [] : scene.walls.slice(0, 4));
+    if (upper) upper(scene);
+    return scene;
+  };
+  const at = (scene, k) => { S.showStorey(scene, k); return S.createSim(scene); };
+  const Uc = (r) => 1 / (r + film2), uCrawl = 0.75 / (0.35 + film2), uOver = 1 / (3.3 + film2);
+  const ela = (v) => 12 * v / 3600 * Math.pow(4 / 50, 0.65) / Math.sqrt(2 * 4 / AIR.rho) * 1e4;      // cm2, for 12 air changes at 50 Pa
+  const sum = (a) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s; };
+
+  // --- the layout itself
+  {
+    const one = build({}, openings), before = JSON.stringify(one), scene = two();
+    const plans = scene.storeys.map((p) => (p.walls ? p.walls.length : 'shown'));
+    check('a storey added on top: two plans on one grid, the new one shown, begun with the walls it was given; the plan below is kept as it was',
+      S.storeyCount(one) === 1 && !('storeys' in one) && S.storeyCount(scene) === 2 && S.storeyNow(scene) === 1 && scene.walls.length === 4 && scene.openings.length === 0 && plans.join() === '8,shown'
+      && JSON.stringify(scene.storeys[0].walls) === JSON.stringify(one.walls) && scene.storeys[0].openings.length === 3 && scene.depth === 2.5 && S.storeyName(scene, 0) === 'First floor' && S.storeyName(scene, 1) === 'Second floor',
+      `${plans.join(' | ')}; ${S.storeyName(scene, 0)}, ${S.storeyName(scene, 1)}`);
+    const shown1 = JSON.stringify(scene);
+    S.showStorey(scene, 0);
+    const lower = JSON.stringify({ walls: scene.walls, openings: scene.openings, depth: scene.depth });
+    S.showStorey(scene, 1);
+    check('showing the lower storey and the upper one again leaves the layout as it was, to the letter', JSON.stringify(scene) === shown1 && lower === JSON.stringify({ walls: one.walls, openings: one.openings, depth: one.depth }), shown1.length + ' characters');
+    const back = S.normalize(JSON.parse(shown1)), again = S.normalize(JSON.parse(JSON.stringify(back)));
+    check('a saved layout keeps its storeys, and reading it twice changes nothing', S.storeyCount(back) === 2 && S.storeyNow(back) === 1 && back.walls.length === 4 && back.storeys[0].walls.length === 8 && back.storeys[0].openings.length === 3 && JSON.stringify(back) === JSON.stringify(again),
+      `${S.storeyCount(back)} storeys, ${back.storeys[0].walls.length} + ${back.walls.length} walls`);
+    check('the floor of the second storey is one ceiling height and one foot of floor above the first', near(S.storeyBase(scene, 1), 2.5 + 0.3048, 1e-12) && S.storeyBase(scene, 0) === 0 && S.FLOOR_T === 0.3048, S.storeyBase(scene, 1).toFixed(4) + ' m');
+    // the other grid and another field move every storey
+    const ft = JSON.parse(shown1); S.convertGrid(ft, 'ft');
+    const k = 0.1016 / 0.1;
+    check('switching to feet moves every storey cell for cell', near(ft.walls[0].x2 - ft.walls[0].x1, 5 * k, 1e-9) && near(ft.storeys[0].walls[4].x2 - ft.storeys[0].walls[4].x1, 4 * k, 1e-9) && near(ft.storeys[0].openings[0].w, 1.2 * k, 1e-9) && near(ft.depth, 2.4384, 1e-9) && near(ft.storeys[0].depth, 2.4384, 1e-9),
+      `a wall of 5 m is ${(ft.walls[0].x2 - ft.walls[0].x1).toFixed(3)} m; ceilings ${ft.depth.toFixed(4)} and ${ft.storeys[0].depth.toFixed(4)} m`);
+    const big = JSON.parse(shown1), x0 = big.walls[0].x1, x0b = big.storeys[0].walls[0].x1;
+    S.setField(big, 'large');
+    check('the large field moves every storey by the same amount', big.walls[0].x1 - x0 > 1 && near(big.walls[0].x1 - x0, big.storeys[0].walls[0].x1 - x0b, 1e-12), `by ${(big.walls[0].x1 - x0).toFixed(2)} m`);
+    const gone = JSON.parse(shown1); S.removeStorey(gone, 1);
+    check('taking the upper storey away leaves the building of one storey that it was', JSON.stringify(gone) === before && S.storeyCount(gone) === 1, 'no list of storeys is left');
+    const tall = build({}, openings); let n = 1; while (S.addStorey(tall, tall.walls.slice(0, 4))) n++;
+    check('a building has eight storeys at most', n === 8 && S.storeyCount(tall) === 8 && S.STOREYS_MOST === 8 && near(S.storeyBase(tall, 7), 7 * 2.8048, 1e-12), `${n} storeys, the top floor ${S.storeyBase(tall, 7).toFixed(2)} m up`);
+    S.nameStorey(scene, 1, '  Bedrooms  ');
+    check('a storey can be named', S.storeyName(scene, 1) === 'Bedrooms' && S.storeyName(scene, 0) === 'First floor' && S.storeyName(S.normalize(JSON.parse(JSON.stringify(scene))), 1) === 'Bedrooms', S.storeyName(scene, 1));
+  }
+
+  // --- the leaks by the number of storeys
+  {
+    const f = (n) => S.leakFlow(100, 25, 4, n), by = (cs, cw) => 100 * Math.sqrt(cs * 25 + cw * 16) / 1000;
+    check('the leak model\'s figures for one, two and three storeys, and on by the height beyond',
+      S.leakFlow(100, 25, 4) === by(0.000145, 0.000174) && f(1) === by(0.000145, 0.000174) && f(2) === by(0.000290, 0.000231) && f(3) === by(0.000435, 0.000271) && near(f(5), by(5 * 0.000145, 0.000174 * Math.pow(5, 0.4)), 1e-12) && f(2) > f(1) && f(3) > f(2) && f(5) > f(3)
+      && near(Math.pow(2, 0.4) * 0.000174, 0.000231, 0.01) && near(Math.pow(3, 0.4) * 0.000174, 0.000271, 0.01),
+      `100 cm2, 25 K, 4 m/s: ${[1, 2, 3, 5].map((n) => (f(n) * 1000).toFixed(1)).join(', ')} L/s`);
+  }
+
+  // --- the loads report: a storey over room A, room B a wing of one storey
+  {
+    const scene = two(), sim = S.createSim(scene), rep = Loads.report(scene, sim, { heat: WINTER }), R = rep.rooms;
+    const A = R[0], B = R[1], C = R[2];
+    check('the rooms of both storeys are in the report, from the bottom up, each with its storey', R.length === 3 && A.storey === 0 && B.storey === 0 && C.storey === 1 && C.index === 0 && C.storeyName === 'Second floor' && C.label === 'Room 1 (Second floor)' && A.label === 'Room 1 (First floor)'
+      && near(C.area, areaA, 1e-9) && near(rep.area, 2 * areaA + areaB, 1e-9) && rep.storeys.length === 2 && near(rep.storeys[1].area, areaA, 1e-9) && near(rep.storeys[0].heat + rep.storeys[1].heat, rep.heat.total, 1e-12),
+      R.map((r) => r.label).join(', '));
+    check('a ceiling under the storey above loses nothing; the wing\'s ceiling and the top storey\'s lose as before', A.heat.ceiling === 0 && A.ceilArea === 0 && near(B.heat.ceiling, Uc(3.3) * areaB * dT, 1e-9) && near(C.heat.ceiling, Uc(3.3) * areaA * dT, 1e-9) && near(B.ceilArea, areaB, 1e-9),
+      `A ${A.heat.ceiling.toFixed(0)} W, B ${B.heat.ceiling.toFixed(1)} W (by hand ${(Uc(3.3) * areaB * dT).toFixed(1)}), C ${C.heat.ceiling.toFixed(1)} W (by hand ${(Uc(3.3) * areaA * dT).toFixed(1)})`);
+    check('a floor over the storey below loses nothing; the lowest storey\'s floors lose to the crawl space as before', C.heat.floor === 0 && C.floorArea === 0 && near(A.heat.floor, uCrawl * areaA * dT, 1e-9) && near(B.heat.floor, uCrawl * areaB * dT, 1e-9),
+      `C ${C.heat.floor.toFixed(0)} W, A ${A.heat.floor.toFixed(1)} W (by hand ${(uCrawl * areaA * dT).toFixed(1)})`);
+    check('the upper room has outdoors on all four sides: 17.2 m of wall, 2.5 m high', near(C.outside, 17.2, 0.01) && near(C.heat.walls, Uwall * 17.2 * 2.5 * dT, 0.01) && C.heat.windows === 0 && near(A.heat.walls, Uwall * (13.4 * 2.5 - 2 * glass) * dT, 0.01),
+      `${C.outside.toFixed(2)} m; ${C.heat.walls.toFixed(0)} W (by hand ${(Uwall * 17.2 * 2.5 * dT).toFixed(0)})`);
+    // the leaks: each storey's cracks by its own volume, the two-storey figure, the lowest storey's air partly up through the floor
+    const q0 = ela(2.5 * (areaA + areaB)) * Math.sqrt(0.000290 * dT) / 1000, q1 = ela(2.5 * areaA) * Math.sqrt(0.000290 * dT) / 1000, via = 1 - 0.5 * (1 - 0.75);
+    check('the leaks go by the two-storey figure, each storey\'s cracks by its own volume, and only the lowest storey\'s air comes up through the floor',
+      near(A.heat.leakFlow + B.heat.leakFlow, q0, 1e-9) && near(C.heat.leakFlow, q1, 1e-9) && near(A.heat.leakFlow / B.heat.leakFlow, 13.4 / 11.4, 0.01) && near(A.heat.leaks + B.heat.leaks, AIR.rhoCp * q0 * dT * via, 1e-9) && near(C.heat.leaks, AIR.rhoCp * q1 * dT, 1e-9),
+      `first floor ${(q0 * 1000).toFixed(2)} L/s, second ${(q1 * 1000).toFixed(2)} L/s; with one storey the same cracks would pass ${(q1 * 1000 / Math.SQRT2).toFixed(2)}`);
+    // the same building seen from the other storey gives the same report
+    const simL = at(scene, 0), repL = Loads.report(scene, simL, { heat: WINTER });
+    check('the report is the same whichever storey is shown', near(repL.heat.total, rep.heat.total, 1e-12) && repL.rooms.every((r, i) => near(r.heat.total, R[i].heat.total, 1e-12) && r.storey === R[i].storey) && near(repL.cool.total, rep.cool.total, 1e-12),
+      `${rep.heat.total.toFixed(1)} W and ${repL.heat.total.toFixed(1)} W`);
+    // the year's shell
+    for (const wind of [0, 5]) {
+      const d = { heat: { tout: -8.333, tin: 21.111, wind } }, r2 = Loads.report(scene, simL, d), sh = Loads.shell(scene, simL, d), L = Loads.shellLoss(sh, dT, wind);
+      const left = r2.heat.total;
+      check(`the year's shell gives the report's winter loss at a wind of ${wind} m/s`, near(L.total * dT, left, 1e-9) && sh.storeys === 2 && sh.levels.length === 2 && near(L.leakFlow, r2.heat.leakFlow, 1e-9),
+        `${(L.total * dT).toFixed(1)} W and ${left.toFixed(1)} W`);
+    }
+    const sh = Loads.shell(scene, simL, { heat: WINTER });
+    check('it holds the air of both storeys', near(sh.volume, 2.5 * (2 * areaA + areaB), 1e-9) && near(sh.store, AIR.rhoCp * sh.volume, 1e-9) && sh.rooms === 3, `${sh.volume.toFixed(1)} m3`);
+    // (with stores: both storeys' stores are in it)
+    const heavy = two({ mass: 'medium' }), simH = S.createSim(heavy), shH = Loads.shell(heavy, simH, { heat: WINTER }), oneH = build({ mass: 'medium' }, openings), sh1 = Loads.shell(oneH, S.createSim(oneH), { heat: WINTER });
+    check('and what both storeys hold in their floors, ceilings and furnishings', shH.store > sh1.store * 1.5 && shH.store < sh1.store * 2 && sh1.store > 3 * AIR.rhoCp * sh1.volume,
+      `${(shH.store / 1e6).toFixed(2)} MJ/K against ${(sh1.store / 1e6).toFixed(2)} for the lower storey alone`);
+  }
+
+  // --- the moving air of each storey: what stands over and under it
+  {
+    const scene = two({}, null), up = S.createSim(scene), cell = 0.1 * 0.1 * 2.5;
+    const topUA = (sim) => { let s = 0; for (const c of sim.topCells) s += sim.topH[c]; return s * cell; }, botUA = (sim) => { let s = 0; for (const c of sim.botCells) s += sim.botH[c]; return s * cell; };
+    check('the upper storey shown: it is storey 2 of 2, the storey below is under all of it, its ceiling loses to outdoors and its floor loses nothing',
+      up.storeys === 2 && up.storey === 1 && up.over === null && up.rooms.length === 1 && up.rooms[0].every((c) => up.under[c] === 1) && near(topUA(up), Uc(3.3) * areaA, 1e-6) && up.botCells.length === 0 && sum(up.botH) === 0 && up.leakAir === null,
+      `ceiling ${topUA(up).toFixed(3)} W/K (by hand ${(Uc(3.3) * areaA).toFixed(3)}), floor ${botUA(up).toFixed(3)}`);
+    check('its cracks are sized by its own volume and pass the two-storey flow', near(up.leakEla, ela(2.5 * areaA), 1e-6) && near(up.leakQ, ela(2.5 * areaA) * Math.sqrt(0.000290 * dT) / 1000, 1e-4),
+      `${up.leakEla.toFixed(1)} cm2, ${(up.leakQ * 1000).toFixed(2)} L/s`);
+    const low = at(scene, 0), rA = low.roomOf[low.cellAt(4, 4)], rB = low.roomOf[low.cellAt(9, 4)];
+    const overA = low.rooms[rA].every((c) => low.over[c] === 1), overB = low.rooms[rB].some((c) => low.over[c] === 1);
+    check('the lower storey shown: the storey above covers room A and none of room B; only B\'s ceiling loses heat; both floors lose to the crawl space',
+      low.storeys === 2 && low.storey === 0 && low.under === null && overA && !overB && near(topUA(low), Uc(3.3) * areaB, 1e-6) && low.topCells.length === low.rooms[rB].length && near(botUA(low), uCrawl * (areaA + areaB), 1e-6),
+      `ceilings ${topUA(low).toFixed(3)} W/K (by hand ${(Uc(3.3) * areaB).toFixed(3)}), floors ${botUA(low).toFixed(3)} (by hand ${(uCrawl * (areaA + areaB)).toFixed(3)})`);
+    // each storey's heaters settle at the report's loads
+    const heated = two({}, (s) => { S.addDevice(s, 'baseboard', 2.4, 4, 0, { power: 4000, setpoint: 21.111 }); S.addDevice(s, 'baseboard', 10.6, 4, 180, { power: 4000, setpoint: 21.111 }); });
+    S.addDevice(heated, 'baseboard', 2.4, 4, 0, { power: 4000, setpoint: 21.111 });
+    const run = (sim) => { let Dt = 5; while (sim.time < 12 * 3600) Dt = S.fastForward(sim, Math.min(Dt, 120), heated); return sim.units.map((u) => ({ r: sim.roomOf[sim.cellAt(u.x, u.y)], out: u.out, t: u.sense })); };
+    const simU = S.createSim(heated), rep = Loads.report(heated, simU, { heat: WINTER }), gotU = run(simU);
+    const gotL = run(at(heated, 0));
+    const pick = (k, r) => rep.rooms.find((x) => x.storey === k && x.index === r);
+    check('run to rest, the heater of the upper room settles within 3% of the load the report gives that room', gotU.length === 1 && Math.abs(gotU[0].t - 21.111) < 0.1 && near(pick(1, gotU[0].r).heat.total, gotU[0].out, 0.03),
+      `the model ${gotU[0].out.toFixed(0)} W, the report ${pick(1, gotU[0].r).heat.total.toFixed(0)} W`);
+    check('and the two heaters of the lower storey within 3% of theirs: the covered room loses nothing upward', gotL.length === 2 && gotL.every((g) => Math.abs(g.t - 21.111) < 0.1 && near(pick(0, g.r).heat.total, g.out, 0.03)),
+      gotL.map((g) => `room ${g.r + 1}: the model ${g.out.toFixed(0)} W, the report ${pick(0, g.r).heat.total.toFixed(0)} W`).join('; '));
+    check('the heating of both storeys is counted', near(rep.canHeat, 12000, 1e-9) && rep.rooms.every((r) => near(r.canHeat, 4000, 1e-9)), `${rep.canHeat.toFixed(0)} W`);
+  }
+
+  // --- a storey that sticks out: its floor over outdoor air
+  {
+    // downstairs room A alone; upstairs rooms over A and over where B would be
+    const scene = build({}, (s) => { s.walls.length = 4; });
+    S.addStorey(scene, []);
+    S.addRoom(scene, 2, 2, 7, 6, 'stud2x4', 0.2); S.addRoom(scene, 7, 2, 11, 6, 'stud2x4', 0.2);
+    const up = S.createSim(scene), rep = Loads.report(scene, up, { heat: WINTER }), cell = 0.1 * 0.1 * 2.5;
+    const overA = rep.rooms.find((r) => r.storey === 1 && near(r.area, areaA, 1e-6)), overB = rep.rooms.find((r) => r.storey === 1 && near(r.area, areaB, 1e-6)), A = rep.rooms.find((r) => r.storey === 0);
+    let bot = 0; for (const c of up.botCells) bot += up.botH[c];
+    const rB = up.roomOf[up.cellAt(9, 4)];
+    check('the part of a storey that sticks out has a floor over outdoor air: R-19, straight to outdoors, in the report and in the moving air',
+      rep.rooms.length === 3 && overA.heat.floor === 0 && near(overB.heat.floor, uOver * areaB * dT, 1e-9) && near(overB.floorArea, areaB, 1e-9) && A.heat.ceiling === 0 && near(A.heat.floor, uCrawl * areaA * dT, 1e-9)
+      && near(bot * cell, uOver * areaB, 1e-6) && up.botCells.length === up.rooms[rB].length && S.FLOOR_OVER.rsi === 3.3,
+      `the report ${overB.heat.floor.toFixed(1)} W (by hand ${(uOver * areaB * dT).toFixed(1)}); the moving air ${(bot * cell).toFixed(3)} W/K (by hand ${(uOver * areaB).toFixed(3)})`);
+    check('what is under the building is under its lowest storey only: an upper room has no floor setting of its own', S.roomShells(scene, up).floor.every((f) => f === S.FLOORS.none) && S.roomShells(S.storeyScene(scene, 0), S.storeySims(scene, up)[0].sim).floor[0] === S.FLOORS.crawl, 'the upper storey: a storey below, or outdoor air');
+  }
+
+  // --- the roof, and 3D air
+  {
+    const scene = two({}, null); scene.roof.kind = 'gable';
+    const low = at(scene, 0), R = low.planRoof, rA = low.roomOf[low.cellAt(4, 4)], rB = low.roomOf[low.cellAt(9, 4)];
+    const cov = (cells) => { let k = 0; for (const c of cells) if (R.cover[c]) k++; return k; };
+    const upSim = at(scene, 1), R2 = upSim.planRoof; let all = true; for (const c of upSim.rooms[0]) if (R2.cover[c] !== 1) all = false;
+    check('a roof: the lower storey has it over the wing only, the upper storey over all of itself', cov(low.rooms[rA]) === 0 && cov(low.rooms[rB]) === low.rooms[rB].length && R.zones.length === 1 && low.rooms[rA].every((c) => R.ceilU[c] === 0) && all && R2.zones.length === 1,
+      `${cov(low.rooms[rA])} of room A's cells and ${cov(low.rooms[rB])} of room B's ${low.rooms[rB].length} are under the lower storey's roof`);
+    const sts = S.storeySims(scene, upSim), again = S.storeySims(scene, upSim);
+    check('a solver object is kept for each other storey until something it depends on changes', sts.length === 2 && sts[1].live && sts[1].sim === upSim && sts[0].sim === again[0].sim && sts[0].sim.rooms.length === 2 && near(sts[1].base, 2.8048, 1e-12) && sts[0].sim.planRoof.zones.length === 1
+      && (() => { S.addRoom(scene, 7, 2, 11, 6, 'stud2x4', 0.2); const s2 = S.createSim(scene), now = S.storeySims(scene, s2); return now[0].sim !== sts[0].sim && now[0].sim.planRoof.cells.length === 0; })(),
+      'the lower storey\'s is made again, with no roof left, once the upper storey covers the wing too');
+    // 3D air of each storey
+    const sc3 = two({}, null); sc3.air3d = true;
+    const up2 = S.createSim(sc3), s3u = S3.create3(sc3, up2), low2 = at(sc3, 0), s3l = S3.create3(sc3, low2);
+    // (3D air has cells of 20 cm and walls with no thickness: its rooms are a little bigger, so the sums are set against its own columns)
+    const cols = (s3, x, y) => { const r = s3.colRoom[Math.floor(x / s3.h) + s3.nx * Math.floor(y / s3.h)], list = []; for (let q = 0; q < s3.colRoom.length; q++) if (s3.colRoom[q] === r) list.push(q); return list; };
+    const cU = cols(s3u, 4, 4), cA = cols(s3l, 4, 4), cB = cols(s3l, 9, 4), h2 = s3u.h * s3u.h, over = (s3, list) => { let g = 0; for (const q of list) g += s3.topG[q]; return g; };
+    check('3D air: the upper storey\'s ceiling loses over all of it and its floor nothing; the lower storey\'s ceiling loses over the wing only, its floor under both rooms',
+      s3u.storeys === 2 && near(sum(s3u.topG), Uc(3.3) * cU.length * h2, 1e-4) && sum(s3u.botG) === 0 && over(s3l, cA) === 0 && near(over(s3l, cB), Uc(3.3) * cB.length * h2, 1e-4) && near(sum(s3l.topG), over(s3l, cB), 1e-6)
+      && near(sum(s3l.botG), uCrawl * (cA.length + cB.length) * h2, 1e-4) && near(cU.length * h2, areaA, 0.12) && near(cB.length * h2, areaB, 0.12) && near(s3u.leakEla, ela(s3u.indoorCells.length * h2 * s3u.h), 1e-6),
+      `upper ${sum(s3u.topG).toFixed(2)} W/K over ${(cU.length * h2).toFixed(1)} m2; lower ${sum(s3l.topG).toFixed(2)} W/K over room B's ${(cB.length * h2).toFixed(1)} m2 and nothing over room A; floors ${sum(s3l.botG).toFixed(2)} W/K`);
+  }
+
+  // --- the lists of the whole building: equipment, sizes, the report to print, two versions
+  {
+    const scene = two({}, (s, a, b) => { openings(s, a, b); S.addDevice(s, 'baseboard', 2.4, 4, 0, { power: 3000, setpoint: 21.111 }); S.addDevice(s, 'person', 4, 4, 0); });
+    S.addDevice(scene, 'baseboard', 2.4, 4, 0, { power: 2000, setpoint: 21.111 }); S.addDevice(scene, 'heatpump', 6.6, 4, 180); S.addOpening(scene, scene.walls[0], 2.5, 1.2, 'window', false, 'double');
+    const sim = S.createSim(scene), rep = Loads.report(scene, sim, { heat: WINTER }), eq = Report.equipment(scene, sim, { heat: WINTER }, false), tags = eq.map((e) => e.tag + ' ' + e.roomName);
+    check('the equipment of both storeys is listed, numbered through the building from the bottom up', eq.length === 3 && tags.includes('BB-1 Room 1, First floor') && tags.includes('BB-2 Room 1, Second floor') && tags.includes('HP-1 Room 1, Second floor') && near(eq.reduce((a, e) => a + e.heat, 0), rep.canHeat, 1e-9),
+      tags.join(' | '));
+    const g = Report.gains(scene, sim), made = Report.constructions(scene, sim, { heat: WINTER }, false), fact = made.facts.find((f) => f[0] === 'Storeys');
+    check('so are the people, the walls and the windows', g.length === 1 && g[0].roomName === 'Room 1, First floor' && near(made.walls[0].length, 2 * (5 + 4) + 2 * (4 + 4) + 2 * (5 + 4), 1e-9) && made.openings.find((o) => o.kind === 'window' && /double/.test(o.what)).count === 2
+      && near(made.glass, 3 * glass, 0.01) && near(made.area, 2 * areaA + areaB, 1e-9) && fact && /^2: First floor \(ceiling at 2\.5 m\), Second floor/.test(fact[1]),
+      `${made.walls[0].length.toFixed(0)} m of wall, ${made.glass.toFixed(2)} m2 of glass; ${fact ? fact[1].slice(0, 60) : ''}`);
+    const dU = Report.drawing(scene, sim, {}), sts = S.storeySims(scene, sim), all = Report.tagged(scene, sim), dL = Report.drawing(sts[0].scene, sts[0].sim, { tags: all.filter((q) => q.storey === 0) });
+    check('the drawing of a storey shows that storey, with its own tags', />BB-2</.test(dU.svg) && />HP-1</.test(dU.svg) && !/>BB-1</.test(dU.svg) && />BB-1</.test(dL.svg) && !/>BB-2</.test(dL.svg) && dU.counts.walls === 4 && dL.counts.walls === 8,
+      `upper: ${dU.counts.walls} walls, ${dU.counts.equipment} tags; lower: ${dL.counts.walls} walls, ${dL.counts.equipment} tag`);
+    const C = Sizing.choose(scene, sim, { heat: WINTER }, rep, {});
+    check('choosing the equipment takes the whole building: its load, its heating, each room with its storey', near(C.heat.load, rep.heat.total, 1e-12) && near(C.heat.have, rep.canHeat, 1e-12) && C.rooms.length === 3 && C.rooms[2].storey === 1 && C.rooms[2].label === 'Room 1 (Second floor)' && C.rooms[2].gets > 0 && C.rooms[0].gets === 0,
+      `${C.heat.load.toFixed(0)} W to give, ${C.heat.have.toFixed(0)} W there; the heat pump's air goes to ${C.rooms[2].label}`);
+    // a room's use on the storey that is not shown
+    const st0 = S.storeySims(scene, sim)[0];
+    S.setRoomUse(st0.scene, st0.sim, 1, { kind: 'office' }); scene.storeys[0].roomTags = st0.scene.roomTags;
+    const D = { heat: WINTER, use: { kind: 'drawn' } }, r2 = Loads.report(scene, S.createSim(scene), D);
+    check('a room of the storey that is not shown can have a use of its own', r2.inside.groups.length === 1 && r2.inside.groups[0].kind === 'office' && r2.rooms[1].cool.lights > 0 && r2.rooms[0].cool.lights === 0 && r2.rooms[2].cool.lights === 0 && S.normalize(JSON.parse(JSON.stringify(scene))).storeys[0].roomTags.length === 1,
+      `lights in room B ${r2.rooms[1].cool.lights.toFixed(0)} W`);
+    // two versions
+    const one = build({}, openings), lines = (a, b) => Cmp.differences(a, b, {}).map((l) => l.text);
+    const other = JSON.parse(JSON.stringify(scene)); S.showStorey(other, 0); other.depth = 2.7; S.showStorey(other, 1); S.addDevice(other, 'heater', 4, 4, 0);
+    const d1 = lines(one, scene), d2 = lines(scene, other), d3 = lines(scene, JSON.parse(JSON.stringify(scene)));
+    check('two versions: a storey more is said, and what differs on a storey is said under its name', d1[0] === 'Storeys: 1 → 2' && d2.length === 2 && d2[0] === 'First floor: ceiling height: 2.5 m → 2.7 m' && /^Second floor: added: /.test(d2[1]) && d3.length === 0,
+      d1.slice(0, 1).concat(d2).join(' | '));
+  }
+}
+
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

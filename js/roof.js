@@ -72,6 +72,16 @@
     return out;
   }
 
+  // The building as the roof sees it: its rooms, and the walls and openings that close them in. roomOf as the flat
+  // solver has it (a room: 0 and up; a wall or an opening: -1; outdoor air: -2). -> 1 for every cell of the building.
+  function footprint(roomOf, nx, ny, dx) {
+    const n = nx * ny, inRoom = new Uint8Array(n);
+    for (let c = 0; c < n; c++) inRoom[c] = roomOf[c] >= 0 ? 1 : 0;
+    const near = dilate(inRoom, nx, ny, Math.max(2, Math.round(0.45 / dx))), foot = new Uint8Array(n);
+    for (let c = 0; c < n; c++) foot[c] = inRoom[c] || (roomOf[c] === -1 && near[c]) ? 1 : 0;
+    return foot;
+  }
+
   class Roof {
     constructor(nx, ny, dx) {
       this.nx = nx; this.ny = ny; this.dx = dx;
@@ -123,8 +133,12 @@
       for (let c = 0; c < n; c++) inRoom[c] = roomOf[c] >= 0 ? 1 : 0;
       const near = dilate(inRoom, nx, ny, Math.max(2, Math.round(0.45 / dx))), foot = this.foot;
       let any = false;
-      for (let c = 0; c < n; c++) { foot[c] = inRoom[c] || (roomOf[c] === -1 && near[c]) ? 1 : 0; if (foot[c]) any = true; }
+      // (covered: the cells with a storey above them, in a building of several. No roof stands there, its eaves do not
+      // reach over them, and the ceiling under them loses nothing)
+      const covered = opts.covered || null;
+      for (let c = 0; c < n; c++) { foot[c] = (inRoom[c] || (roomOf[c] === -1 && near[c])) && !(covered && covered[c]) ? 1 : 0; if (foot[c]) any = true; }
       const cov = kind === 'none' || !any ? new Uint8Array(n) : dilate(foot, nx, ny, overCells);
+      if (covered) for (let c = 0; c < n; c++) if (covered[c]) cov[c] = 0;
       const { cover, zs, gx, gy, sec, xa, xb, ya, yb, zone } = this;
       const list = [];
       let bx0 = nx, bx1 = -1, by0 = ny, by1 = -1;
@@ -232,7 +246,7 @@
       // the ceiling of every room cell: how well it passes heat to what is above it
       const film = 1 / FILM_STILL;
       for (let c = 0; c < n; c++) {
-        if (!inRoom[c]) continue;
+        if (!inRoom[c] || (covered && covered[c])) continue;
         const ceilRsi = roomCeil && roomOf[c] < roomCeil.length ? roomCeil[roomOf[c]] : opts.ceilRsi;
         if (!(ceilRsi < Infinity)) continue;
         if (kind === 'none' || !cover[c]) this.ceilU[c] = 1 / (ceilRsi + 2 * film);                 // to outdoor air
@@ -567,5 +581,5 @@
     }
   }
 
-  return { Roof, KINDS, VENTS, DECK, DEFAULTS, HEEL, SNOW_SUN, dilate };
+  return { Roof, KINDS, VENTS, DECK, DEFAULTS, HEEL, SNOW_SUN, dilate, footprint };
 });

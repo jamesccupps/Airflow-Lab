@@ -79,18 +79,20 @@
     const balance = plant.n ? balancePoint(line.need, plant.pumps, pts[0].t, tin) : null;
     // the air for each room: what would carry its load, what its registers and its own units move now
     const gets = new Map();
-    const give = (r, q) => { if (r >= 0 && q > 0) gets.set(r, (gets.get(r) || 0) + q); };
-    const net = sim.ductNet;
-    // (by where each register is on the plan: with 3D air its cells are the 3D grid's, not this one's)
-    const roomAt = (o) => { const c = sim.cellAt(o.x, o.y); return c >= 0 ? sim.roomOf[c] : -1; };
-    for (const sys of (net && net.systems) || []) for (const t of sys.sup.terms) if (t.Q > 0) give(roomAt(t.own ? sys.unit : t.dev || t.node), t.Q);
-    for (const d of scene.devices) {
-      if (!d.on || (d.kind !== 'heatpump' && d.kind !== 'ahu') || (net && net.byDev.has(d.id))) continue;      // (a unit with ducts gives its air at its registers)
-      give(roomAt(d), d.thru || 0);
+    const give = (k, r, q) => { if (r >= 0 && q > 0) gets.set(k + ':' + r, (gets.get(k + ':' + r) || 0) + q); };
+    for (const st of S.storeySims(scene, sim)) {      // (storey by storey: each has its own ducts and units)
+      const sm = st.sim, net = sm.ductNet;
+      // (by where each register is on the plan: with 3D air its cells are the 3D grid's, not this one's)
+      const roomAt = (o) => { const c = sm.cellAt(o.x, o.y); return c >= 0 ? sm.roomOf[c] : -1; };
+      for (const sys of (net && net.systems) || []) for (const t of sys.sup.terms) if (t.Q > 0) give(st.k, roomAt(t.own ? sys.unit : t.dev || t.node), t.Q);
+      for (const d of st.scene.devices) {
+        if (!d.on || (d.kind !== 'heatpump' && d.kind !== 'ahu') || (net && net.byDev.has(d.id))) continue;      // (a unit with ducts gives its air at its registers)
+        give(st.k, roomAt(d), d.thru || 0);
+      }
     }
     const rooms = rep.rooms.map((r) => {
-      const air = Math.max(r.heat.flow || 0, r.cool.flow || 0), has = gets.get(r.index) || 0, own = (r.units || []).some((u) => !u.ducted);      // (own: it has a heater or cooler of its own, which needs no supply air)
-      return { index: r.index, name: r.name, heat: r.heat.total, cool: r.cool.total + r.cool.latent, airHeat: r.heat.flow || 0, airCool: r.cool.flow || 0, air, gets: has,
+      const air = Math.max(r.heat.flow || 0, r.cool.flow || 0), has = gets.get((r.storey || 0) + ':' + r.index) || 0, own = (r.units || []).some((u) => !u.ducted);      // (own: it has a heater or cooler of its own, which needs no supply air)
+      return { index: r.index, storey: r.storey || 0, storeyName: r.storeyName || '', label: r.label || r.name, name: r.name, heat: r.heat.total, cool: r.cool.total + r.cool.latent, airHeat: r.heat.flow || 0, airCool: r.cool.flow || 0, air, gets: has,
         verdict: !(air > 0) ? 'none' : !(has > 0) ? (own ? 'own' : 'nothing') : has < 0.9 * air ? 'short' : has > 1.5 * air ? 'over' : 'right' };
     });
     return {

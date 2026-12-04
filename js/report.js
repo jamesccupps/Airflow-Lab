@@ -90,15 +90,18 @@
   const ductEnd = (sim, d) => { const net = sim && sim.ductNet, t = net && d.kind === 'register' ? net.byDev.get(d.id) : null; return t && t.tree ? t : null; };
 
   // Every piece of equipment with its tag (RTU-1, UH-3): numbered within its letters, room by room, top to bottom.
+  // In a building of several storeys: the equipment of every storey, numbered through the building from the bottom
+  // up; each entry says which storey it is on (storey, storeyName) and carries that storey's scene and solver object.
   function tagged(scene, sim) {
-    const list = [];
-    for (const d of scene.devices) {
+    const list = [], sts = S.storeySims(scene, sim), many = sts.length > 1;
+    for (const st of sts) for (const d of st.scene.devices) {
+      const sim = st.sim;
       if (!isEquipment(d)) continue;
       let prefix = PREFIX[S.lookOf(d)] || PREFIX[d.kind] || 'EQ', what = (S.defOf(d) || {}).label || d.kind;
       if (d.kind === 'register') { const t = ductEnd(sim, d), side = t ? t.tree.side : ''; prefix = side === 'S' ? 'SR' : side === 'R' ? 'RG' : 'R'; what = side === 'S' ? 'Supply register' : side === 'R' ? 'Return grille' : 'Register, no duct'; }
-      list.push({ d, prefix, what, room: roomAt(sim, d) });
+      list.push({ d, prefix, what, room: roomAt(sim, d), storey: st.k, storeyName: many ? st.name : '', scene: st.scene, sim });
     }
-    list.sort((a, b) => orderOf(a.prefix) - orderOf(b.prefix) || (a.room < 0) - (b.room < 0) || a.room - b.room || a.d.y - b.d.y || a.d.x - b.d.x || a.d.id - b.d.id);
+    list.sort((a, b) => orderOf(a.prefix) - orderOf(b.prefix) || a.storey - b.storey || (a.room < 0) - (b.room < 0) || a.room - b.room || a.d.y - b.d.y || a.d.x - b.d.x || a.d.id - b.d.id);
     const count = {};
     for (const e of list) { count[e.prefix] = (count[e.prefix] || 0) + 1; e.tag = e.prefix + '-' + count[e.prefix]; }
     return list;
@@ -107,10 +110,11 @@
   // The equipment schedule: one row for each tag. heat and cool (W) are the most the thing can give on the two
   // design days, switched on (the loads report's own figures: Loads.unitMost); flow is the air it moves, m3/s.
   function equipment(scene, sim, design, us) {
-    const F = formats(us), D = Loads.cleanDesign(design), net = sim && sim.ductNet, H = scene.depth;
-    // the air a fan standing in the room moves: its speed over its own face (its width, and its own height off the floor)
-    const face = (d) => { const z = S.deviceSpan(d, H); return (d.speed || 0) * d.h * Math.max(0, z[1] - z[0]); };
+    const F = formats(us), D = Loads.cleanDesign(design);
     return tagged(scene, sim).map((e) => {
+      const scene = e.scene, sim = e.sim, net = sim && sim.ductNet, H = scene.depth;      // (the storey the thing is on)
+      // the air a fan standing in the room moves: its speed over its own face (its width, and its own height off the floor)
+      const face = (d) => { const z = S.deviceSpan(d, H); return (d.speed || 0) * d.h * Math.max(0, z[1] - z[0]); };
       const d = e.d, on = Object.assign({}, d, { on: true }), def = S.defOf(d) || {}, notes = [];
       let heat = 0, cool = 0, flow = 0, set = '';
       const stat = () => { if (d.setpoint != null) set = F.temp(d.setpoint); };
@@ -149,21 +153,21 @@
         default: break;
       }
       if (!d.on) notes.push(d.kind === 'register' ? 'shut' : 'switched off');
-      return { id: d.id, tag: e.tag, what: e.what, room: e.room, roomName: e.room >= 0 ? Loads.roomName(scene, sim, e.room) : '', heat, cool, flow, set, notes: notes.join('; '), on: !!d.on };
+      return { id: d.id, tag: e.tag, what: e.what, room: e.room, storey: e.storey, storeyName: e.storeyName, roomName: (e.room >= 0 ? Loads.roomName(scene, sim, e.room) : '') + (e.storeyName ? (e.room >= 0 ? ', ' : '') + e.storeyName : ''), heat, cool, flow, set, notes: notes.join('; '), on: !!d.on };
     });
   }
 
   // The people and the things that give off heat, counted by room: so many of each, the watts of one.
   function gains(scene, sim) {
-    const groups = new Map();
-    for (const d of scene.devices) {
+    const groups = new Map(), sts = S.storeySims(scene, sim), many = sts.length > 1;
+    for (const st of sts) for (const d of st.scene.devices) {      // (every storey)
       if (!isGain(d)) continue;
-      const room = roomAt(sim, d), what = (S.defOf(d) || {}).label || d.kind, each = Math.max(0, d.power || 0), key = room + '|' + what + '|' + Math.round(each) + '|' + (d.on ? 1 : 0);
+      const room = roomAt(st.sim, d), what = (S.defOf(d) || {}).label || d.kind, each = Math.max(0, d.power || 0), key = st.k + '|' + room + '|' + what + '|' + Math.round(each) + '|' + (d.on ? 1 : 0);
       let g = groups.get(key);
-      if (!g) groups.set(key, g = { room, roomName: room >= 0 ? Loads.roomName(scene, sim, room) : '', what, each, count: 0, on: !!d.on, person: d.kind === 'person' });
+      if (!g) groups.set(key, g = { room, storey: st.k, roomName: (room >= 0 ? Loads.roomName(st.scene, st.sim, room) : '') + (many ? (room >= 0 ? ', ' : '') + st.name : ''), what, each, count: 0, on: !!d.on, person: d.kind === 'person' });
       g.count++;
     }
-    return Array.from(groups.values()).sort((a, b) => (a.room < 0) - (b.room < 0) || a.room - b.room || (b.person - a.person) || b.each * b.count - a.each * a.count || (a.what < b.what ? -1 : 1));
+    return Array.from(groups.values()).sort((a, b) => a.storey - b.storey || (a.room < 0) - (b.room < 0) || a.room - b.room || (b.person - a.person) || b.each * b.count - a.each * a.count || (a.what < b.what ? -1 : 1));
   }
 
   // What the building is made of: each kind of wall with its length and how much of it is outside wall, each
@@ -173,8 +177,8 @@
     const rooms = Loads.takeoff(scene, sim), keyOf = (mat, t, r) => (S.MATERIALS[mat] ? mat : 'insulated') + '|' + Math.round(t * 1e4) + '|' + Math.round(r * 1e3);
     const wallKey = (w, r) => keyOf(w.mat, w.t, r) + (w.layers ? '|' + JSON.stringify(w.layers) : '');      // (a wall built up from layers is a kind of its own)
     const U = (r) => 1 / (1 / FILM_STILL + r + 1 / (FILM_STILL + FILM_PER_SPEED * D.heat.wind));      // with the winter design day's wind
-    const walls = new Map();
-    for (const w of scene.walls) {
+    const walls = new Map(), sts = S.storeySims(scene, sim);      // (every storey's walls and openings)
+    for (const st of sts) for (const w of st.scene.walls) {
       const L = S.wallLen(w);
       if (!(L > 1e-6)) continue;
       // (a wall with a typed R-value is a kind of its own)
@@ -184,14 +188,14 @@
     }
     let glass = 0, doors = 0;
     for (const rm of rooms) for (const p of rm.pieces) {
-      const pw = p.above ? null : S.wallById(scene, p.wall), g = walls.get(pw ? wallKey(pw, p.r) : keyOf(p.mat, p.t, p.r));
+      const pw = p.above ? null : S.wallById(sts[rm.storey || 0].scene, p.wall), g = walls.get(pw ? wallKey(pw, p.r) : keyOf(p.mat, p.t, p.r));
       if (g) g.outside += p.wallArea;
       for (const q of Object.keys(p.windows)) glass += p.windows[q];
       doors += p.doorArea;
     }
     const openings = new Map();
-    for (const o of scene.openings) {
-      const z = S.openingSpan(o, H), glazing = o.kind === 'window' ? (S.GLAZING[o.glazing] ? o.glazing : 'double') : '';
+    for (const st of sts) for (const o of st.scene.openings) {
+      const z = S.openingSpan(o, st.scene.depth), glazing = o.kind === 'window' ? (S.GLAZING[o.glazing] ? o.glazing : 'double') : '';
       const lab = glazing && (o.u > 0 || o.shgc > 0), gl = glazing ? S.glassOf(o) : null;
       const dk = o.kind === 'door' && S.DOORS[o.door] ? S.doorOf(o) : null, pass = S.shutOf(o);      // (a door whose kind was chosen says it)
       const k = [o.kind + (o.dock ? '*' : ''), Math.round(o.w * 1e4), Math.round(z[0] * 1e3), Math.round(z[1] * 1e3), glazing, lab ? (o.u || '') + '/' + (o.shgc || '') : '', dk ? dk.label : ''].join('|');
@@ -220,6 +224,7 @@
         for (const [l, names] of by) facts.push([each + names.join(', '), l]);
       };
       const roof = scene.roof && AirRoof && AirRoof.KINDS && AirRoof.KINDS[scene.roof.kind] ? scene.roof : null;
+      if (sts.length > 1) facts.push(['Storeys', sts.length + ': ' + sts.map((st) => st.name + ' (ceiling at ' + F.len(st.scene.depth) + ')').join(', ') + '. A ceiling under a storey above and a floor over a storey below lose nothing']);
       facts.push(['Floor area', F.area(area)]);
       part('height', 'Ceiling height', 'Ceiling height of ', (o) => F.len(o.height || H));
       facts.push(['Volume of the rooms', F.volume(volume)]);
@@ -309,7 +314,7 @@
     const side = (x, y) => { const c = sim.cellAt(x, y); return c >= 0 && sim.roomOf ? sim.roomOf[c] : -2; };
 
     const L = { gains: [], floor: [], walls: [], openings: [], ducts: [], equipment: [], sizes: [], names: [], tags: [], marks: [] };
-    const list = tagged(scene, sim), tagOf = new Map(list.map((q) => [q.d.id, q]));
+    const list = (o && o.tags) || tagged(scene, sim).filter((q) => q.storey === S.storeyNow(scene)), tagOf = new Map(list.map((q) => [q.d.id, q]));      // (o.tags: the tags of this storey, where the building's were worked out already)
     // the boxes the equipment covers on paper: names and tags keep off them
     const bboxOf = (d) => { const c = corners(d).map(([x, y]) => [X(x), Y(y)]); return [Math.min(...c.map((p) => p[0])), Math.min(...c.map((p) => p[1])), Math.max(...c.map((p) => p[0])), Math.max(...c.map((p) => p[1]))]; };
     const devBoxes = list.map((q) => ({ id: q.d.id, b: bboxOf(q.d) }));

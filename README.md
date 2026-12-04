@@ -41,7 +41,10 @@ draw is sent anywhere.
   dock door insulated or bare). A
   room can have a ceiling and a floor of its own: a slab under the shop, a
   crawl space under the offices. And a ceiling height of its own: a high bay
-  beside offices. In feet and inches or in metres. Select, move, turn,
+  beside offices. A building can have several storeys, each drawn as its own
+  plan: **+ Storey** puts one on top, beginning with the outside walls of
+  the storey under it, and the Loads window adds them all up. In feet and
+  inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
   and paste them, into another layout too.
 - **Put things in it**, by the names you know them by. Radiators, electric and
@@ -264,7 +267,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-634 checks run on every change (`npm test`), among them the energy books of a
+671 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -335,7 +338,11 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **A fan in flat air** is counted over the whole height of the room, so a
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.
-- **One storey**, and one roof shape over the whole building.
+- **Storeys keep their air to themselves.** The air that moves is the air of
+  the storey shown: none passes between storeys (no stairwells or open
+  wells), and a duct does not run from one storey to another. The storeys
+  are taken to be at the same temperature. One roof shape over the whole
+  building.
 
 It is a tool for learning and exploring. Verify independently before sizing
 equipment or changing a real building. The [roadmap](ROADMAP.md) lists what is

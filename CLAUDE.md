@@ -242,6 +242,34 @@ known limit. This file is what to keep in mind when changing or publishing it.
 - Words for constructions are shared: `S.layersText`, `S.ceilingText`, `S.floorText`, `S.thinLen` (the page, the
   report to print and two versions side by side). Page: `layersEditor` and `floorRField` in `app.js` (`data-k`
   `wallbuilt`, `layerN`, `layertN`, `layerfrN`, `layeradd`, `floorr`, `doorkind`). Checks: group L22.
+- More than one storey. `scene.storeys` is the list of plans from the bottom up and `scene.storey` the one shown.
+  **The plan of the storey shown is the scene's own** (`walls`, `openings`, `devices`, `ducts`, `roomTags`, `depth`,
+  `seq`: `S.PLAN_KEYS`), and its place in the list holds only `{ name }`; the others keep their plan there. The weather,
+  the conditions, the roof, the design days, the cut and the blueprint are the building's. **A layout of one storey has
+  no list, and gives every result as before, to the last bit.**
+  - `S.showStorey` swaps plans; `S.addStorey(scene, walls)`, `S.removeStorey`, `S.nameStorey`; `S.storeyCount`,
+    `S.storeyNow`, `S.storeyName`, `S.storeyPlan(scene, k)`, `S.storeyBase` (the height of a storey's floor: the ceiling
+    heights and `S.FLOOR_T` under it). `S.storeyScene(scene, k)` is a scene object for another storey, for reading: a
+    list that is replaced on it must be put back on the stored plan by hand (`setUse` in `loadsInto` does).
+  - **`S.storeySims(scene, sim)` gives a solver object for every storey** (`{ k, live, scene, sim, foot, base, name }`).
+    The others are made with `createSim` and kept until their plan, the grid, `env.mass`, `env.leak`, the roof or the
+    footprint of the storey above or below changes; nothing steps them. Anything that sums over the building walks
+    that list: `Loads.takeoff` gives the rooms of every storey (`storey`, `index` on its own storey, `ceilArea`,
+    `floorArea`; the list carries `levels`), and the report, the year's shell, sizing, the report to print and two
+    versions follow from it. The leaks are worked out storey by storey (`levelsOf` in `loads.js`).
+  - What stands over and under a storey: `rasterize` sets `sim.storeys`, `sim.storey`, `sim.over`, `sim.under`
+    (`S.storeyMasks`: the cells with a storey right above and right below, from `S.planFoot`, a plan's rooms and walls).
+    The roof model takes `opts.covered` (no roof, no eaves and no ceiling loss there); `shellLosses` and its twin in
+    `rasterize3` leave out the floor over a storey below and give the rest `S.FLOOR_OVER`; `roomShells` gives an upper
+    storey `FLOORS.none`; `leakFlow(area, dT, wind, storeys)` has the leak model's figures by the number of storeys.
+  - `convertGrid`, `setField` and `normalize` go through every plan (`everyPlan`; `freshPlans` after stored plans were
+    changed in place, so nothing remembered about them is used). A new thing kept on a plan goes into `PLAN_KEYS`.
+  - Page: `#storeyBox` (`storeySel`, `btnStorey`), `storeyFields` under Conditions (`data-k` `storeynameK`,
+    `storeyshowK`, `storeydelK`), `showStorey` / `addStorey` / `removeStorey` / `storeyChanged` in `app.js`. Picking a
+    storey is not an undo step; `restore` starts the air afresh when an undo step shows another storey. A report room
+    has `label` (its name with its storey). Views: `drawStoreyUnder` (`render.js`), `buildStoreys` and
+    `buildRoof(R, other)` (`view3d.js`: the storey shown keeps its floor at height 0, the others are groups set below
+    and above it, and a click goes through them), `drawStoreys` (`cutview.js`). Checks: group L23.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

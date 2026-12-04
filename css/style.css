@@ -184,7 +184,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .field .with-unit { display: flex; align-items: center; gap: 5px; }
 .field .unit { color: var(--dim); font-size: 11px; min-width: 30px; }
 .field input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; height: 16px; }
-.num, .field select, .field input[type=number], .field input[type=text] {
+.num, .field select, .field input[type=number], .field input[type=text], .storey-row input[type=text] {
   font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; height: 26px;
   padding: 0 6px; width: 100%; min-width: 0; user-select: text;
 }
@@ -413,3 +413,12 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 #viewCut { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 #viewCut[hidden] { display: none; }
 .seg button:disabled { opacity: 0.4; cursor: default; }
+
+/* the storeys of a building: the box in the top bar, and the list under Conditions */
+#storeyBox .select { max-width: 150px; }
+.storeys { margin: 2px 0 8px; }
+.storey-row { display: flex; align-items: center; gap: 4px; margin: 3px 0; }
+.storey-row input { flex: 1 1 auto; min-width: 0; user-select: text; }
+.storey-row .btn.mini.wide { width: auto; padding: 0 8px; white-space: nowrap; }
+.storey-row.on input { border-color: var(--accent, #4ea1ff); }
+.loads-table tr.storey td { font-weight: 600; opacity: 0.85; }

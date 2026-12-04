@@ -139,6 +139,17 @@
     const add = (what, text) => lines.push({ what, text });
     // on the same grid, so the same place has the same numbers (switching units moves a layout cell for cell)
     if (S.gridOf(a) !== S.gridOf(b)) { a = JSON.parse(JSON.stringify(a)); S.convertGrid(a, S.gridOf(b)); }
+    {
+      // several storeys: what the building's settings differ in once, then each storey's plan under its name
+      const na = S.storeyCount(a), nb = S.storeyCount(b);
+      if (na > 1 || nb > 1) {
+        const one = (s, k) => { const p = Object.assign({}, s, k < 0 ? { walls: [], openings: [], devices: [], ducts: [], roomTags: [], depth: 2.5 } : S.storeyPlan(s, k)); delete p.storeys; delete p.storey; return p; };
+        const all = differences(one(a, -1), one(b, -1), opts), seen = new Set(all.map((l) => l.text));
+        if (na !== nb) all.unshift({ what: 'storeys', text: 'Storeys: ' + na + ARROW + nb });
+        for (let k = 0; k < Math.min(na, nb); k++) for (const l of differences(one(a, k), one(b, k), opts)) if (!seen.has(l.text)) all.push({ what: l.what, text: S.storeyName(b, k) + ': ' + l.text.charAt(0).toLowerCase() + l.text.slice(1) });
+        return all;
+      }
+    }
     const byId = (list) => new Map((list || []).map((x) => [x.id, x]));
     // the place and the design days
     const Da = Loads.cleanDesign(a.design), Db = Loads.cleanDesign(b.design);
