@@ -326,6 +326,13 @@ known limit. This file is what to keep in mind when changing or publishing it.
   - Page: the tool `riser` under "Between storeys", its panel in `renderSel`, `ART.riser` and the foot of the risers of
     the storey above in `drawStoreyUnder`, `S.risersHere` for the duct tool's magnets (`editor.js`), `BUILD.riser`.
     Checks: group L25.
+  - The example `twostorey` ("A house on two storeys") is one small house with stairs, a riser and one air handler.
+    **What its note tells the reader to expect is held by check group L26** (the air down the stairs, the bedrooms 2 to
+    3 F warmer, the damper at 65%, the stairs shut): change the example, its note and those checks together.
+- The start state (`resetState`): rooms at the start temperature, outdoors at the outdoor temperature. The air in an
+  open opening with indoor air on every side (a doorway between two rooms) is indoor air too; with every opening shut
+  its cells are the shut door and in no room, so they are found again after the layout is put in with its openings as
+  they are.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

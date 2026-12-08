@@ -840,13 +840,22 @@ console.log('L14. the report to print: the drawing to scale, the equipment by it
     if (!any) { if (!dr2.empty || dr2.svg) bad.push(ex.id + ': not empty'); continue; }
     n++;
     const rows = Report.equipment(s, sm, s.design, us), mk = Report.constructions(s, sm, s.design, us), gn = Report.gains(s, sm);
-    if (dr2.empty || /NaN|undefined|Infinity/.test(dr2.svg)) bad.push(ex.id + ': a bad number');
-    if (dr2.w > dr2.fit.box.drawW + 1e-6 || dr2.h > dr2.fit.box.drawH + 1e-6) bad.push(ex.id + ': does not fit');
-    if (dr2.counts.walls !== s.walls.filter((w) => S.wallLen(w) > 1e-6).length || dr2.counts.openings !== s.openings.length) bad.push(ex.id + ': walls or openings missing');
-    if (rows.length !== dr2.tags.length || new Set(rows.map((r) => r.tag)).size !== rows.length) bad.push(ex.id + ': tags');
-    if (rows.length + gn.reduce((a, q) => a + q.count, 0) !== s.devices.filter((q) => q.kind !== 'sensor').length) bad.push(ex.id + ': a thing is in neither list');
-    if (!inside(dr2)) bad.push(ex.id + ': a label off the sheet');
-    for (let i = 0; i < dr2.tags.length; i++) for (let j = i + 1; j < dr2.tags.length; j++) if (overlap(dr2.tags[i].box, dr2.tags[j].box)) bad.push(ex.id + ': ' + dr2.tags[i].tag + ' on ' + dr2.tags[j].tag);
+    // (a building of several storeys: every storey's drawing, the others as the report to print makes them, on the same sheet with their own tags)
+    const sts = S.storeySims(s, sm), tagsAll = sts.length > 1 ? Report.tagged(s, sm) : null;
+    let things = 0, tagN = 0;
+    for (const st of sts) {
+      const d3 = st.live ? dr2 : Report.drawing(st.scene, st.sim, { us, sheet: dr2.fit.sheet, sideways: dr2.fit.sideways, tags: tagsAll.filter((q) => q.storey === st.k) });
+      const at = sts.length > 1 ? ex.id + ' (' + st.name + ')' : ex.id;
+      if (d3.empty || /NaN|undefined|Infinity/.test(d3.svg)) bad.push(at + ': a bad number');
+      if (d3.w > d3.fit.box.drawW + 1e-6 || d3.h > d3.fit.box.drawH + 1e-6) bad.push(at + ': does not fit');
+      if (d3.counts.walls !== st.scene.walls.filter((w) => S.wallLen(w) > 1e-6).length || d3.counts.openings !== st.scene.openings.length) bad.push(at + ': walls or openings missing');
+      if (d3.tags.length !== rows.filter((r) => r.storey === st.k).length) bad.push(at + ': tags');
+      if (!inside(d3)) bad.push(at + ': a label off the sheet');
+      for (let i = 0; i < d3.tags.length; i++) for (let j = i + 1; j < d3.tags.length; j++) if (overlap(d3.tags[i].box, d3.tags[j].box)) bad.push(at + ': ' + d3.tags[i].tag + ' on ' + d3.tags[j].tag);
+      things += st.scene.devices.filter((q) => q.kind !== 'sensor' && q.kind !== 'well' && q.kind !== 'riser').length; tagN += d3.tags.length;
+    }
+    if (rows.length !== tagN || new Set(rows.map((r) => r.tag)).size !== rows.length) bad.push(ex.id + ': tags');
+    if (rows.length + gn.reduce((a, q) => a + q.count, 0) !== things) bad.push(ex.id + ': a thing is in neither list');
     if (s.mode === 'plan' && sm.rooms.length && !(mk.walls.length && mk.facts.length >= 8)) bad.push(ex.id + ': made of');
   }
   check('every example makes a drawing that fits its sheet, with each thing in one list or the other and no tag on another', bad.length === 0 && n >= 14, `${n} examples` + (bad.length ? ' | ' + bad.join('; ') : ''));
@@ -2668,5 +2677,82 @@ console.log('L25. ducts between storeys');
   }
 }
 
+
+
+
+console.log('L26. the example of a house on two storeys');
+{
+  // The house of the Examples list: a living room, a kitchen and the air handler's closet below; two bedrooms, a
+  // bathroom and the landing above; one air handler, a supply riser, stairs, and the only return grille downstairs.
+  // What its note tells the reader to expect is held here: the air comes back down the stairs, the bedrooms run
+  // warmer than the living room until the riser's duct is throttled, and with the stairs shut the air sent up goes
+  // out through the cracks upstairs.
+  const DT = S.SIM_DT, ex = S.EXAMPLES.find((e) => e.id === 'twostorey');
+  const make = (change) => { const raw = ex.build(); if (change) change(raw, raw.storeys[1]); return S.normalize(raw); };
+  const start = (scene) => { const sim = S.createSim(scene); let sts = S.storeySims(scene, sim), passes = 0; while (sim.redo && passes++ < 4) { S.rasterize(scene, sim); sts = S.storeySims(scene, sim); } return { sim, sts, lo: sts[0].sim, up: sts[1].sim }; };
+  const cfm = (q) => (q * 2118.88).toFixed(0) + ' CFM', degF = (k) => (k * 1.8).toFixed(1) + ' F';
+  const upOf = (sys) => sys.sup.terms.filter((t) => t.st === 1).reduce((a, t) => a + t.Q, 0);
+  // the sensors of a storey, by name: the air where each sits
+  const sensors = (st) => { const out = {}; for (const d of st.scene.devices) if (d.kind === 'sensor') out[d.name] = st.sim.T[st.sim.cellAt(d.x, d.y)]; return out; };
+  const run = (scene, sim, hours) => {
+    let dt = 5;
+    while (sim.time < hours * 3600) {
+      S.ffBegin(sim, dt, scene); S.ffStoreys.begin(scene, sim, dt);
+      for (let k = 0; k < S.FF_SPIN; k++) { sim.step(DT); sim.addMean(); S.ffStoreys.spin(scene, sim); }
+      const used = dt; dt = Math.min(S.ffEnd(sim, used), S.ffStoreys.end(scene, sim, used));
+      if (sim.redo) S.rasterize(scene, sim);
+    }
+    const sts = S.storeySims(scene, sim);
+    return Object.assign(sensors(sts[0]), sensors(sts[1]));
+  };
+
+  // --- as it opens
+  const scene = make(), { sim, sts, lo, up } = start(scene);
+  const names = (st) => st.sim.rooms.map((r, i) => S.roomName(st.scene, st.sim, i)).sort().join(', ');
+  check('it opens on the first floor of two storeys, with every room named: three rooms below, four above',
+    S.storeyCount(scene) === 2 && S.storeyNow(scene) === 0 && names(sts[0]) === 'Closet, Kitchen, Living room' && names(sts[1]) === 'Bathroom, Bedroom 1, Bedroom 2, Landing' && scene.note.length > 400 && scene.note.length <= 1200,
+    `${names(sts[0])} | ${names(sts[1])}; a note of ${scene.note.length} characters`);
+  {
+    // the start: the air of an open doorway between two rooms is indoor air like the rooms' (the landing has three such doors)
+    const inHouse = (o, c) => { const x = ((c % o.nx) + 0.5) * o.dx, y = (((c / o.nx) | 0) + 0.5) * o.dx; return x > 2.7 && x < 10.5 && y > 1.5 && y < 6.7; };
+    let ways = 0, off = 0;
+    for (const o of [lo, up]) for (let c = 0; c < o.n; c++) if (!o.solid[c] && inHouse(o, c)) { if (o.roomOf[c] < 0) ways++; if (o.T[c] !== scene.env.tinit) off++; }
+    check('at the start all the air in the house is at the start temperature, in the open doorways between rooms too', ways >= 30 && off === 0, `${ways} cells of air in doorways, ${off} of all the air cells at another temperature`);
+  }
+  const sys = lo.ductNet.systems[0], sysU = up.ductNet.systems[0], flows = (y) => y.sup.terms.map((t) => t.Q).concat(y.ret.terms.map((t) => t.Q), [y.Q]);
+  const Qup = upOf(sys), same = flows(sys).every((q, i) => q === flows(sysU)[i]);
+  check('one air handler for both storeys: one system, no warning on either storey, three registers on each, every one with air, and both storeys work out the same air to the last bit',
+    lo.ductNet.systems.length === 1 && up.ductNet.systems.length === 1 && sys.home && sys.tall && !sysU.home && sysU.tall && lo.ductNet.warnings.length === 0 && up.ductNet.warnings.length === 0
+      && sys.sup.terms.filter((t) => t.st === 0).length === 3 && sys.sup.terms.filter((t) => t.st === 1).length === 3 && sys.ret.terms.length === 1 && sys.ret.terms[0].st === 0 && sys.sup.terms.every((t) => t.Q > 0.02) && same && near(sys.sup.terms.reduce((a, t) => a + t.Q, 0), sys.Q, 1e-9),
+    `${cfm(sys.Q)} at the unit, ${cfm(Qup)} of it up the riser; registers ${sys.sup.terms.map((t) => (t.st === 1 ? 'up ' : '') + (t.Q * 2118.88).toFixed(0)).join(', ')}`);
+  const J = S.joinStoreys(scene, sim), W = J.wells[0], stack = J.N[0];
+  check('the air sent up comes back down the stairs, less what the cold draws up them: nothing of it through the cracks, and no pressure on either storey',
+    J.wells.length === 1 && near(W.through, stack - Qup, 1e-6) && stack > 0 && W.through < -0.8 * Qup && lo.mechLeak < 1e-6 && up.mechLeak < 1e-6 && lo.compP.every((p) => Math.abs(p) < 1e-4) && up.compP.every((p) => Math.abs(p) < 1e-4),
+    `${cfm(-W.through)} going down: ${cfm(Qup)} sent up, ${cfm(stack)} drawn up by the cold`);
+  // the loads report sizes the unit of the example: its heating covers the winter day of the report
+  const rep = Loads.report(scene, sim, {});
+  check('the loads report has all seven rooms, and the air handler covers the heat the house loses on the report\'s winter day', rep.rooms.length === 7 && rep.heat.total > 3000 && rep.heat.total < 5275 && rep.rooms.filter((r) => r.storey === 1).length === 4,
+    `${rep.heat.total.toFixed(0)} W lost, 5275 W of heating`);
+
+  // --- what the note says happens
+  const base = run(scene, sim, 10), warm = Math.min(base['Bedroom 1'], base['Bedroom 2']) - base['Living room'], warmest = Math.max(base['Bedroom 1'], base['Bedroom 2'], base.Landing) - base['Living room'];
+  check('as built, after ten hours: the living room is at its setting and the bedrooms are 2 to 3 F warmer', near(base['Living room'], 21.111, 0.01) && warm > 1.8 / 1.8 && warmest < 3.2 / 1.8 && sim.units[0].out < 5275 && sim.units[0].out > 3000,
+    `living room ${(base['Living room'] * 1.8 + 32).toFixed(1)} F; bedrooms ${degF(warm)} to ${degF(warmest)} warmer; the unit gives ${sim.units[0].out.toFixed(0)} W`);
+  {
+    const sc2 = make((raw, upper) => { upper.ducts[0].damper = 65; }), s2 = start(sc2), Qup2 = upOf(s2.lo.ductNet.systems[0]);
+    const t = run(sc2, s2.sim, 10), off = ['Bedroom 1', 'Bedroom 2', 'Landing'].map((k) => t[k] - t['Living room']);
+    check('with the damper of the riser\'s duct at 65%, less air goes up and the two storeys stay within about 1 F of each other', Qup2 < 0.85 * Qup && Qup2 > 0.5 * Qup && near(t['Living room'], 21.111, 0.01) && off.every((d) => Math.abs(d) < 1.1 / 1.8),
+      `${cfm(Qup2)} up the riser, against ${cfm(Qup)}; bedrooms and landing ${off.map((d) => (d * 1.8).toFixed(1)).join(', ')} F from the living room`);
+  }
+  {
+    // the stairs shut: nothing has run yet, the pressures and the leak air say it all
+    const sc3 = make((raw, upper) => { upper.devices.find((d) => d.kind === 'well').on = false; }), s3 = start(sc3), Q3 = upOf(s3.lo.ductNet.systems[0]);
+    const J3 = S.joinStoreys(sc3, s3.sim), kL = s3.lo.compP.findIndex((p) => Math.abs(p) > 1), kU = s3.up.compP.findIndex((p) => Math.abs(p) > 1);
+    const rep3 = Loads.report(sc3, s3.sim, {});
+    check('with the stairs shut the air sent up is pushed out through the cracks upstairs and as much is drawn in downstairs: the first floor below outdoors, the second above, and the report\'s heat loss well up',
+      J3.wells.length === 0 && near(s3.lo.mechLeak, Q3, 1e-6) && near(s3.up.mechLeak, Q3, 1e-6) && s3.lo.compP[kL] < -5 && s3.up.compP[kU] > 5 && rep3.heat.total > 1.5 * rep.heat.total,
+      `${cfm(Q3)} through each storey's cracks; ${s3.lo.compP[kL].toFixed(0)} Pa below, +${s3.up.compP[kU].toFixed(0)} Pa above; the report's winter loss ${rep3.heat.total.toFixed(0)} W against ${rep.heat.total.toFixed(0)}`);
+  }
+}
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

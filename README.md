@@ -87,10 +87,11 @@ draw is sent anywhere.
   temperature, air speed, humidity, smoke, CO₂ and pressure.
 - **Skip ahead.** Fast-forward covers hours of building time in seconds.
 
-Twelve example layouts are in the **Examples** list: a real apartment that was
+Fifteen example layouts are in the **Examples** list: a real apartment that was
 checked against its own room sensors, a small home with the everyday things in
-it, a radiator under a cold window, a ducted house, a house under snow with ice
-dams, a summer attic, a smoky kitchen, a server room and more. Point at anything for what it is and its
+it, a radiator under a cold window, a ducted house, a house on two storeys with
+one air handler, a house under snow with ice dams, a summer attic, a smoky
+kitchen, a server room, a shop, a warehouse and more. Point at anything for what it is and its
 reading; the **Guide** button explains the rest.
 
 ## What it models
@@ -274,7 +275,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-743 checks run on every change (`npm test`), among them the energy books of a
+753 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.

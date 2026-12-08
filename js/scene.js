@@ -3356,7 +3356,31 @@
     rasterize(scene, sim, { forceClosed: true });
     const n = sim.n, indoor = new Uint8Array(n);
     for (const cells of sim.closedComps) for (let k = 0; k < cells.length; k++) indoor[cells[k]] = 1;
+    const shut = Uint8Array.from(sim.solid);
     rasterize(scene, sim);
+    // The air in an open doorway between two rooms is indoor air too. (With every opening shut its cells were the
+    // shut door, so they are in no room: left alone they would start at the outdoor temperature.) An opening that
+    // has outdoor air on one side stays as it was.
+    {
+      const nx = sim.nx, ny = sim.ny, solid = sim.solid, seen = new Uint8Array(n), stack = [];
+      for (let c0 = 0; c0 < n; c0++) {
+        if (seen[c0] || !shut[c0] || solid[c0] || indoor[c0]) continue;
+        const cells = [];
+        let inside = 0, outside = 0;
+        seen[c0] = 1; stack.push(c0);
+        while (stack.length) {
+          const c = stack.pop(), i = c % nx, j = (c / nx) | 0;
+          cells.push(c);
+          for (const d of [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1]) {
+            if (d < 0 || solid[d]) continue;
+            if (shut[d] && !indoor[d]) { if (!seen[d]) { seen[d] = 1; stack.push(d); } }
+            else if (indoor[d]) inside++;
+            else outside++;
+          }
+        }
+        if (inside && !outside) for (const c of cells) indoor[c] = 1;
+      }
+    }
     const T = sim.T, env = scene.env;
     const tout0 = weatherAt(scene, 0).tout;
     for (let c = 0; c < n; c++) T[c] = indoor[c] ? env.tinit : tout0;
@@ -3807,6 +3831,79 @@
         // return: one grille in the living room ceiling
         addRun(s, [[rp.x, rp.y], [5.9, 2.0], [5.9, 4.0]]);
         addDevice(s, 'register', 5.9, 4.0, 90);
+        return s;
+      },
+    },
+    {
+      // A house on two storeys with one air handler: a duct riser takes supply air up to the bedrooms, the only
+      // return grille is downstairs, and the air sent up comes back down the stairs.
+      id: 'twostorey', label: 'A house on two storeys, one air handler (floor plan)',
+      build() {
+        const s = newScene('plan'); s.name = 'A house on two storeys';
+        s.note = 'A small house on a cold day, seen from above, one storey at a time: pick the storey in the list at the top. One air handler, in the closet beside the stairs, heats both storeys. Its supply duct goes up through the floor at the duct riser (a round duct with a cross upstairs, a dashed ring down here) to the registers of two bedrooms and a bathroom. The only return grille is downstairs, at the foot of the stairs, so the air sent up has to come back down the stairs: show the second floor and click the stairs to see how much. Press Fast and give it half a day: the bedrooms end up 2 to 3 °F warmer than the living room, where the thermostat is. The cure is upstairs: click the duct that leaves the riser and set "Damper open" to 65%, and the two storeys stay within about 1 °F of each other. Then shut the stairs (click them and untick Open): now the air sent up is pushed out through the cracks upstairs, the first floor draws as much cold air in from outdoors, and the house cannot be kept warm.';
+        s.env = Object.assign(s.env, { tout: -5, tinit: 20, wind: 1.5, windFrom: 'W', rhOut: 60, rhIn: 35, ceiling: 'r38', leak: 'average', floor: 'slabIns' });
+        s.roof = { kind: 'gable', pitch: 6, ridge: 'auto', over: 0.4, vent: 'code' };
+        const X = { left: 2.6, stair: 5.4, mid: 7.6, right: 10.6 }, Y = { top: 1.4, bottom: 6.8 };
+        // --- the first floor: a living room with the stairs in it, a kitchen, and a closet for the air handler
+        const [top, right, bottom, left] = addRoom(s, X.left, Y.top, X.right, Y.bottom, 'insulated', 0.2);
+        const part = addWall(s, X.mid, Y.top, X.mid, Y.bottom, 'drywall', 0.1);      // living room | kitchen (its top end is the closet's side)
+        addWall(s, 6.4, Y.top, 6.4, 3.0, 'drywall', 0.1);                            // the closet beside the stairs
+        const closet = addWall(s, 6.4, 3.0, X.mid, 3.0, 'drywall', 0.1);
+        addOpening(s, closet, 0.6, 0.8, 'door', false);
+        addOpening(s, part, 3.6, 1.8, 'gap', true);                                  // the way through to the kitchen
+        addOpening(s, top, 1.6, 1.6, 'window', false, 'double');
+        addOpening(s, top, 6.6, 1.2, 'window', false, 'double');                     // kitchen
+        addOpening(s, right, 3.4, 1.2, 'window', false, 'double');                   // kitchen
+        addOpening(s, bottom, 6.2, 1.6, 'window', false, 'double');                  // (the bottom wall runs from right to left) living room
+        addOpening(s, bottom, 3.9, 1.0, 'door', false);                              // the front door
+        addOpening(s, bottom, 1.4, 1.2, 'window', false, 'double');                  // kitchen
+        addOpening(s, left, 2.7, 1.6, 'window', false, 'double');
+        const unit = addDevice(s, 'ahu', 7.0, 2.2, 0, { capacity: 5275, thru: 0.28317, setpoint: 21.111, mode: 'heat', sense: 0 });
+        addDevice(s, 'sensor', 4.8, 3.6, 0, { name: 'Living room' });
+        addDevice(s, 'sensor', 9.4, 3.2, 0, { name: 'Kitchen' });
+        addDevice(s, 'person', 3.6, 3.4, 0);
+        addDevice(s, 'person', 9.6, 5.2, 180);
+        const sp = Ducts.portPoint(unit, 'S'), rp = Ducts.portPoint(unit, 'R');
+        // supply: a short duct to the foot of the riser, and from there on to the registers of this storey
+        addRun(s, [[sp.x, sp.y], [7.4, 2.2]]);
+        addRun(s, [[7.4, 2.2], [8.8, 2.2], [8.8, 4.4]]);
+        addRun(s, [[8.8, 4.4], [8.8, 5.8]]);
+        addRun(s, [[8.8, 4.4], [4.0, 4.4]]);
+        addRun(s, [[4.0, 4.4], [4.0, 2.4]]);
+        addRun(s, [[4.0, 4.4], [4.0, 6.0]]);
+        for (const [x, y, a] of [[8.8, 5.8, 270], [4.0, 2.4, 90], [4.0, 6.0, 270]]) addDevice(s, 'register', x, y, a);
+        // return: the one grille of the house, in the ceiling at the foot of the stairs
+        addRun(s, [[rp.x, rp.y], [6.6, 2.2], [6.6, 3.7]]);
+        addDevice(s, 'register', 6.6, 3.7, 90);
+        s.roomTags = [{ x: 4.0, y: 5.0, name: 'Living room' }, { x: 9.2, y: 4.4, name: 'Kitchen' }, { x: 7.0, y: 2.6, name: 'Closet' }];
+        // --- the second floor: two bedrooms and a bathroom around the landing
+        addStorey(s, [top, right, bottom, left]);
+        const [top2, right2, bottom2, left2] = s.walls;
+        const bedL = addWall(s, X.stair, Y.top, X.stair, Y.bottom, 'drywall', 0.1);  // bedroom 1 | landing and bathroom
+        const bedR = addWall(s, X.mid, Y.top, X.mid, Y.bottom, 'drywall', 0.1);      // landing and bathroom | bedroom 2
+        const bath = addWall(s, X.stair, 4.8, X.mid, 4.8, 'drywall', 0.1);           // landing | bathroom
+        addOpening(s, bedL, 2.9, 0.8, 'door', true);
+        addOpening(s, bedR, 2.2, 0.8, 'door', true);
+        addOpening(s, bath, 1.5, 0.8, 'door', true);
+        addOpening(s, top2, 1.4, 1.2, 'window', false, 'double');                    // bedroom 1
+        addOpening(s, left2, 2.0, 1.2, 'window', false, 'double');
+        addOpening(s, top2, 6.6, 1.2, 'window', false, 'double');                    // bedroom 2
+        addOpening(s, right2, 3.4, 1.2, 'window', false, 'double');
+        addOpening(s, bottom2, 4.1, 0.6, 'window', false, 'double');                 // bathroom
+        addDevice(s, 'well', 5.9, 2.7, 0, { w: 0.8, h: 2.4 });                       // the stairs, down into the living room
+        addDevice(s, 'riser', 7.4, 2.2, 0);                                          // the supply duct comes up here, over the closet
+        addRun(s, [[7.4, 2.2], [7.4, 4.3]]);
+        addRun(s, [[7.4, 4.3], [9.6, 4.3]]);
+        addRun(s, [[7.4, 4.3], [6.6, 4.3]]);
+        addRun(s, [[6.6, 4.3], [3.6, 4.3]]);
+        addRun(s, [[6.6, 4.3], [6.6, 5.8]], { size: Ducts.SIZES[0] });               // the bathroom needs little: a 4 in duct
+        for (const [x, y, a] of [[9.6, 4.3, 0], [3.6, 4.3, 180], [6.6, 5.8, 270]]) addDevice(s, 'register', x, y, a);
+        addDevice(s, 'sensor', 4.0, 3.0, 0, { name: 'Bedroom 1' });
+        addDevice(s, 'sensor', 9.2, 3.0, 0, { name: 'Bedroom 2' });
+        addDevice(s, 'sensor', 7.0, 3.4, 0, { name: 'Landing' });
+        s.roomTags = [{ x: 4.0, y: 5.4, name: 'Bedroom 1' }, { x: 9.2, y: 5.4, name: 'Bedroom 2' }, { x: 7.0, y: 4.5, name: 'Landing' }, { x: 6.0, y: 6.2, name: 'Bathroom' }];
+        s.cut = { dir: 'x', at: 2.2 };                                               // the Side view cuts through the stairs, the air handler and the riser
+        showStorey(s, 0);                                                            // it opens on the storey with the air handler
         return s;
       },
     },
