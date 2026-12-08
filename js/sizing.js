@@ -84,7 +84,7 @@
       const sm = st.sim, net = sm.ductNet;
       // (by where each register is on the plan: with 3D air its cells are the 3D grid's, not this one's)
       const roomAt = (o) => { const c = sm.cellAt(o.x, o.y); return c >= 0 ? sm.roomOf[c] : -1; };
-      for (const sys of (net && net.systems) || []) for (const t of sys.sup.terms) if (t.Q > 0) give(st.k, roomAt(t.own ? sys.unit : t.dev || t.node), t.Q);
+      for (const sys of (net && net.systems) || []) for (const t of sys.sup.terms) if (t.Q > 0 && t.here !== false) give(st.k, roomAt(t.own ? sys.unit : t.dev || t.node), t.Q);      // (a register on another storey is counted there)
       for (const d of st.scene.devices) {
         if (!d.on || (d.kind !== 'heatpump' && d.kind !== 'ahu') || (net && net.byDev.has(d.id))) continue;      // (a unit with ducts gives its air at its registers)
         give(st.k, roomAt(d), d.thru || 0);

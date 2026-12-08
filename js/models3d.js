@@ -346,6 +346,26 @@
       k.box(body, L * 0.7, H * 0.07, W, -L * 0.07, H * 0.465, 0);
       for (const s of [-1, 1]) k.box(body, L * 0.78, H, 0.03, -L * 0.1, 0, s * (W / 2 + 0.01));
     },
+    // a duct riser: a round duct from the floor it comes up through to the ceiling, where this storey's ducts run
+    riser(k) {
+      const { L, W, H } = k.c, r = Math.max(0.06, Math.min(L, W) * 0.4), metal = k.mat(0xb9c4cf, 0.45, 0.55);
+      k.cyl(metal, r, H, 'y', 0, 0, 0);
+      k.cyl(k.mat(0x8a96a3, 0.5, 0.5), r * 1.12, 0.03, 'y', 0, -H / 2 + 0.02, 0);      // (the collar at the floor)
+    },
+    // stairs or an open well: a rim round the hole in the floor and a flight of steps down to the storey below
+    // (c.drop: how far down that floor is; none on the lowest storey, where it is only the outline)
+    well(k) {
+      const { L, W } = k.c, drop = k.c.drop || 0, alongX = L >= W, long = alongX ? L : W, short = alongX ? W : L;
+      const rim = k.mat(0xe8edf2, 0.7), wood = k.mat(0xb99a72, 0.8), y = 0.03, e = 0.05;
+      k.box(rim, L, 0.05, e, 0, y, -W / 2 + e / 2); k.box(rim, L, 0.05, e, 0, y, W / 2 - e / 2);
+      k.box(rim, e, 0.05, W, -L / 2 + e / 2, y, 0); k.box(rim, e, 0.05, W, L / 2 - e / 2, y, 0);
+      if (!(drop > 0.5)) { k.box(k.mat(0x20262e, 0.9, 0, { transparent: true, opacity: 0.45, depthWrite: false }), L - 2 * e, 0.01, W - 2 * e, 0, 0.01, 0).userData.noShadow = true; return; }
+      const n = Math.max(3, Math.round(drop / 0.19)), rise = drop / n, going = (long - 2 * e) / (n - 1);
+      for (let i = 0; i < n - 1; i++) {
+        const s = -long / 2 + e + going * (i + 0.5), cy = -(i + 1) * rise - rise / 2;
+        if (alongX) k.box(wood, going, rise, (short - 2 * e) * 0.96, s, cy, 0); else k.box(wood, (short - 2 * e) * 0.96, rise, going, 0, cy, s);
+      }
+    },
     // a heated floor: the tubing, laid back and forth
     radiant(k) {
       const { L, H, W } = k.c;

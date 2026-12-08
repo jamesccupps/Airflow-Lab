@@ -368,6 +368,7 @@
         } else {
           // the thing itself, as it looks (models3d.js), filling the box the layout gives it
           const f = this.frameOf(d, t0, t1), g = new T.Group();
+          if (d.kind === 'well' && !sec) { const k = S.storeyNow(scene); f.drop = d.on !== false && S.storeyCount(scene) > 1 && k > 0 ? S.storeyPlan(scene, k - 1).depth + S.FLOOR_T : 0; }
           g.position.copy(f.pos); g.quaternion.copy(f.q);
           g.userData = { type: 'device', id: d.id, box: [f.L, f.H, f.W] };
           this.root.add(g);
@@ -618,11 +619,13 @@
           open = next;
         }
       };
+      // (a floor has a hole where stairs or an open well come through it)
+      const holed = (st) => { const ws = st.k > 0 ? st.sim.wells || [] : []; if (!ws.length || !st.foot) return st.foot; const f = Uint8Array.from(st.foot); for (const w of ws) for (const c of w.cells) f[c] = 0; return f; };
       // the storey shown, where it is not the lowest: the floor it stands on, and the air's colours only where it is
       if (now > 0) {
-        plate(sts[now].foot, this.root, -S.FLOOR_T, -0.006, slabMat);
+        plate(holed(sts[now]), this.root, -S.FLOOR_T, -0.006, slabMat);
         const cv = document.createElement('canvas'); cv.width = nx; cv.height = ny;
-        const c2 = cv.getContext('2d'), im = c2.createImageData(nx, ny), foot = sts[now].foot;
+        const c2 = cv.getContext('2d'), im = c2.createImageData(nx, ny), foot = holed(sts[now]);
         for (let c = 0; c < nx * ny; c++) { const v = foot[c] ? 255 : 0; im.data[4 * c] = v; im.data[4 * c + 1] = v; im.data[4 * c + 2] = v; im.data[4 * c + 3] = 255; }
         c2.putImageData(im, 0, 0);
         const tex = new T.CanvasTexture(cv); tex.magFilter = T.NearestFilter; tex.minFilter = T.NearestFilter; tex.generateMipmaps = false;
@@ -659,7 +662,17 @@
           upTo(s, L + half, 0);
         }
         // the floor it stands on (the lowest: a thin one on the ground)
-        if (st.foot) plate(st.foot, g, st.k > 0 ? -S.FLOOR_T : -0.03, st.k > 0 ? -0.006 : 0, thin ? faint : slabMat);
+        if (st.foot) plate(holed(st), g, st.k > 0 ? -S.FLOOR_T : -0.03, st.k > 0 ? -0.006 : 0, thin ? faint : slabMat);
+        // its stairs, down to the storey under it
+        if (st.k > 0) for (const d of sc.devices) {
+          if ((d.kind !== 'well' && d.kind !== 'riser') || d.on === false) continue;
+          // (a riser: the duct up through this storey, from its floor to its ceiling)
+          const f = this.frameOf(d, 0, d.kind === 'riser' ? sc.depth : 0.03), dg = new T.Group();
+          if (d.kind === 'well') f.drop = sts[st.k - 1].scene.depth + S.FLOOR_T;
+          dg.position.copy(f.pos); dg.quaternion.copy(f.q);
+          g.add(dg);
+          M.build(T, dg, d, f);
+        }
         // its roof, over what no storey covers
         const Rf = sm.planRoof;
         if (Rf && Rf.cells.length && show !== 'off') this.buildRoof(Rf, { parent: g, depth: S.topHeight(sc, sm), stepped: !!sm.tall, k: st.k });

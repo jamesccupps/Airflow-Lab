@@ -371,6 +371,17 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, this.tex.phiA); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, W, this.H, gl.RED, gl.FLOAT, ph);
       this.cold = 3;
     }
+    // The sources alone, as the processor has them now: what each cell is given or loses, and what the air given is like.
+    sendSources(s3) {
+      const { nx, ny, nz, W } = this, sy = nx, sz = nx * ny, r = ny + 1, cell = this.buf;
+      cell.fill(0);
+      for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const c = i + sy * j + sz * k, o = 4 * (i + W * (j + r * k));
+        cell[o] = s3.src[c]; cell[o + 1] = s3.leak[c]; cell[o + 2] = s3.comp[c];
+      }
+      this.send(this.tex.cell, cell);
+      this.sendSupply(s3);
+    }
     sendSupply(s3) {
       const { nx, ny, nz, W } = this, r = ny + 1, b = this.buf;
       b.fill(0);
@@ -389,6 +400,8 @@ void main() {
       const t0 = performance.now();
       if (this.owner !== s3) { this.owner = s3; s3.gpuDirty = true; }
       if (s3.gpuDirty) { this.sendStatics(s3); s3.gpuDirty = false; }
+      else if (s3.srcDirty) this.sendSources(s3);      // (the air between storeys moves its sources as the temperatures move)
+      s3.srcDirty = false;
       // ducts: the air they deliver, from the air they take in (a few cells, in JavaScript)
       s3.updateDucts(); s3.spreadAtticHeat();
       if (s3.ducts.length || s3.portals.length) this.sendSupply(s3);

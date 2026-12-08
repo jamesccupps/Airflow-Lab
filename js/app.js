@@ -339,6 +339,7 @@
   }
   function resetSim() {
     S.resetState(state.scene, state.sim);
+    S.resetStoreys(state.scene, state.sim);      // (every storey's air, not only the one shown)
     make3();
     state.dirty = false; acc = 0; ff.dt = 5; ff.spin = -1;
     renderer.clearTrails(); renderer.resetRanges(); renderer.wallsDirty = true;
@@ -366,9 +367,16 @@
     state.scene = JSON.parse(json);
     if (S.gridOf(state.scene) !== wantGrid()) { S.convertGrid(state.scene, wantGrid()); json = JSON.stringify(state.scene); }
     lastCommitted = json;
-    if (prev.dx !== state.scene.dx || prev.nx !== state.scene.nx) makeSim();
-    else if (prev.mode !== state.scene.mode || S.storeyNow(prev) !== S.storeyNow(state.scene) || S.storeyCount(prev) !== S.storeyCount(state.scene)) { state.sel = null; state.multi = null; resetSim(); }      // (another storey is shown: its air starts from rest)
-    else markDirty();
+    const other = S.storeyNow(prev) !== S.storeyNow(state.scene) || S.storeyCount(prev) !== S.storeyCount(state.scene);
+    const sim = prev.dx !== state.scene.dx || prev.nx !== state.scene.nx || prev.mode !== state.scene.mode ? null : S.adoptScene(prev, state.sim, state.scene);
+    if (prev.dx !== state.scene.dx || prev.nx !== state.scene.nx || (!sim && prev.mode === state.scene.mode)) makeSim();
+    else if (prev.mode !== state.scene.mode) { state.sel = null; state.multi = null; resetSim(); }
+    else {
+      // (every storey keeps the air it has; when another storey is shown, its own solver object is the one that is drawn)
+      if (other) { state.sel = null; state.multi = null; if (app.editor) app.editor.cancel(true); }
+      if (sim !== state.sim) liveSim(sim);
+      markDirty();
+    }
     if (state.multi) { state.multi = state.multi.filter(itemOf); if (state.multi.length < 2) state.multi = null; }
     if (state.sel && state.sel.type !== 'room' && !getSelected()) state.sel = state.multi ? state.multi[0] : null;
     if (state.show === 'plan' && state.scene.mode !== 'plan') setShow('side');
@@ -395,17 +403,33 @@
   function redo() { if (redoStack.length) { undoStack.push(lastCommitted); restore(redoStack.pop()); } }
 
   // --- storeys ---------------------------------------------------------------------
-  // The storey shown has changed (another one was picked, one was added or taken away, or an undo step went back to
-  // another): nothing stays picked, and its air starts from rest. Picking a storey is not an undo step of its own.
+  // Every storey's air runs all the time, each in a solver object of its own (S.storeySims); the page draws the one of
+  // the storey shown. liveSim makes another solver object the one that is drawn and stepped here.
+  function liveSim(sim) {
+    if (!sim || sim === state.sim) return;
+    state.sim = sim;
+    make3();
+    renderer.setSim(sim);
+    acc = 0; ff.spin = -1; recReset();
+    renderer.clearTrails(); renderer.resetRanges(); renderer.wallsDirty = true;
+  }
+  // The storey shown has changed (another one was picked, one was added or taken away): nothing stays picked. The
+  // air of every storey carries on. Picking a storey is not an undo step of its own.
   function storeyChanged() {
     state.sel = null; state.multi = null;
     if (app.editor) app.editor.cancel(true);
     lastCommitted = JSON.stringify(state.scene);
-    resetSim(); autosave(); refreshAll(); chartRefresh(true);
+    markDirty(); autosave(); refreshAll(); chartRefresh(true);
     setDock(state.dockOpen && sensors().length > 0);
     if (state.show === 'plan' && renderer.cssW > 1) renderer.wallsDirty = true;
   }
-  function showStorey(k) { if (S.showStorey(state.scene, k)) storeyChanged(); }
+  function showStorey(k) {
+    const sc = state.scene;
+    if (S.storeyCount(sc) < 2 || k === S.storeyNow(sc) || !(k >= 0 && k < S.storeyCount(sc))) return;
+    if (state.dirty) { S.rasterize(sc, state.sim); state.dirty = false; }
+    liveSim(S.switchStorey(sc, state.sim, k));
+    storeyChanged();
+  }
   function addStorey() {
     const sc = state.scene;
     if (sc.mode !== 'plan') return;
@@ -418,7 +442,12 @@
     if (!walls.length) { toast('Draw the rooms of this storey first: a new storey starts with the outside walls of the one under it.', 5000); return; }
     undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0;
+    const was = S.storeyNow(sc);
     S.addStorey(sc, walls);
+    // (the new storey gets a solver object of its own; the one that was shown keeps its air)
+    const added = S.storeyNow(sc);
+    S.showStorey(sc, was);
+    liveSim(S.switchStorey(sc, state.sim, added));
     storeyChanged();
     toast(S.storeyName(sc, S.storeyNow(sc)) + ' added, with the outside walls of the storey under it. Draw its rooms, windows and equipment.', 6000);
   }
@@ -427,6 +456,7 @@
     if (S.storeyCount(sc) < 2) return;
     undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0;
+    if (k === S.storeyNow(sc)) liveSim(S.switchStorey(sc, state.sim, k > 0 ? k - 1 : 1));      // (another one is shown first, with its air)
     S.removeStorey(sc, k);
     storeyChanged();
     toast(name + ' taken away, with everything on it. Undo brings it back.', 5000);
@@ -447,7 +477,7 @@
     }
     body.append(box);
     body.append(el('p', 'hintline', 'The drawing, the ceiling height and the room settings are those of the storey shown: ' + S.storeyName(sc, now) + '. A ceiling under a storey above and a floor over a storey below lose nothing; '
-      + 'the roof and the ceiling insulation are over whatever no storey covers. The air that moves is this storey\'s: none passes between storeys.'));
+      + 'the roof and the ceiling insulation are over whatever no storey covers. Every storey\'s air runs, whichever is shown. Air passes between storeys only through stairs or an open well (Between storeys, in the list of things).'));
   }
 
   // --- selection ---------------------------------------------------------------
@@ -571,7 +601,7 @@
     const moving = new Set(items.filter((x) => x.type === 'duct').map((x) => x.obj));
     for (const { type, obj: o } of items) {
       if (type === 'device') {
-        const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
+        const ends = o.kind === 'ahu' || o.kind === 'register' || o.kind === 'riser' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
         o.x = r4(o.x + mx); o.y = r4(o.y + my);
         for (const en of ends) S.setDuctEnd(en, r4(en.x + mx), r4(en.y + my));
       } else { o.x1 = r4(o.x1 + mx); o.y1 = r4(o.y1 + my); o.x2 = r4(o.x2 + mx); o.y2 = r4(o.y2 + my); }
@@ -594,7 +624,7 @@
     const moving = new Set(items.filter((x) => x.type === 'duct').map((x) => x.obj)), pts = [], after = [];
     for (const { type, obj: o } of items) {
       if (type === 'device') {
-        const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
+        const ends = o.kind === 'ahu' || o.kind === 'register' || o.kind === 'riser' ? S.ductEndsOn(sc, o).filter((en) => !moving.has(en.duct)) : [];
         pts.push({ set: (x, y) => { o.x = x; o.y = y; }, at: rot(o.x, o.y) });
         for (const en of ends) pts.push({ set: (x, y) => S.setDuctEnd(en, x, y), at: rot(en.x, en.y) });
         after.push(() => { o.angle = (((o.angle + dir * 90) % 360) + 360) % 360; });
@@ -732,7 +762,7 @@
     const o = getSelected(), sc = state.scene; if (!o || state.sel.type === 'room' || state.sel.type === 'opening' || state.sel.type === 'roof') return false;
     const g = sc.dx, W = S.sceneW(sc), H = S.sceneH(sc), r4 = (v) => Math.round(v * 1e4) / 1e4;
     if (state.sel.type === 'device') {
-      const ends = o.kind === 'ahu' || o.kind === 'register' ? S.ductEndsOn(sc, o) : [], x0 = o.x, y0 = o.y;
+      const ends = o.kind === 'ahu' || o.kind === 'register' || o.kind === 'riser' ? S.ductEndsOn(sc, o) : [], x0 = o.x, y0 = o.y;
       o.x = r4(Math.max(0, Math.min(W, o.x + ix * g))); o.y = r4(Math.max(0, Math.min(H, o.y + iy * g)));
       for (const en of ends) S.setDuctEnd(en, r4(en.x + o.x - x0), r4(en.y + o.y - y0));
     }
@@ -1608,6 +1638,60 @@
       actionRow(body, [['Show chart', () => setDock(true)], ['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
     }
+    if (obj.kind === 'riser') {
+      // a duct through this storey's floor, down to the storey below
+      const n = S.storeyCount(sc), now = S.storeyNow(sc), D = S.Ducts;
+      const riserOf = (id) => { const net = ductNet(), x = net ? net.byDev.get(id) : null; return x && x.riser ? x : null; };
+      if (n < 2) body.append(el('p', 'hintline warn', 'This building has one storey, so there is no storey for the duct to go down to. Add a storey with + Storey at the top.'));
+      else if (now === 0) body.append(el('p', 'hintline warn', 'This is the lowest storey: there is nothing under its floor. A riser goes on the storey the duct comes up into.'));
+      else body.append(el('p', 'hintline', 'A duct through the floor, down to ' + S.storeyName(sc, now - 1) + ' below. A duct that ends on it here and a duct that ends at the same spot on the storey below are one duct, so an air handler on either storey serves the registers on both. On the storey below it shows as a dashed ring.'));
+      checkField(body, 'Open', obj.on, (v) => { obj.on = v; commit(); });
+      const r0 = riserOf(obj.id), e0 = r0 && r0.edge && r0.edge.tree ? r0.edge : null;
+      selectField(body, { label: 'Size (round)', wide: true, value: obj.size || 0, options: [[0, 'Sized for its air' + (e0 && e0.auto ? ' (' + fmt.duct(e0.D) + ')' : '')]].concat(D.SIZES.map((x) => [x, fmt.duct(x)])), onChange: (v) => { obj.size = parseFloat(v) || 0; commit(); } });
+      selectField(body, { label: 'Insulation', value: obj.ins || 'r6', options: Object.entries(D.INSULATION).map(([k, m]) => [k, m.label]), onChange: (v) => { obj.ins = v; commit(); } });
+      if (n > 1 && now > 0) {
+        const set = liveBox(body, 'Right now', [['It carries', 'j'], ['Air through it', 'q'], ['Speed', 'v']]);
+        liveSel = () => {
+          const g = getSelected(); if (!g) return;
+          const r = riserOf(g.id), e = r && r.edge, t = e && e.tree;
+          set('j', g.on === false ? 'nothing: it is blocked' : !r ? '–' : !r.up && !r.lo ? 'nothing: no duct ends on it yet' : !r.lo ? 'nothing: no duct ends under it yet' : !r.up ? 'nothing: no duct ends on it on this storey yet' : !t ? 'nothing: its ducts reach no air handler'
+            : (t.side === 'S' ? 'supply air' : 'return air') + ' of the air handler ' + (t.sys.home ? 'on this storey' : 'on ' + S.storeyName(state.scene, t.sys.st)));
+          const up = t ? (t.side === 'S') === (e.down.st === e.st) : false;
+          set('q', !t ? '–' : !(e.Q > 1e-6) ? 'none' : fmt.flow(e.Q) + (up ? ' going up' : ' coming down'));
+          set('v', t && e.Q > 1e-6 ? fmt.speed(e.v) + ' in ' + fmt.duct(e.D) + ' duct' : '–');
+        };
+        liveSel();
+      }
+      for (const wmsg of (ductNet() || { warnings: [] }).warnings) if (/riser/i.test(wmsg)) body.append(el('p', 'hintline warn', wmsg));
+      actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
+    if (obj.kind === 'well') {
+      // stairs or an open well: a hole in this storey's floor, down to the storey below
+      const n = S.storeyCount(sc), now = S.storeyNow(sc);
+      if (n < 2) body.append(el('p', 'hintline warn', 'This building has one storey, so there is nothing for it to open into. Add a storey with + Storey at the top.'));
+      else if (now === 0) body.append(el('p', 'hintline warn', 'This is the lowest storey: there is nothing under its floor. Stairs go on the storey they come up into.'));
+      else body.append(el('p', 'hintline', 'It joins this storey to ' + S.storeyName(sc, now - 1) + ' below. Air passes through it: storeys joined this way stand as one tall column of air, and the cold outside draws air in low down and lets it out high up.'));
+      checkField(body, 'Open', obj.on, (v) => { obj.on = v; commit(); });
+      if (n > 1 && now > 0) {
+        const set = liveBox(body, 'Right now', [['Air through it', 'q'], ['Trading places', 'x'], ['Under it', 'r']]);
+        liveSel = () => {
+          const g = getSelected(); if (!g) return;
+          const J = state.sim.joined, W = J && J.wells.find((e) => e.id === g.id && e.storey === S.storeyNow(state.scene));
+          const under = (state.sim.wells || []).some((e) => e.id === g.id);
+          set('r', g.on === false ? 'shut' : !under ? 'no room of this storey here' : W ? 'a room of the storey below' : state.playing ? 'no room under it' : '–');
+          set('q', !W || Math.abs(W.through) < 2e-5 ? (W ? 'none' : '–') : fmt.flow(Math.abs(W.through)) + (W.through > 0 ? ' coming up' : ' going down'));
+          set('x', !W ? '–' : W.trade > 2e-5 ? fmt.flow(W.trade) + ' each way' : 'none');
+        };
+        liveSel();
+        body.append(el('p', 'hintline', 'Trading places: where the air above the stairs is colder than the air below, the two change places through the opening, as much up as down.'));
+      }
+      actionRow(body, [['⟲ Turn left', () => rotateSelected(-1), '', 'Turn left|Shift+R'], ['⟳ Turn right', () => rotateSelected(1), '', 'Turn right|R, or drag the round handle on the picture']]);
+      numField(body, { label: 'Depth (front to back)', conv: smallConv(2 * sc.dx), value: obj.w, min: 2 * sc.dx, max: 12, onChange: (v) => { obj.w = evenCells(v); commit(); renderSel(); } });
+      numField(body, { label: 'Width (side to side)', conv: smallConv(2 * sc.dx), value: obj.h, min: 2 * sc.dx, max: 12, onChange: (v) => { obj.h = evenCells(v); commit(); renderSel(); } });
+      actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
+      return;
+    }
     checkField(body, 'Switched on', obj.on, (v) => { obj.on = v; commit(); });
     deviceFields(body, obj, def);
     choiceFields(body, obj, def);
@@ -1921,7 +2005,9 @@
     erase: 'Click a wall, window, door, duct or device to remove it.',
     duct: 'Click the front of an air handler (supply) or its back (return), then click point to point. Double-click or Esc to finish: a loose end gets a register. Click on a duct to branch off it.',
     register: 'Click where a duct will end. Run a duct to it from an air handler: from the front it blows air in, from the back it draws air out. Press R first to turn its throw.',
+    riser: 'Click where the duct comes up through this storey\'s floor. Then draw a duct to it here, and a duct to the same spot on the storey below.',
     sensor: 'Click where you want to measure. Its readings appear in the sensor chart at the bottom.',
+    well: 'Click where the stairs come up through this storey\'s floor. It joins this storey to the one below.',
     measure: 'Drag between two points to see how far apart they are. It clicks to wall ends. Esc clears it.',
     blueprint: 'A picture of a floor plan under the drawing. Choose it and set its scale on the right; drag the picture to move it.',
   };
@@ -1932,6 +2018,7 @@
     baseboard: '<rect x="2" y="11" width="20" height="6" rx="1.5"/><path d="M6 11v6M10 11v6M14 11v6M18 11v6M13 2l-3 4h3l-2 3"/>',
     hwbaseboard: '<rect x="2" y="11" width="20" height="6" rx="1.5"/><path d="M6 11v6M10 11v6M14 11v6M18 11v6M12 2c1.6 2 2.4 3 2.4 4.2a2.4 2.4 0 0 1-4.8 0C9.6 5 10.4 4 12 2z"/>',
     radiant: '<path d="M4 6h16v4H4v4h16v4H4"/>',
+    well: '<path d="M3 20h4v-4h4v-4h4V8h4V4h2"/><path d="M3 20h18"/>',
     stove: '<rect x="5" y="9" width="14" height="11" rx="1.5"/><path d="M9 9V3M9 13h6v4H9z"/>',
     fireplace: '<path d="M4 20V8h16v12M2 8h20M8 20v-6a4 4 0 0 1 8 0v6M12 19c-1.5-1-1.5-2.5 0-4 1.5 1.5 1.5 3 0 4z"/>',
     heatpump: '<rect x="3" y="5" width="18" height="8" rx="2"/><path d="M7 17c0 1.5-1 1.5-1 3M12 17c0 1.5-1 1.5-1 3M17 17c0 1.5-1 1.5-1 3M6 10h12"/>',
@@ -1977,6 +2064,7 @@
     fumehood: '<path d="M4 21V7l3-4h10l3 4v14"/><path d="M4 21h16M7 12h10v9M7 8h10"/>',
     dustcollector: '<path d="M7 3h10v9l-3 6h-4l-3-6z"/><path d="M10 18v3h4v-3M7 8h10M2 6h5M2 6l2-2M2 6l2 2"/>',
     aircurtain: '<rect x="3" y="3" width="18" height="5" rx="1.5"/><path d="M7 10v9M12 10v10M17 10v9M5.5 17.5L7 19l1.5-1.5M10.5 18.5L12 20l1.5-1.5M15.5 17.5L17 19l1.5-1.5"/>',
+    riser: '<rect x="8.5" y="2.5" width="7" height="19" rx="1"/><path d="M12 16.5V8M9.8 10.2L12 8l2.2 2.2"/><path d="M2.5 12h6M15.5 12h6"/>',
     vav: '<path d="M2 9h5M2 15h5M17 9h5M17 15h5"/><rect x="7" y="6" width="10" height="12" rx="1.5"/><path d="M9.5 15.5l5-7"/><circle cx="12" cy="12" r="1"/>',
   };
   const THINGS = [
@@ -1988,6 +2076,7 @@
     ['Fans and vents', ['ceilfan', 'fan', 'windowfan', 'wallfan', 'bathfan', 'hood', 'housefan', 'exhaust', 'supply']],
     ['Moisture', ['shower', 'humid', 'dehum']],
     ['In the room', ['person', 'range', 'fridge', 'dishwasher', 'washer', 'dryer', 'tv', 'computer', 'light', 'waterheater', 'rack', 'appliance', 'smoke']],
+    ['Between storeys', ['well', 'riser']],
     ['Measure', ['sensor']],
   ];
   const DUCT_TIP = 'Duct (J)|Click the front of an air handler (supply) or its back (return), then click point to point to a room. Double-click to finish: the run ends in a register.';
@@ -2066,6 +2155,8 @@
     ceilfan: { warn: () => (state.sim3 ? '' : 'It stirs the air up and down, which flat air cannot show. Set "Air moves" to "In 3D" under Conditions (or use the button in its settings once it is placed).') },
     sensor: { then: 'Its readings appear in the sensor chart at the bottom.' },
     radiant: { then: 'Set its size with Depth and Width once it is placed.' },
+    riser: { then: 'Draw a duct to it on this storey, and a duct to the same spot on the storey below: it shows there as a dashed ring.', warn: () => (S.storeyCount(state.scene) < 2 ? 'This building has one storey. Add another with + Storey at the top, and put the riser on the upper one.' : S.storeyNow(state.scene) === 0 ? 'This is the lowest storey: there is nothing under its floor for a duct to go down to. Show the storey above and put the riser there.' : '') },
+    well: { then: 'Set its size with Depth and Width once it is placed.', warn: () => (S.storeyCount(state.scene) < 2 ? 'This building has one storey. Add another with + Storey at the top, and put the stairs on the upper one.' : S.storeyNow(state.scene) === 0 ? 'This is the lowest storey: there is nothing under its floor to open into. Show the storey above and put the stairs there.' : '') },
   };
   function refreshToolCard() {
     const card = $('toolCard'), t = state.tool;
@@ -3462,12 +3553,13 @@
       const t0 = performance.now(), tStart = sim.time;
       const sample = () => { recGather(); if (sim.time + 1e-9 >= rec.next) { recSample(); rec.next = sim.time + rec.interval; } };
       const s3 = state.sim3;
+      const air3 = s3 ? { view: (st) => (st.live ? S3.view3(s3) : null) } : null;      // (the air between storeys meets 3D air in its own cells)
       if (s3 && state.ff) {
         // fast-forward in 3D air: the same cycle as the flat model's, with the 3D solver
         while (performance.now() - t0 < BUDGET_MS) {
-          if (ff.spin < 0) { S3.ffBegin3(state.scene, sim, s3, ff.dt); ff.spin = S3.FF_SPIN3; }
-          if (ff.spin > 0) { sample(); s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; ff.spin--; }
-          else { ff.dt = S3.ffEnd3(s3, ff.dt); sim.time = s3.time; ff.spin = -1; sample(); break; }
+          if (ff.spin < 0) { S3.ffBegin3(state.scene, sim, s3, ff.dt); S.ffStoreys.begin(state.scene, sim, ff.dt, air3); ff.spin = S3.FF_SPIN3; }
+          if (ff.spin > 0) { sample(); s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; S.ffStoreys.spin(state.scene, sim); ff.spin--; }
+          else { const used = ff.dt; ff.dt = S3.ffEnd3(s3, used); sim.time = s3.time; ff.dt = Math.min(ff.dt, S.ffStoreys.end(state.scene, sim, used)); ff.spin = -1; sample(); break; }
         }
         S3.mirror(s3, sim, state.slice);
       } else if (s3) {
@@ -3479,6 +3571,7 @@
           sample();
           S.control(s3, S3.DT3);
           s3.step(S3.DT3); sim.time = s3.time; acc -= S3.DT3; n++;
+          S.stepStoreys(state.scene, sim, S3.DT3, air3);      // (the storeys that are not shown, as flat air)
           if (performance.now() - t0 > BUDGET_MS) break;
         }
         if (acc > 2 * S3.DT3) acc = 2 * S3.DT3;
@@ -3487,9 +3580,9 @@
         // fast-forward: a short run of normal steps to gather the air flow, then one long
         // step of heat and moisture with that flow, over and over
         while (performance.now() - t0 < BUDGET_MS) {
-          if (ff.spin < 0) { S.ffBegin(sim, ff.dt, state.scene); ff.spin = S.FF_SPIN; }
-          if (ff.spin > 0) { sample(); sim.step(DT); sim.addMean(); ff.spin--; }
-          else { ff.dt = S.ffEnd(sim, ff.dt); ff.spin = -1; sample(); break; }
+          if (ff.spin < 0) { S.ffBegin(sim, ff.dt, state.scene); S.ffStoreys.begin(state.scene, sim, ff.dt); ff.spin = S.FF_SPIN; }
+          if (ff.spin > 0) { sample(); sim.step(DT); sim.addMean(); S.ffStoreys.spin(state.scene, sim); ff.spin--; }
+          else { const used = ff.dt; ff.dt = Math.min(S.ffEnd(sim, used), S.ffStoreys.end(state.scene, sim, used)); ff.spin = -1; sample(); break; }
         }
       } else {
         acc += dtFrame * state.speed;
@@ -3498,12 +3591,13 @@
           sample();
           S.control(sim, DT);
           sim.step(DT); acc -= DT; n++;
+          S.stepStoreys(state.scene, sim, DT);      // (the storeys that are not shown)
           if (performance.now() - t0 > BUDGET_MS) break;
         }
         if (acc > 2 * DT) acc = 2 * DT;   // cannot keep up: run as fast as the budget allows
         if (n) stepMsEma += ((performance.now() - t0) / n - stepMsEma) * 0.1;
       }
-      if ((state.sim3 || sim).redo) state.dirty = true;      // a VAV box has asked for a different amount of air: the ducts are solved again
+      if ((state.sim3 || sim).redo || sim.redo) state.dirty = true;      // a VAV box has asked for a different amount of air, or a storey's share of ducts that pass between storeys is out of date: the ducts are solved again
       simmed = sim.time - tStart;
       energyJ += elecW * simmed;
       if (simmed > 0) chartRefresh(false);

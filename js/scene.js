@@ -291,6 +291,8 @@
     dehum: { label: 'Dehumidifier', color: '#7fa6c9', w: 4, h: 6, fields: ['hset', 'water'], directional: true, humid: 'dry', defaults: { hset: 50, water: 2.74e-4, speed: 0.6 }, what: 'Takes water out of the air while the room is damper than its setting. The heat of that water, and its own electricity, warm the room.' },
     humid: { label: 'Humidifier', color: '#cfe6f2', w: 4, h: 4, fields: ['hset', 'water'], directional: true, humid: 'wet', defaults: { hset: 40, water: 2.6e-4, speed: 0.5 }, what: 'Evaporates water into the air while the room is drier than its setting. Evaporating it cools the air a little.' },
     appliance: { label: 'Appliance', color: '#e3e8ee', w: 6, h: 6, fields: ['power'], defaults: { power: 150 }, what: 'Anything that gives off steady heat: a refrigerator, a television, a computer, lights.' },
+    well: { label: 'Stairs or open well', short: 'Stairs', color: '#8fa0b5', w: 10, h: 30, fields: [], passive: true, well: true, defaults: {}, what: 'A hole in the floor of this storey, down to the storey below: a stairwell, or a well left open between two storeys. Air passes through it: in the cold, the building draws outdoor air in low down, sends it up the stairs and lets it out high up, and warm air from below trades places with colder air above. Set its size with Depth and Width. Switched off, it is shut (a door at the stairs, a hatch).' },
+    riser: { label: 'Duct riser', short: 'Riser', color: '#9db4c9', w: 3, h: 3, fields: [], passive: true, riser: true, defaults: {}, what: 'A duct through the floor of this storey, down to the storey below. Draw a duct to it on this storey, and a duct to the same spot on the storey below: the two are then one duct, so one air handler can serve registers upstairs and down. Switched off, it is blocked.' },
     sensor: { label: 'Sensor', key: 'T', color: '#f0efec', w: 2, h: 2, fields: [], passive: true, defaults: {}, what: 'Measures the air where it sits. Its readings are charted over time.' },
     vav: { label: 'VAV box', color: '#7fb6d9', w: 6, h: 6, big: true, fields: ['qmax', 'qmin', 'coolto', 'heatto', 'reheat'], defaults: { qmax: 0.18878, qmin: 30, coolTo: 23.8889, heatTo: 21.1111, reheat: 0 }, what: 'A box on a supply duct with its own thermostat, for one room or zone. It lets through more of the air handler\'s cool air as its rooms warm up, down to a least amount when they need none, and a reheat coil in it can warm that air when the rooms get cold. Put it on the duct that feeds the zone\'s registers. The air handler then holds its supply air at a set temperature and its blower slows as the boxes close.' },
   };
@@ -625,7 +627,8 @@
   //     be at the same temperature. The part of a storey that nothing covers has the roof and the ceiling's
   //     insulation; a floor that sticks out over outdoor air is FLOOR_OVER. What is under the floor (Conditions) is
   //     under the lowest storey only.
-  //   - The air that moves is the air of the storey shown. No air passes from one storey to another.
+  //   - Every storey's air runs (storeySims, stepStoreys): the one shown by the caller's own solver, the others as
+  //     flat air beside it.
   //   - The air leaks go by how many storeys the building has (leakFlow), each storey's cracks by its own volume.
   const STOREYS_MOST = 8, FLOOR_T = 0.3048;      // (FLOOR_T: the floor between two storeys, 1 ft: a storey's floor is that far above the ceiling below)
   const PLAN_KEYS = ['depth', 'walls', 'openings', 'devices', 'ducts', 'roomTags', 'seq'];
@@ -752,28 +755,602 @@
     return { n, k, over: k < n - 1 ? footOfPlan(scene, k + 1) : null, under: k > 0 ? footOfPlan(scene, k - 1) : null };
   }
   // A solver object for every storey, from the bottom up: [{ k, live, scene, sim, foot, base, name }]. The storey shown
-  // has the one given; each of the others has one made for its plan and kept until that plan, the building's grid, its
-  // heat store, leaks or roof, or the footprint of the storey above or below it changes. They are for reading what a
-  // layout is (its rooms, its stores, its ducts, its roof): nothing steps them. foot: the storey's cells inside the
-  // building (null in a building of one storey); base: the height of its floor.
-  const simCache = new WeakMap();
+  // has the one given. The others have their own, kept with the one given (sim.fleet: [{ plan, json, sig, sim }]) and
+  // found again by their plan, by what the plan says, or by their place in the building; when a plan, the building's
+  // settings or the footprint of the storey above or below has changed, the layout is put into the same solver object
+  // again, so the air it holds stays. Every storey's air runs (stepStoreys); the page shows one at a time
+  // (switchStorey hands the fleet to the solver object of the storey that is shown next). foot: the storey's cells
+  // inside the building (null in a building of one storey); base: the height of its floor.
   const hashOf = (a) => { let h = 2166136261; if (a) for (let i = 0; i < a.length; i++) { h ^= a[i]; h = Math.imul(h, 16777619); } return h >>> 0; };
+  // (what the building's settings say: everything of the layout that is not a plan, a name or a picture)
+  const SETTINGS_SKIP = new Set(PLAN_KEYS.concat(['storeys', 'storey', 'name', 'note', 'blueprint', 'cut', 'version']));
+  const settingsOf = (scene) => JSON.stringify(Object.keys(scene).filter((k) => !SETTINGS_SKIP.has(k)).sort().map((k) => [k, scene[k]]));
   function storeySims(scene, sim) {
     const n = storeyCount(scene), now = storeyNow(scene);
-    if (n < 2) return [{ k: 0, live: true, scene, sim, foot: null, base: 0, name: '' }];
+    if (n < 2) { if (sim && (sim.fleet || sim.stackOne)) { sim.fleet = null; unjoin(sim); sim.stackOne = 0; sim.joined = null; } return [{ k: 0, live: true, scene, sim, foot: null, base: 0, name: '' }]; }
+    const head = sim.fleetOf && sim.fleetOf.fleet ? sim.fleetOf : null;
+    if (head && head !== sim) {
+      // (asked with the solver object of a storey that is not the one shown, and its scene object: the same fleet, as it is)
+      return scene.storeys.map((p, j) => {
+        const e = j === now ? null : head.fleet.find((x) => x.plan === p);
+        return { k: j, live: j === now, scene: j === now ? scene : storeyScene(scene, j), sim: j === now ? sim : e ? e.sim : head, foot: j === now ? Roof.footprint(sim.roomOf, sim.nx, sim.ny, sim.dx) : footOfPlan(scene, j), base: storeyBase(scene, j), name: storeyName(scene, j) };
+      });
+    }
     const foots = [];
     for (let j = 0; j < n; j++) foots.push(j === now ? Roof.footprint(sim.roomOf, sim.nx, sim.ny, sim.dx) : footOfPlan(scene, j));
-    const env = scene.env || {}, common = [scene.nx, scene.ny, scene.dx, env.mass, env.leak, JSON.stringify(scene.roof || null)].join('|');
-    const out = [];
+    const common = settingsOf(scene), old = sim.fleet || [], fleet = [], out = [];
+    const fits = (e) => e && !e.used && e.sim.nx === sim.nx && e.sim.ny === sim.ny;
+    for (const e of old) e.used = false;
+    // (whose is whose: first the plans that are the very same objects, then the ones that say the same, then by place)
+    const plans = scene.storeys.map((p, j) => (j === now ? null : { p, json: JSON.stringify(p), e: null }));
+    for (const q of plans) if (q) { const e = old.find((x) => fits(x) && x.plan === q.p); if (e) { q.e = e; e.used = true; } }
+    for (const q of plans) if (q && !q.e) { const e = old.find((x) => fits(x) && x.json === q.json); if (e) { q.e = e; e.used = true; } }
+    if (old.count === n) for (let j = 0; j < n; j++) { const q = plans[j]; if (q && !q.e) { const e = old.find((x) => fits(x) && x.at === j); if (e) { q.e = e; e.used = true; } } }
     for (let j = 0; j < n; j++) {
       const base = storeyBase(scene, j), name = storeyName(scene, j);
       if (j === now) { out.push({ k: j, live: true, scene, sim, foot: foots[j], base, name }); continue; }
-      const p = scene.storeys[j], sig = common + '|' + hashOf(foots[j - 1]) + '|' + hashOf(foots[j + 1]), sc = storeyScene(scene, j);
-      let got = simCache.get(p);
-      if (!got || got.sig !== sig) { got = { sig, sim: createSim(sc) }; simCache.set(p, got); }
-      out.push({ k: j, live: false, scene: sc, sim: got.sim, foot: foots[j], base, name });
+      const q = plans[j], sig = common + '|' + hashOf(foots[j - 1]) + '|' + hashOf(foots[j + 1]), sc = storeyScene(scene, j);
+      let e = q.e;
+      if (!e) { e = { sim: createSim(sc) }; e.sim.time = sim.time; }
+      else if (e.json !== q.json || e.sig !== sig) { e.sim.dx = sim.dx; rasterize(sc, e.sim); }
+      e.plan = q.p; e.json = q.json; e.sig = sig; e.at = j; e.sim.fleetOf = sim;
+      fleet.push(e);
+      out.push({ k: j, live: false, scene: sc, sim: e.sim, foot: foots[j], base, name });
+    }
+    fleet.count = n;
+    sim.fleet = fleet; sim.fleetOf = sim; sim.fleetAt = now;
+    if (hasRiser(scene)) {
+      // ducts that pass between storeys: every storey's solver object has to have seen the same of the others
+      const peers = peersOf(scene, sim), says = tallSig(scene);
+      for (let pass = 0; pass < 3; pass++) {
+        let again = false;
+        for (const st of out) if (!st.live && st.sim.tallIn !== tallWant(scene, peers, st.k, says)) { st.sim.dx = sim.dx; rasterize(st.scene, st.sim); again = true; }
+        if (!again) break;
+      }
+      if ((sim.tallIn || '') !== tallWant(scene, peers, now, says)) sim.redo = true;      // (the storey shown is the caller's to put in again)
+    } else {
+      // (the last riser has gone: a storey that still holds a share of ducts that reached it is put in again)
+      for (const st of out) if (!st.live && st.sim.tallIn) { st.sim.dx = sim.dx; rasterize(st.scene, st.sim); }
+      if (sim.tallIn) sim.redo = true;
     }
     return out;
+  }
+  // Show storey k, and keep every storey's air: the solver object of the storey shown next is returned (the one given
+  // goes into the fleet, for the storey that was shown). The same one is returned when nothing changes.
+  function switchStorey(scene, sim, k) {
+    const n = storeyCount(scene), now = storeyNow(scene);
+    if (n < 2 || k === now || !(k >= 0 && k < n)) return sim;
+    const sts = storeySims(scene, sim), next = sts[k].sim, fleet = sim.fleet.filter((e) => e.sim !== next);
+    showStorey(scene, k);
+    const p = scene.storeys[now];
+    fleet.push({ plan: p, json: JSON.stringify(p), sig: '', at: now, sim });      // (no sig: it is put in again at the next look, for what is now over and under it)
+    fleet.count = n;
+    sim.fleet = null; sim.fleetOf = next;
+    next.fleet = fleet; next.fleetOf = next; next.fleetAt = k; next.tallPubs = sim.tallPubs;
+    for (const e of fleet) e.sim.fleetOf = next;
+    next.time = sim.time;
+    rasterize(scene, next);
+    return next;
+  }
+  // The layout was replaced by another state of itself (an undo step): the solver object for the storey that `next`
+  // shows, with the others in its fleet, each found by what its plan says or, with as many storeys as before, by its
+  // place; a storey that was not there before gets a new one. null: the two do not share a grid (make a new solver).
+  function adoptScene(prev, sim, next) {
+    const nP = storeyCount(prev), nN = storeyCount(next);
+    if (prev.nx !== next.nx || prev.ny !== next.ny || prev.dx !== next.dx || prev.mode !== next.mode) return null;
+    if (nP < 2 && nN < 2) return sim;
+    const says = (sc, j) => JSON.stringify(PLAN_KEYS.map((key) => storeyPlan(sc, j)[key]));
+    const had = storeySims(prev, sim).map((st) => ({ sim: st.sim, says: says(prev, st.k), at: st.k, used: false }));
+    const got = [];
+    for (let j = 0; j < nN; j++) { const w = says(next, j), e = had.find((x) => !x.used && x.says === w); if (e) e.used = true; got.push(e || null); }
+    if (nP === nN) for (let j = 0; j < nN; j++) if (!got[j] && !had[j].used) { got[j] = had[j]; had[j].used = true; }
+    const now = storeyNow(next);
+    let live = got[now] ? got[now].sim : null;
+    if (!live) { live = createSim(next); live.time = sim.time; }
+    const fleet = [];
+    for (let j = 0; j < nN; j++) if (j !== now && got[j] && nN > 1) fleet.push({ plan: next.storeys[j], json: JSON.stringify(next.storeys[j]), sig: '', at: j, sim: got[j].sim });
+    fleet.count = nN;
+    for (const e of had) { e.sim.fleet = null; e.sim.fleetOf = live; }
+    live.fleet = nN > 1 ? fleet : null; live.fleetOf = live; live.fleetAt = now; live.tallPubs = sim.tallPubs;
+    live.time = sim.time;
+    return live;
+  }
+  // The storeys that are not shown, run alongside: call after the solver of the storey shown has taken a step of dt.
+  // Each runs its own weather, thermostats and flat air (in steps of SIM_DT, however long dt is).
+  function stepStoreys(scene, sim, dt, opts) {
+    if (storeyCount(scene) < 2) return;
+    const m = Math.max(1, Math.round(dt / SIM_DT)), h = dt / m;
+    for (const st of storeySims(scene, sim)) {
+      if (st.live) continue;
+      const o = st.sim;
+      o.time = sim.time - dt;
+      applyWeather(st.scene, o);
+      for (let i = 0; i < m; i++) { control(o, h); o.step(h); }
+      if (o.redo) rasterize(st.scene, o);
+      o.time = sim.time;
+    }
+    joinStoreys(scene, sim, opts);      // (the air through the wells, for the step to come)
+  }
+  // Fast-forward for the storeys that are not shown, in step with the one shown: begin with its cycle, spin with each
+  // of its spinning steps, end with its long step. end returns the shortest length any of them asks for next
+  // (Infinity when there are no others).
+  const ffStoreys = {
+    begin(scene, sim, Dt, opts) {
+      if (storeyCount(scene) < 2) return;
+      for (const st of storeySims(scene, sim)) if (!st.live) { st.sim.time = sim.time; ffBegin(st.sim, Dt, st.scene); st.sim.ffSpun = 0; }
+      joinStoreys(scene, sim, opts);
+    },
+    spin(scene, sim) {
+      if (storeyCount(scene) < 2) return;
+      for (const st of storeySims(scene, sim)) if (!st.live && st.sim.ffSpun < FF_SPIN) { st.sim.step(SIM_DT); st.sim.addMean(); st.sim.ffSpun++; }
+    },
+    end(scene, sim, Dt) {
+      let next = Infinity;
+      if (storeyCount(scene) < 2) return next;
+      for (const st of storeySims(scene, sim)) {
+        if (st.live) continue;
+        const o = st.sim;
+        if (o.ffSpun == null) { ffBegin(o, Dt, st.scene); o.ffSpun = 0; }
+        while (o.ffSpun < FF_SPIN) { o.step(SIM_DT); o.addMean(); o.ffSpun++; }
+        next = Math.min(next, ffEnd(o, Dt));
+        o.ffSpun = null; o.time = sim.time;
+      }
+      return next;
+    },
+  };
+  // --- air between storeys ----------------------------------------------------------
+  // A well (the thing `well`: stairs, or a well left open) is a hole in the floor of the storey it is drawn on, down
+  // to the storey below. Bodies of air that wells join stand as one column, and the cold outside pulls air through
+  // it: in through the cracks low down, up the wells, out through the cracks high up (the other way round when it
+  // is hotter outside).
+  //   - stackNetwork is the sum for it. Each body of air (a member: a shut region of a storey, or the part of a
+  //     storey that is open to outdoors) has its cracks, which pass leak4 x (P / 4 Pa)^0.65 as everywhere here, and
+  //     its open windows and doors, which pass 0.6 x area x sqrt(2 P / rho). P is the pressure of its air against
+  //     the outdoors at the middle of its storey's height. A well passes air freely, so the members of a column
+  //     differ only by the weight of the air between them: indoor air against outdoor air over the height from one
+  //     middle to the next (each storey at its own temperature). One pressure for the column makes what comes in
+  //     and what goes out add up to nothing; it is found by halving.
+  //   - The building's leaks stay the leak model's (leakFlow, by the number of storeys). The column only moves
+  //     them: a storey that the sum gives N of net air in through its cracks takes in natural + N/2 and lets out
+  //     natural - N/2. Of that, |N| is one-way and the rest is the two-way trade the leaks always were
+  //     (sim.stackOne, updateLeak). N is scaled down, a column at a time, so that no storey's one-way air is more
+  //     than twice its natural trade: the total stays what the leak model says.
+  //   - Where the air above a well is colder than the air below it, the two also trade places through it, as much
+  //     up as down: Cooper's sum for a hole in a floor (NISTIR 89-4052, as EnergyPlus has it for a horizontal
+  //     opening): 0.055 x sqrt(g x (drho / rho) x D^5) with D the hole's hydraulic diameter, falling in a straight
+  //     line to nothing as the one-way air through the hole nears the pressure that sweeps it clear,
+  //     C^2 x g x drho x D^5 / (2 A^2). C is 0.942, the figure for a square, for every rectangle here.
+  //   - joinStoreys puts it into the solvers, every step: the cracks' one-way air at the cells along the outside
+  //     walls, and each well as two halves, one carrying what goes up and the other what comes down, on both
+  //     storeys. What comes out of a well has the temperature, moisture, smoke and CO2 of the air that went in on
+  //     the other side.
+  //   - Fans and ducts. What a shut region is given by its fans and duct registers, less what they take from it,
+  //     has to pass through its cracks: each storey's layout settles that for itself (settleAir: sim.compForced,
+  //     sim.compCrack). Joined by wells it does not have to: air blown into the upper storey by a duct from below
+  //     goes back down the stairs, and a fan upstairs draws through the cracks of the whole column. So the sum is
+  //     done once more with what each body of air is given (forced): the difference between the two answers is the
+  //     fans' part. It replaces what each storey had settled for itself, in the cracks (the solvers' sources,
+  //     sim.crk, sim.mechLeak, sim.compP) and it passes through the wells on top of the rest. The one-way air of
+  //     the weights alone is still held to twice the natural trade; the fans' part is what it is.
+  const WELL_CD = 0.6, WELL_TRADE = 0.055, WELL_SHAPE = 0.942, GRAVITY = 9.81;
+  const rhoOf = (t) => AIR.rho * 293.15 / (t + 273.15);
+  // members: [{ h, leak4, open, t }] (h: the height of its storey, m; leak4: m3/s through its cracks at 4 Pa; open:
+  // m2 open to outdoors; t: its air, C). links: [{ lo, up }] (a well from member lo up to member up).
+  // forced: m3/s that each member is given by fans and ducts, net (none when left out).
+  // Returns N (m3/s of outdoor air in through its cracks and openings, net, for each member), P (Pa, each member
+  // against outdoors), up (m3/s up through each link), col (the column each member stands in) and done (the columns
+  // the sum was made for: those with a well, and somewhere for the air to pass or nothing left over to pass).
+  function stackNetwork(members, links, tout, forced) {
+    const n = members.length, rhoO = rhoOf(tout), rho = members.map((m) => rhoOf(m.t));
+    const N = new Float64Array(n), P = new Float64Array(n), S = new Float64Array(n), up = links.map(() => 0), col = new Int32Array(n).fill(-1), done = new Set();
+    const given = (i) => (forced ? forced[i] || 0 : 0);
+    const adj = members.map(() => []);
+    links.forEach((L, e) => { adj[L.lo].push({ to: L.up, e, rise: true }); adj[L.up].push({ to: L.lo, e, rise: false }); });
+    // the weight of indoor air against outdoor air from the middle of the lower storey to the middle of the upper one
+    const head = (lo, hi) => GRAVITY * ((rhoO - rho[lo]) * (members[lo].h + FLOOR_T) / 2 + (rhoO - rho[hi]) * (FLOOR_T + members[hi].h) / 2);
+    const inflow = (i, p) => { const a = Math.abs(p); return a === 0 ? 0 : -Math.sign(p) * (members[i].leak4 * Math.pow(a / 4, CRACK_N) + WELL_CD * members[i].open * Math.sqrt(2 * a / rhoO)); };
+    for (let r = 0; r < n; r++) {
+      if (col[r] >= 0) continue;
+      col[r] = r;
+      if (!adj[r].length) continue;
+      const order = [r], from = new Map();
+      for (let q = 0; q < order.length; q++) {
+        const a = order[q];
+        for (const x of adj[a]) if (col[x.to] < 0) { col[x.to] = r; S[x.to] = S[a] + (x.rise ? head(a, x.to) : -head(x.to, a)); from.set(x.to, { a, e: x.e, rise: x.rise }); order.push(x.to); }
+      }
+      let tot = 0;
+      for (const i of order) tot += given(i);
+      if (!order.some((i) => members[i].leak4 > 0 || members[i].open > 0)) {
+        // (an airtight column: only what its fans and ducts give, when that adds up to nothing, passes through its wells)
+        if (!forced || Math.abs(tot) > 1e-9) continue;
+        for (const i of order) P[i] = NaN;
+      } else {
+        let lo = Infinity, hi = -Infinity;
+        for (const i of order) { lo = Math.min(lo, -S[i] - 1); hi = Math.max(hi, -S[i] + 1); }
+        if (tot !== 0) {
+          // (with fans, the pressure can lie well outside what the weights alone span)
+          const at = (p) => { let s = tot; for (const i of order) s += inflow(i, p + S[i]); return s; };
+          for (let k = 0; k < 40 && at(lo) < 0; k++) lo -= 2 * (hi - lo);
+          for (let k = 0; k < 40 && at(hi) > 0; k++) hi += 2 * (hi - lo);
+        }
+        for (let it = 0; it < 90; it++) { const mid = (lo + hi) / 2; let s = tot; for (const i of order) s += inflow(i, mid + S[i]); if (s > 0) lo = mid; else hi = mid; }
+        const p0 = (lo + hi) / 2;
+        let sum = tot, big = order[0];
+        for (const i of order) { P[i] = p0 + S[i]; N[i] = inflow(i, P[i]); sum += N[i]; if (Math.abs(N[i]) > Math.abs(N[big])) big = i; }
+        N[big] -= sum;      // (what the halving left over, a hair: the column adds up to nothing exactly)
+      }
+      done.add(r);
+      // through the wells: what a branch of the column takes in from outdoors, and is given, leaves it through the well it hangs by
+      const sub = new Map(order.map((i) => [i, N[i] + given(i)]));
+      for (let q = order.length - 1; q > 0; q--) {
+        const i = order[q], f = from.get(i), into = -sub.get(i);      // (from the member it hangs by, into it)
+        sub.set(f.a, sub.get(f.a) + sub.get(i));
+        up[f.e] += f.rise ? into : -into;
+      }
+    }
+    // (two wells between the same two bodies of air share what passes, by their size)
+    const pairs = new Map();
+    links.forEach((L, e) => { const key = L.lo + '|' + L.up; if (!pairs.has(key)) pairs.set(key, []); pairs.get(key).push(e); });
+    for (const list of pairs.values()) {
+      if (list.length < 2) continue;
+      const all = list.reduce((a, e) => a + up[e], 0), area = list.reduce((a, e) => a + (links[e].area || 1), 0);
+      for (const e of list) up[e] = all * (links[e].area || 1) / area;
+    }
+    return { N, P, up, col, done };
+  }
+  // The two-way trade through a well, m3/s each way: tLo, tUp the air below and above it (C), w and d its sides (m),
+  // area what of it is open (m2), through the one-way air passing through it (m3/s).
+  function wellTrade(tLo, tUp, w, d, area, through) {
+    const rL = rhoOf(tLo), rU = rhoOf(tUp), drho = rU - rL;
+    if (!(drho > 0) || !(area > 0)) return 0;
+    const D = 2 * w * d / (w + d), rho = (rL + rU) / 2, most = WELL_TRADE * Math.sqrt(GRAVITY * drho * Math.pow(D, 5) / rho);
+    const dp = rho / 2 * Math.pow(Math.abs(through || 0) / (WELL_CD * area), 2), clear = WELL_SHAPE * WELL_SHAPE * GRAVITY * drho * Math.pow(D, 5) / (2 * area * area);
+    return dp < clear ? most * (1 - dp / clear) : 0;
+  }
+  // How much of a storey is open to outdoors, m2: its open windows, doors and openings in outside walls.
+  function openToOutdoors(scene, sim) {
+    let area = 0;
+    for (const o of scene.openings || []) {
+      if (!(o.open || o.kind === 'gap')) continue;
+      const w = wallById(scene, o.wall);
+      if (!w) continue;
+      const L = wallLen(w);
+      if (!(L > 1e-9)) continue;
+      const ux = (w.x2 - w.x1) / L, uy = (w.y2 - w.y1) / L, reach = rasterHalf(w.t, scene.dx) + 0.6 * sim.dx;
+      const side = (sg) => { const c = sim.cellAt(w.x1 + ux * o.pos - sg * uy * reach, w.y1 + uy * o.pos + sg * ux * reach); return c < 0 ? -2 : sim.roomOf[c]; };
+      const a = side(1), b = side(-1);
+      if ((a === -2) === (b === -2)) continue;      // (a door between two rooms, or a wall out in the open)
+      const sp = openingSpan(o, scene.depth);
+      area += o.w * Math.max(0, sp[1] - sp[0]) * openShare(scene, o);
+    }
+    return area;
+  }
+  // The air of every storey, joined through the wells: call when every storey's layout is in its solver object and
+  // before they step (stepStoreys and ffStoreys do). opts.view(st): for a storey whose air is not its flat solver
+  // (3D air): { o: the solver object, vol: the volume of one of its cells, floor(cells), ceil(cells): its cells at
+  // the floor and under the ceiling over these cells of the plan }. Returns what it found (for the panels and the checks).
+  function joinStoreys(scene, sim, opts) {
+    const sts = storeySims(scene, sim), n = sts.length;
+    if (n < 2) return null;
+    const same = (c) => c;
+    const views = sts.map((st) => (opts && opts.view && opts.view(st)) || { o: st.sim, vol: st.sim.dx * st.sim.dx * st.sim.depth, floor: same, ceil: same });
+    // (first: every solver as its layout left it)
+    for (const v of views) unjoin(v.o);
+    const members = [], closed = [], openAt = new Array(n).fill(-1), share = [];
+    const meanT = (o, cells) => { let s = 0; for (let i = 0; i < cells.length; i++) s += o.T[cells[i]]; return cells.length ? s / cells.length : o.tout; };
+    for (let j = 0; j < n; j++) {
+      const o = views[j].o, vol = views[j].vol, comp = o.comp, vc = o.ventCells, vw = o.ventW, sh = new Float64Array(o.compOpen.length);
+      for (let i = 0; i < vc.length; i++) if (comp[vc[i]] >= 0) sh[comp[vc[i]]] += vw[i] * vol;
+      const q4 = (o.leakEla || 0) * 1e-4 * Math.sqrt(8 / AIR.rho), map = new Map();
+      for (const cells of o.closedComps) { const k = comp[cells[0]]; map.set(k, members.length); members.push({ j, k, h: sts[j].scene.depth, leak4: sh[k] * q4, open: 0, t: meanT(o, cells), given: o.compForced ? o.compForced[k] || 0 : 0, crack: o.compCrack ? o.compCrack[k] || 0 : 0 }); }
+      closed.push(map); share.push(sh);
+    }
+    const memberAt = (j, c3) => {
+      const o = views[j].o, k = o.comp[c3];
+      if (k >= 0 && !o.compOpen[k]) return closed[j].has(k) ? closed[j].get(k) : -1;
+      if (openAt[j] < 0) { openAt[j] = members.length; members.push({ j, k: -1, h: sts[j].scene.depth, leak4: 0, open: openToOutdoors(sts[j].scene, sts[j].sim), t: meanT(o, o.indoorCells) }); }
+      return openAt[j];
+    };
+    // the wells that join two storeys: the cells of the hole that are room on both
+    const links = [];
+    for (let j = 1; j < n; j++) {
+      const U = sts[j].sim, L = sts[j - 1].sim;
+      for (const W of U.wells || []) {
+        const cells = W.cells.filter((c) => U.roomOf[c] >= 0 && L.roomOf[c] >= 0);
+        if (!cells.length) continue;
+        const cu = views[j].floor(cells), cl = views[j - 1].ceil(cells);
+        if (!cu.length || !cl.length) continue;
+        const up = memberAt(j, cu[0]), lo = memberAt(j - 1, cl[0]);
+        if (up < 0 || lo < 0) continue;
+        links.push({ lo, up, j, id: W.id, w: W.w, d: W.d, area: Math.min(W.w * W.d, cells.length * U.dx * U.dx), cu, cl });
+      }
+    }
+    const tout = sim.tout, net = stackNetwork(members, links, tout);
+    // what the fans and ducts add: the same sum with what each body of air is given, less the sum without
+    const forced = members.map((m) => (m.k >= 0 ? m.given : 0)), rawN = Float64Array.from(net.N), rawUp = net.up.slice(), rawP = Float64Array.from(net.P);
+    const fan = links.length && forced.some((f) => Math.abs(f) > 1e-9) ? stackNetwork(members, links, tout, forced) : null;
+    const pooled = (i) => !!fan && fan.done.has(fan.col[i]) && members[i].k >= 0 && members.some((m, q) => fan.col[q] === fan.col[i] && Math.abs(forced[q]) > 1e-9);
+    const fanN = members.map((m, i) => (pooled(i) ? fan.N[i] - rawN[i] : 0));
+    // the leak model's total stays: no storey's one-way air is more than twice its natural trade
+    const natural = views.map((v, j) => leakFlow(v.o.leakEla || 0, meanT(v.o, v.o.indoorCells) - v.o.tout, v.o.windSpeed || 0, n));
+    const oneWay = () => { const one = new Float64Array(n); members.forEach((m, i) => { if (m.k >= 0) one[m.j] += Math.abs(net.N[i]); }); return one; };
+    {
+      const one = oneWay(), fac = new Map(), opened = new Set();
+      members.forEach((m, i) => { if (m.k < 0) opened.add(net.col[i]); });
+      members.forEach((m, i) => { if (m.k >= 0 && one[m.j] > 2 * natural[m.j]) fac.set(net.col[i], Math.min(fac.has(net.col[i]) ? fac.get(net.col[i]) : 1, 2 * natural[m.j] / one[m.j])); });
+      for (const [c, f] of fac) {
+        if (opened.has(c)) continue;      // (a column with a window open: the open window passes what the weights ask for)
+        members.forEach((m, i) => { if (net.col[i] === c) net.N[i] *= f; });
+        links.forEach((L, e) => { if (net.col[L.lo] === c) net.up[e] *= f; });
+      }
+    }
+    const one = oneWay();
+    // into the solvers
+    const touch = views.map(() => new Map());      // cell -> what is added to its source, 1/s
+    const crackAdd = views.map(() => new Map());   // cell -> what the fans' part changes of its crack air, 1/s
+    const add = (j, c, r) => { const m = touch[j]; m.set(c, (m.get(c) || 0) + r); };
+    const fill = [];                                // the air that comes out of the wells: { o, cells, from: { o, cells } }
+    for (let j = 0; j < n; j++) {
+      const o = views[j].o, comp = o.comp, vc = o.ventCells, vw = o.ventW;
+      o.stackOne = one[j];
+      for (let i = 0; i < vc.length; i++) {
+        const k = comp[vc[i]];
+        if (k < 0 || o.compOpen[k] || !closed[j].has(k) || !(share[j][k] > 0)) continue;
+        const i2 = closed[j].get(k), N = net.N[i2];
+        // (the fans' part: what the column passes through these cracks, in place of what the storey had settled for itself)
+        const F = pooled(i2) ? fanN[i2] - members[i2].crack : 0;
+        if (N !== 0) add(j, vc[i], N * vw[i] / share[j][k]);
+        if (F !== 0) { const r = F * vw[i] / share[j][k]; add(j, vc[i], r); crackAdd[j].set(vc[i], r); }
+      }
+    }
+    const halves = (o, cells) => {
+      // (along its longer side: one half for the air going up, the other for the air coming down)
+      if (cells.length < 2) return [cells, cells];
+      const nx = o.nx, xs = cells.map((c) => c % nx), ys = cells.map((c) => ((c / nx) | 0) % o.ny);
+      const alongX = Math.max(...xs) - Math.min(...xs) >= Math.max(...ys) - Math.min(...ys);
+      const sorted = cells.map((c, i) => [alongX ? xs[i] : ys[i], c]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((p) => p[1]), h = sorted.length >> 1;
+      return [sorted.slice(0, h), sorted.slice(h)];
+    };
+    const wells = [];
+    links.forEach((L, e) => {
+      const lo = views[L.j - 1], hi = views[L.j], through = net.up[e] + (fan && fan.done.has(fan.col[L.lo]) ? fan.up[e] - rawUp[e] : 0);
+      const trade = wellTrade(meanT(lo.o, L.cl), meanT(hi.o, L.cu), L.w, L.d, L.area, through);
+      const [dnL, upL] = halves(lo.o, L.cl), [dnU, upU] = halves(hi.o, L.cu), solo = L.cl.length < 2 || L.cu.length < 2;
+      const rise = Math.max(0, through) + (solo ? 0 : trade), fall = Math.max(0, -through) + (solo ? 0 : trade);
+      if (rise > 0) { for (const c of upL) add(L.j - 1, c, -rise / (upL.length * lo.vol)); for (const c of upU) add(L.j, c, rise / (upU.length * hi.vol)); fill.push({ o: hi.o, cells: upU, from: { o: lo.o, cells: upL } }); }
+      if (fall > 0) { for (const c of dnU) add(L.j, c, -fall / (dnU.length * hi.vol)); for (const c of dnL) add(L.j - 1, c, fall / (dnL.length * lo.vol)); fill.push({ o: lo.o, cells: dnL, from: { o: hi.o, cells: dnU } }); }
+      wells.push({ id: L.id, storey: L.j, through, trade: solo ? 0 : trade, area: L.area });
+    });
+    for (let j = 0; j < n; j++) {
+      const o = views[j].o, m = touch[j], here = [];
+      members.forEach((mb, i) => { if (mb.j === j && pooled(i)) here.push(i); });
+      if (!m.size && !here.length) continue;
+      const cells = Int32Array.from(m.keys()), base = new Float32Array(cells.length), tL = o.tLeak == null ? o.tout : o.tLeak;
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i], r = m.get(c);
+        base[i] = o.src[c];
+        o.src[c] = base[i] + r;
+        if (r > 0 && !(base[i] > 0)) { o.srcT[c] = tL; o.srcW[c] = o.humLeak == null ? o.humOut : o.humLeak; o.srcS[c] = 0; o.srcC[c] = 0; }      // (outdoor air through the cracks; a well's own cells are filled in below)
+      }
+      o.join = { cells, base }; o.srcDirty = true;      // (srcDirty: the graphics card's copy of the sources is behind)
+      if (here.length) {
+        // the fans' part: the storey's read-outs of its cracks, of what its fans push through them, and of its rooms' pressures
+        const J = o.join, cm = crackAdd[j];
+        J.crkCells = Int32Array.from(cm.keys()); J.crkBase = Float32Array.from(J.crkCells, (c) => o.crk[c]);
+        for (const [c, r] of cm) o.crk[c] += r;
+        J.mech = o.mechLeak || 0; J.compP = o.compP;
+        let mech = 0;
+        const seen = new Set(), cp = Float64Array.from(o.compP || new Float64Array(o.compOpen.length));
+        for (const i of here) { mech += Math.abs(fanN[i]); seen.add(members[i].k); cp[members[i].k] = fan.P[i] - rawP[i]; }
+        for (let k = 0; k < o.compOpen.length; k++) if (!o.compOpen[k] && !seen.has(k) && o.compCrack) mech += Math.abs(o.compCrack[k] || 0);
+        o.mechLeak = mech; o.compP = cp;
+      }
+    }
+    for (const f of fill) {
+      const a = f.from.o, cs = f.from.cells;
+      let t = 0, w = 0, s = 0, cc = 0;
+      for (const c of cs) { t += a.T[c]; w += a.hum[c]; s += a.smoke[c]; cc += a.co2[c]; }
+      for (const c of f.cells) { f.o.srcT[c] = t / cs.length; f.o.srcW[c] = w / cs.length; f.o.srcS[c] = s / cs.length; f.o.srcC[c] = cc / cs.length; }
+      if (s > 0) f.o.smokeActive = true;      // (smoke and CO2 that come up the stairs are carried on from there)
+      if (cc > 0) f.o.co2Active = true;
+    }
+    const out = { members, links, N: net.N, P: net.P, up: net.up, natural, oneWay: one, wells, net: new Float64Array(n), fanN, pooled: members.map((m, i) => pooled(i)) };
+    members.forEach((m, i) => { out.net[m.j] += net.N[i]; });
+    sim.joined = out;
+    return out;
+  }
+  // Take what joinStoreys added out of a solver again (its sources are then as its layout left them).
+  function unjoin(o) {
+    const J = o && o.join;
+    if (!J) return;
+    for (let i = 0; i < J.cells.length; i++) o.src[J.cells[i]] = J.base[i];
+    if (J.crkCells) { for (let i = 0; i < J.crkCells.length; i++) o.crk[J.crkCells[i]] = J.crkBase[i]; o.mechLeak = J.mech; o.compP = J.compP; }
+    o.join = null; o.srcDirty = true;
+  }
+  // What the wells do to the leak air of each storey, at conditions that are given (the loads report): every storey
+  // at tin. Returns N for each storey: m3/s of net outdoor air in through its cracks (the storey's leak air is then
+  // its natural flow + N/2), scaled as joinStoreys scales it. natural: each storey's natural flow, m3/s.
+  function stackShift(scene, sim, tin, tout, natural) {
+    const sts = storeySims(scene, sim), n = sts.length, out = new Float64Array(n);
+    if (n < 2) return out;
+    const { members, links } = columnAt(sts, tin);
+    if (!links.length) return out;
+    const net = stackNetwork(members, links, tout), one = new Float64Array(n), fac = new Map(), opened = new Set();
+    members.forEach((m, i) => { if (m.k >= 0) one[m.j] += Math.abs(net.N[i]); else opened.add(net.col[i]); });
+    members.forEach((m, i) => { if (m.k >= 0 && one[m.j] > 2 * natural[m.j]) fac.set(net.col[i], Math.min(fac.has(net.col[i]) ? fac.get(net.col[i]) : 1, 2 * natural[m.j] / one[m.j])); });
+    members.forEach((m, i) => { if (m.k >= 0) out[m.j] += net.N[i] * (fac.has(net.col[i]) && !opened.has(net.col[i]) ? fac.get(net.col[i]) : 1); });
+    return out;
+  }
+  // What the fans and ducts push through each storey's cracks, m3/s, at conditions that are given (the loads report):
+  // storeys joined by wells share it, as joinStoreys has them do, with no weights (every storey as warm as outdoors).
+  // A storey that no well joins has what its own layout settled.
+  function fanLeak(scene, sim) {
+    const sts = storeySims(scene, sim), n = sts.length, out = new Float64Array(n);
+    for (let j = 0; j < n; j++) { const o = sts[j].sim; out[j] = (o.join && o.join.crkCells ? o.join.mech : o.mechLeak) || 0; }
+    if (n < 2) return out;
+    const { members, links } = columnAt(sts, 20), forced = members.map((m) => (m.k >= 0 ? m.given : 0));
+    if (!links.length || !forced.some((f) => Math.abs(f) > 1e-9)) return out;
+    const fan = stackNetwork(members, links, 20, forced), cols = new Set();
+    members.forEach((m, i) => { if (Math.abs(forced[i]) > 1e-9 && fan.done.has(fan.col[i])) cols.add(fan.col[i]); });
+    for (let j = 0; j < n; j++) {
+      let mech = 0;
+      members.forEach((m, i) => { if (m.j === j && m.k >= 0) mech += cols.has(fan.col[i]) ? Math.abs(fan.N[i]) : Math.abs(m.crack); });
+      out[j] = mech;
+    }
+    return out;
+  }
+  // The bodies of air of every storey and the wells that join them, with every one at tin (stackShift, fanLeak).
+  function columnAt(sts, tin) {
+    const n = sts.length, members = [], closed = [], openAt = new Array(n).fill(-1);
+    for (let j = 0; j < n; j++) {
+      const o = sts[j].sim, vol = o.dx * o.dx * o.depth, comp = o.comp, vc = o.ventCells, vw = o.ventW, sh = new Float64Array(o.compOpen.length);
+      for (let i = 0; i < vc.length; i++) if (comp[vc[i]] >= 0) sh[comp[vc[i]]] += vw[i] * vol;
+      const q4 = (o.leakEla || 0) * 1e-4 * Math.sqrt(8 / AIR.rho), map = new Map();
+      for (const cells of o.closedComps) { const k = comp[cells[0]]; map.set(k, members.length); members.push({ j, k, h: sts[j].scene.depth, leak4: sh[k] * q4, open: 0, t: tin, given: o.compForced ? o.compForced[k] || 0 : 0, crack: o.compCrack ? o.compCrack[k] || 0 : 0 }); }
+      closed.push(map);
+    }
+    const memberAt = (j, c) => {
+      const o = sts[j].sim, k = o.comp[c];
+      if (k >= 0 && !o.compOpen[k]) return closed[j].has(k) ? closed[j].get(k) : -1;
+      if (openAt[j] < 0) { openAt[j] = members.length; members.push({ j, k: -1, h: sts[j].scene.depth, leak4: 0, open: openToOutdoors(sts[j].scene, o), t: tin }); }
+      return openAt[j];
+    };
+    const links = [];
+    for (let j = 1; j < n; j++) {
+      const U = sts[j].sim, L = sts[j - 1].sim;
+      for (const W of U.wells || []) {
+        const cells = W.cells.filter((c) => U.roomOf[c] >= 0 && L.roomOf[c] >= 0);
+        if (!cells.length) continue;
+        const up = memberAt(j, cells[0]), lo = memberAt(j - 1, cells[0]);
+        if (up >= 0 && lo >= 0) links.push({ lo, up, area: Math.min(W.w * W.d, cells.length * U.dx * U.dx) });
+      }
+    }
+    return { members, links };
+  }
+
+  // --- ducts between storeys ---------------------------------------------------------
+  // A riser (the thing `riser`) is a duct through the floor of the storey it is drawn on, down to the storey below:
+  // a duct end on it joins the duct end under it. An air handler whose ducts reach another storey that way is one
+  // system for the whole building: Ducts.build is given every storey's ducts (ductsOf), and every storey's solver
+  // object solves that same system when its layout is put in. Each then holds its own storey's share: the runs and
+  // registers on it, and the unit where it stands (the others hold a share with no unit, `far`).
+  //   - The shares hand the air on at the risers (sim.updateDucts): the temperature of supply air where it leaves a
+  //     storey, and of return air with what it carries (moisture, smoke, CO2). Each is a small object that both
+  //     shares hold (tallPart), kept with the solver object that keeps the fleet (tallPubs); a share reads what the
+  //     other wrote at its last step.
+  //   - For the solve to be the same everywhere, each solver object tells the others which of its registers have
+  //     air to work on and what its VAV boxes ask for (tallTell, tallOutOf), and notes what it had seen of the
+  //     others (sim.tallIn). storeySims puts a storey's layout in again when that is out of date, and asks the
+  //     caller to do so for the storey shown (sim.redo).
+  //   - A storey that is given more air than is taken from it pushes the rest out through its cracks, as with any
+  //     fan; where stairs or an open well join the storeys, it goes back through them (joinStoreys).
+  // The risers a duct end on the storey shown can join: its own, and those of the storey above, which come down to it.
+  function risersHere(scene) {
+    const out = [], n = storeyCount(scene), k = storeyNow(scene);
+    for (const d of scene.devices || []) if (d.kind === 'riser') out.push({ dev: d, above: false });
+    if (k < n - 1) for (const d of storeyPlan(scene, k + 1).devices || []) if (d.kind === 'riser') out.push({ dev: d, above: true });
+    return out;
+  }
+  const FAR = Object.freeze([-1]);      // (the cells of a register on another storey: none here, but it is not buried)
+  const TALL_KINDS = new Set(['ahu', 'register', 'vav', 'riser']);
+  function hasRiser(scene) {
+    for (let j = 1, n = storeyCount(scene); j < n; j++) if ((storeyPlan(scene, j).devices || []).some((d) => d.kind === 'riser' && d.on !== false)) return true;
+    return false;
+  }
+  // The solver objects of the building's storeys as the one given knows them (null where it knows none), and the
+  // one that keeps the fleet.
+  function peersOf(scene, sim) {
+    const n = storeyCount(scene), here = storeyNow(scene), head = sim.fleetOf && sim.fleetOf.fleet ? sim.fleetOf : sim, list = new Array(n).fill(null);
+    list[here] = sim;
+    if (head !== sim && head.fleetAt != null && head.fleetAt !== here && head.fleetAt < n) list[head.fleetAt] = head;
+    for (const e of head.fleet || []) if (e.at >= 0 && e.at < n && !list[e.at]) list[e.at] = e.sim;
+    return { head, list };
+  }
+  // what the building's ducts say, every storey's; what one storey's solver object tells the others; and what the
+  // solver object of storey `here` should have seen
+  const tallSig = (scene) => { const out = []; for (let j = 0, n = storeyCount(scene); j < n; j++) { const p = storeyPlan(scene, j); out.push([p.depth, p.ducts || [], (p.devices || []).filter((d) => TALL_KINDS.has(d.kind))]); } return JSON.stringify(out); };
+  const tallOutOf = (o) => (o.tallOpen || '') + '#' + (o.units || []).filter((u) => u.box && u.tall).map((u) => u.id + ':' + u.q).join(',');
+  const tallWant = (scene, peers, here, sig) => (sig == null ? tallSig(scene) : sig) + '|' + peers.list.map((o, j) => (j === here ? '' : o ? tallOutOf(o) : '?')).join('|');
+  // The duct network for a layout's solver object (the flat one of the storey; 3D air passes the flat one too).
+  function ductsOf(scene, sim) {
+    if (!hasRiser(scene)) { if (sim) { sim.tallIn = ''; sim.tallOpen = ''; sim.tallOpenAt = null; } return Ducts.build(scene); }
+    const n = storeyCount(scene), here = storeyNow(scene), storeys = [];
+    for (let j = 0; j < n; j++) { const p = storeyPlan(scene, j); storeys.push({ ducts: Array.isArray(p.ducts) ? p.ducts : [], devices: p.devices || [], z: storeyBase(scene, j), depth: p.depth }); }
+    const net = Ducts.build(scene, { here, floor: FLOOR_T, storeys });
+    const peers = peersOf(scene, sim), head = peers.head;
+    if (!head.tallPubs) head.tallPubs = new Map();
+    net.tall = { here, peers, pubs: head.tallPubs, want: tallWant(scene, peers, here), t0: scene.env.tinit, w0: sim.humOut };
+    return net;
+  }
+  const termKey = (sys, t) => sys.st + ':' + sys.unit.id + t.tree.side + (t.own ? 'own' : t.dev ? 'd' + t.dev.id : 'n' + Math.round(t.node.x * 1000) + ',' + Math.round(t.node.y * 1000));
+  // Before a system is solved: its registers on other storeys. Each is open unless its own storey's solver object
+  // has said that it has no air to work on.
+  function tallFar(net, sys) {
+    if (!net.tall || !sys.tall) return;
+    for (const tree of [sys.sup, sys.ret]) for (const t of tree.terms) {
+      if (t.here) continue;
+      const o = net.tall.peers.list[t.st], at = o && o.tallOpenAt;
+      t.cells = FAR;
+      if (at && at.get(termKey(sys, t)) === 0) t.open = false;
+    }
+  }
+  // When every system has been worked out: what this storey tells the others, and what it had seen of them.
+  function tallTell(net, sim) {
+    const T = net.tall;
+    if (!T) return;
+    const at = new Map();
+    for (const sys of net.systems) if (sys.tall) for (const tree of [sys.sup, sys.ret]) for (const t of tree.terms) if (t.here) at.set(termKey(sys, t), t.open ? 1 : 0);
+    sim.tallOpenAt = at; sim.tallOpen = Array.from(at).map((p) => p[0] + '=' + p[1]).join(';'); sim.tallIn = T.want;
+  }
+  // This storey's share of a system that reaches other storeys: where its air comes in from, or goes on to, another
+  // share. A riser's run belongs to the storey the riser stands on; the node at its foot, on the storey below, is
+  // where the two shares meet. at(node): the node's place in this share's arrays. null for an ordinary system.
+  //   supIn / supOut: supply air arriving at a node / leaving at one (the share that sends writes its temperature)
+  //   retIn / retOut: return air arriving / leaving, with its temperature and what it carries
+  //   mix: what the unit's supply air carries (moisture, smoke, CO2), the same in every share
+  function tallPart(net, sys, at) {
+    const T = net.tall;
+    if (!T || !sys.tall) return null;
+    const key = sys.st + ':' + sys.unit.id, pubs = T.pubs;
+    const pub = (k, make) => { let p = pubs.get(k); if (!p) { p = make(); pubs.set(k, p); } return p; };
+    const out = { far: !sys.home, supIn: [], supOut: [], retIn: [], retOut: [], mix: pub(key + '|mix', () => ({ w: T.w0, s: 0, c: 0 })), W: null, S: null, C: null };
+    for (const tree of [sys.sup, sys.ret]) for (const e of tree.edges) {
+      if (!e.riser) continue;
+      const foot = e.a.st === e.st ? e.b : e.a;
+      if (T.here !== e.st && T.here !== foot.st) continue;
+      const port = { node: at(foot), q: e.Q, pub: pub(key + '|' + tree.side + '|' + e.duct.id, () => ({ t: T.t0, w: T.w0, s: 0, c: 0 })) };
+      const sends = (T.here === e.st) === (e.down === foot);      // (supply: this share's air leaves at the foot; return: the other's arrives there)
+      if (tree.side === 'S') (sends ? out.supOut : out.supIn).push(port); else (sends ? out.retIn : out.retOut).push(port);
+    }
+    return out;
+  }
+  const tallSize = (tall, n) => { if (tall) { tall.W = new Float64Array(n); tall.S = new Float64Array(n); tall.C = new Float64Array(n); } };
+  // The air that a system's supply registers on other storeys look after, m3 (each room once).
+  function tallFarAir(net, sys) {
+    const T = net.tall, seen = new Set();
+    let vol = 0;
+    if (!T || !sys.tall) return 0;
+    for (const t of sys.sup.terms) {
+      if (t.here || !(t.Q > 0)) continue;
+      const o = T.peers.list[t.st];
+      if (!o || !o.roomOf || !o.rooms) continue;
+      const p = t.dev || t.node, c = o.cellAt(p.x, p.y), r = c >= 0 ? o.roomOf[c] : -1;
+      if (r < 0 || !o.rooms[r] || seen.has(t.st + ':' + r)) continue;
+      seen.add(t.st + ':' + r);
+      vol += o.tall ? airVolume(o, o.rooms[r]) : o.rooms[r].length * o.dx * o.dx * o.depth;
+    }
+    return vol;
+  }
+  // A share of a system whose unit is on another storey, as an entry of sim.ducts (see the rasterizers).
+  function farShare(sys, tall, parts) {
+    return Object.assign({ id: 'far' + sys.st + ':' + sys.unit.id, unit: null, far: true, Q: sys.Q, fanW: 0, supRoots: [], retRoots: [], tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
+      oa: 0, econ: false, dcv: 0, sat: null, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN, tall }, parts);
+  }
+
+  // Every storey's air back to the start (the storey shown is the caller's to reset).
+  function resetStoreys(scene, sim) {
+    if (storeyCount(scene) < 2) return;
+    for (const st of storeySims(scene, sim)) if (!st.live) { resetState(st.scene, st.sim); st.sim.time = sim.time; }
   }
 
   // --- typed sizes -------------------------------------------------------------
@@ -1062,7 +1639,8 @@
       case 'register': return [depth - 0.05, depth + 0.02];
       case 'sensor': return [1.42, 1.58];
       case 'baseboard': return [0.03, 0.25];
-      case 'radiant': return [0, 0.03];
+      case 'radiant': case 'well': return [0, 0.03];
+      case 'riser': return [0, depth];
       case 'stove': return [0, 0.8];
       case 'ceilfan': return [depth - 0.45, depth - 0.3];
       case 'dehum': return [0, 0.6];
@@ -1464,6 +2042,7 @@
     findRooms(sim, gap);
     const roomOf = sim.roomOf;
     sim.clearSources();
+    sim.join = null;      // (what joinStoreys added went with the sources)
     setHeights(scene, sim, gap, owner, shut);
     // the ceiling over the rooms, and the roof and attic above it (floor plans)
     { const st = storeyMasks(scene); sim.storeys = st.n; sim.storey = st.k; sim.over = st.over; sim.under = st.under; }      // (a building of several storeys: what is right above and below this one)
@@ -1593,7 +2172,10 @@
       }
       return true;
     };
-    const net = Ducts.build(scene), warmed = [];      // (warmed: make-up air units, see updateLeak)
+    const net = ductsOf(scene, sim), warmed = [];      // (warmed: make-up air units, see updateLeak)
+    // the wells in this storey's floor (joinStoreys): the room cells each takes
+    sim.wells = [];
+    for (const d of scene.devices) if (d.kind === 'well' && d.on !== false) { const cells = cellsOf(d).cells.filter((c) => roomOf[c] >= 0); if (cells.length) sim.wells.push({ id: d.id, cells, w: Math.min(d.w, d.h), d: Math.max(d.w, d.h) }); }
     for (const d of scene.devices) {
       const def = DEVICES[d.kind];
       if (!d.on || !def || def.passive) continue;
@@ -1689,13 +2271,15 @@
         return Int32Array.from(seen);
       };
       for (const sys of net.systems) {
-        const d = sys.unit, own = cellsOf(d).cells;
+        const d = sys.unit, own = sys.home ? cellsOf(d).cells : [];      // (not home: a unit on another storey, whose ducts come to this one)
         const trees = [sys.sup, sys.ret];
         for (const tree of trees) for (const t of tree.terms) {
+          if (!t.here) continue;      // (a register on another storey: tallFar)
           t.cells = t.own ? own : t.dev ? cellsOf(t.dev).cells : endCells(t.node);
           if (!t.cells.length) t.open = false;
         }
-        boxTargets(sys, sim.units);
+        tallFar(net, sys);
+        boxTargets(sys, sim.units, net);
         Ducts.solve(sys);
         const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
         const run = (e) => {
@@ -1706,11 +2290,11 @@
           e.rt = r; return r;
         };
         const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
-        const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
-        const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        const supEdges = sys.sup.edges.filter((e) => e.here).map(run), retEdges = sys.ret.edges.filter((e) => e.here).map(run).reverse();
+        const supTerms = sys.sup.terms.filter((t) => t.Q > 0 && t.here).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0 && t.here).map(term);
         const boxes = boxUnits(sys, sim.units, roomOf, sim.rooms, cellVol);
         for (const t of sys.sup.terms) {
-          if (!(t.Q > 0)) continue;
+          if (!(t.Q > 0) || !t.here) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) { sim.src[c] += t.Q / vol; sim.srcT[c] = scene.env.tinit; sim.srcW[c] = sim.humOut; }
           // The throw. A register blows the way it points, an open end along its duct; as with the
@@ -1724,9 +2308,17 @@
           blow(t.cells, sp * Math.cos(a), sp * Math.sin(a));
         }
         for (const t of sys.ret.terms) {
-          if (!(t.Q > 0)) continue;
+          if (!(t.Q > 0) || !t.here) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) sim.src[c] -= t.Q / vol;
+        }
+        const tall = tallPart(net, sys, at);
+        if (!sys.home) {
+          // its unit is on another storey: this storey's share of its ducts
+          runtime.push(farShare(sys, tall, { supEdges, retEdges, supTerms, retTerms, boxes, nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size) }));
+          sys.rt = runtime[runtime.length - 1]; tallSize(tall, index.size);
+          for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
+          continue;
         }
         // its thermostat: output kept from before, held to what this much air can carry
         const hp = heatPumpSpec(d), gas = burnsGas(d), mostH = heatMost(hp, gas, sim.tout), mostC = heatPumpMost(hp, false, sim.tout);
@@ -1744,6 +2336,7 @@
         let cellsServed = 0, volServed = 0;
         for (const r of served) { cellsServed += sim.rooms[r].length; volServed += airVolume(sim, sim.rooms[r]); }
         u.heatCap = sim.tall && cellsServed ? AIR.rhoCp * volServed : AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
+        if (tall) u.heatCap = AIR.rhoCp * ((cellsServed ? u.heatCap / AIR.rhoCp : 0) + tallFarAir(net, sys)) || u.heatCap;      // (with the rooms it serves on other storeys)
         u.served = Array.from(served);
         u.sat = supplySetting(sys);
         units.push(u);
@@ -1753,11 +2346,13 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
-          oa: outdoorShare(d), econ: econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
+          oa: outdoorShare(d), econ: econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN, tall,
         });
-        sys.rt = runtime[runtime.length - 1];
+        sys.rt = runtime[runtime.length - 1]; tallSize(tall, index.size);
+        if (tall && !sensor && !retTerms.length) u.viaReturn = sys.rt;      // (all its return air comes from other storeys: it reads the air as it arrives)
         for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
       }
+      tallTell(net, sim);
       sim.ducts = runtime; sim.ductNet = net;
     }
     sim.fanUIdx = Int32Array.from(fu); sim.fanUVal = Float32Array.from(fuv);
@@ -1923,9 +2518,10 @@
   const supplySetting = (sys) => (sys.boxes && sys.boxes.length ? (sys.unit.sat == null ? SAT_USUAL : sys.unit.sat) : null);
   // The air each box is asked to pass when the ducts are solved: what its thermostat last asked for (kept by its
   // unit from before), or its most to begin with. Between its least and its most.
-  function boxTargets(sys, oldUnits) {
+  function boxTargets(sys, oldUnits, net) {
     for (const b of sys.boxes || []) {
-      const d = b.dev, old = (oldUnits || []).find((u) => u.box && u.id === d.id);
+      // (a box on another storey: what its own storey's solver object holds for it)
+      const d = b.dev, from = b.here === false ? ((net && net.tall && net.tall.peers.list[b.st]) || {}).units : oldUnits, old = (from || []).find((u) => u.box && u.id === d.id);
       b.qMax = Math.max(0.002, d.qmax || 0.1); b.qMin = b.qMax * Math.max(5, Math.min(100, d.qmin == null ? 30 : d.qmin)) / 100;
       b.target = Math.max(b.qMin, Math.min(b.qMax, old && old.q > 0 ? old.q : b.qMax));
     }
@@ -1936,14 +2532,17 @@
     const list = [];
     const boxOf = (t) => { for (let n = t.node; n && n.parent; n = n.parent.up) if (n.parent.box) return n.parent.box; return null; };
     for (const b of sys.boxes || []) {
+      if (b.here === false) continue;      // (a box on another storey is that storey's)
       const d = b.dev, old = (oldUnits || []).find((u) => u.box && u.id === d.id), served = new Set(), all = [];
       let qNow = 0;
-      const u = { id: d.id, box: true, ducted: true, cells: new Int32Array(0), vol: 1, out: old ? old.out : 0, reheat: old ? Math.min(old.reheat, Math.max(0, d.reheat || 0)) : 0,
+      const u = { id: d.id, box: true, tall: !!sys.tall, ducted: true, cells: new Int32Array(0), vol: 1, out: old ? old.out : 0, reheat: old ? Math.min(old.reheat, Math.max(0, d.reheat || 0)) : 0,
         cap: 1, capH: Math.max(0, d.reheat || 0), capC: 0, mode: 'cool', setpoint: d.coolTo, lo: Math.min(d.heatTo, d.coolTo - 0.5), hi: d.coolTo, x: d.x, y: d.y, room: -1, sense: old ? old.sense : NaN,
         heatCap: 1, senseCells: null, served: [], q: b.target, qAt: old ? old.qAt : -1e9, qNow: 0, qMax: b.qMax, qMin: b.qMin, short: b.short, dT: 0, rt: null };
       for (const t of sys.sup.terms) {
-        if (!(t.Q > 0) || !t.rt || boxOf(t) !== b) continue;
-        t.rt.box = u; qNow += t.Q;
+        if (!(t.Q > 0) || boxOf(t) !== b) continue;
+        qNow += t.Q;
+        if (!t.rt || t.here === false) continue;      // (a register of its on another storey)
+        t.rt.box = u;
         const r = roomOf[t.cells[0]];
         if (r >= 0) served.add(r);
       }
@@ -2043,6 +2642,8 @@
     }
     for (let k = 0; k < nR; k++) through += Math.abs(res.crack[k]);
     sim.makeupCells = Int32Array.from(list); sim.mechLeak = through; sim.compP = Float64Array.from(res.p, (v, k) => (Math.abs(res.left[k]) > 1e-6 ? NaN : v));
+    // (for the storeys joined by wells, joinStoreys: what each shut region's cracks pass, and what its fans and ducts give it)
+    sim.compCrack = Float64Array.from(res.crack); sim.compForced = Float64Array.from(res.crack, (c, k) => (open[k] ? 0 : res.left[k] - c));
   }
   // Pressure of the air at a cell against the outdoors, Pa (nothing where it is open to the outdoors).
   const pressureAt = (sim, c) => (sim.compP && c >= 0 && sim.comp[c] >= 0 && !sim.compOpen[sim.comp[c]] ? sim.compP[sim.comp[c]] : 0);
@@ -2297,7 +2898,8 @@
     // Wind and warmth move air through the cracks both ways; a fan that is not matched by another pushes air through
     // them one way. The two do not add: together they come to the root of the sum of their squares (the usual rule
     // for an unbalanced fan), so the two-way trade is what is left of that once the fan's own air is taken off.
-    const natural = leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0, sim.storeys), fans = sim.mechLeak || 0;
+    // (storeys joined by wells: half of the one-way air the column draws through this storey's cracks comes off the trade, see joinStoreys)
+    const natural = Math.max(0, leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0, sim.storeys) - (sim.stackOne || 0) / 2), fans = sim.mechLeak || 0;
     sim.setLeak(Math.max(0, Math.sqrt(natural * natural + fans * fans) - fans));
   }
 
@@ -2309,7 +2911,8 @@
     const T = sim.T, heat = sim.heat;
     for (const u of units) {
       const cells = u.senseCells || (u.room >= 0 && sim.rooms[u.room] ? sim.rooms[u.room] : u.cells);
-      if (!cells.length) continue;
+      const back = u.viaReturn && u.viaReturn.tReturn === u.viaReturn.tReturn ? u.viaReturn.tReturn : null;      // (its return air, all from other storeys)
+      if (!cells.length && back == null) continue;
       if (u.box) boxLimits(sim, u, cells);
       // most it can give: its size, and for a ducted unit what the air passing through can carry
       const hp = u.hp;
@@ -2322,7 +2925,7 @@
       const capH = u.capH == null ? u.cap : u.capH, capC = u.capC == null ? u.cap : u.capC;
       let sum = 0;
       for (let k = 0; k < cells.length; k++) sum += T[cells[k]];
-      u.sense = sum / cells.length;
+      u.sense = back != null ? back : sum / cells.length;
       if (u.sat != null) continue;      // it holds its supply air at a setting: its coil is set where the air passes it (sim.updateDucts)
       let out;
       if (hp && hp.cycle && !long) {
@@ -2963,6 +3566,7 @@
         const sh = cleanSheet(d.sheet);
         if (sh) nd.sheet = sh;
       }
+      if (d.kind === 'riser') { nd.size = Number(d.size) > 0 ? nearest(Ducts.SIZES, Number(d.size), 2) : 0; nd.ins = Ducts.INSULATION[d.ins] ? d.ins : 'r6'; }      // (size 0: sized by the program)
       if (d.kind === 'sensor') {
         if (out.devices.filter((x) => x.kind === 'sensor').length >= MAX_SENSORS) continue;
         nd.name = String(d.name || 'S').slice(0, 16); nd.slot = num(d.slot, 0, 0, MAX_SENSORS - 1) | 0;
@@ -3464,6 +4068,6 @@
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
-    STOREYS_MOST, FLOOR_T, FLOOR_OVER, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, leakCoef,
+    STOREYS_MOST, FLOOR_T, FLOOR_OVER, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
   };
 });

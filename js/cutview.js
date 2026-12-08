@@ -119,6 +119,40 @@
     // the storey shown (whose floor stays at height 0), with its floor, its ceilings, the walls the cut goes through
     // with the window or door in the way, the walls that lie in the cut, and its roof as a line. Its air is not
     // worked out, so its rooms are one plain colour. Nothing of it can be clicked here.
+    // Stairs and open wells that the cut passes through: a gap in the floor they come through, and the flight of
+    // steps down to the storey below. Every storey's are drawn (the ones above go by the roof's setting, as their storey does).
+    drawWells(g) {
+      const state = this.app.state, scene = state.scene, ctx = this.ctx, sc = this.cam.scale, n = S.storeyCount(scene);
+      if (n < 2) return;
+      const now = S.storeyNow(scene), X = (s) => this.X(s);
+      let base = 0;
+      const bases = []; for (let k = 0; k < n; k++) { bases.push(base); base += S.storeyPlan(scene, k).depth + S.FLOOR_T; }
+      for (let k = 1; k < n; k++) {
+        if (k > now && state.roofShow === 'off') continue;
+        const plan = S.storeyPlan(scene, k), z0 = bases[k] - bases[now], drop = S.storeyPlan(scene, k - 1).depth + S.FLOOR_T, Y = (z) => this.Y(z + z0);
+        for (const d of plan.devices) {
+          if (d.kind !== 'well') continue;
+          const a = d.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+          let s0 = Infinity, s1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+          for (const [px, py] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+            const x = d.x + px * d.w / 2 * ca - py * d.h / 2 * sa, y = d.y + px * d.w / 2 * sa + py * d.h / 2 * ca, s = g.A(x, y), b = g.beyond(g.C(x, y));
+            s0 = Math.min(s0, s); s1 = Math.max(s1, s); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+          }
+          if (b0 > 0 || b1 < 0 || s1 - s0 < 1e-6) continue;      // (the cut does not pass through it)
+          ctx.save();
+          ctx.globalAlpha = d.on === false ? 0.45 : 1;
+          // the hole: the floor and the ceiling under it give way
+          if (d.on !== false) { ctx.fillStyle = '#263243'; ctx.fillRect(X(s0), Y(0) - 1, (s1 - s0) * sc, S.FLOOR_T * sc + Math.max(4, 0.1 * sc) + 2); }
+          // the flight
+          const steps = Math.max(3, Math.round(drop / 0.19)), rise = drop / steps, going = (s1 - s0) / steps;
+          ctx.strokeStyle = '#e8d5b0'; ctx.lineWidth = Math.max(1.5, 0.03 * sc); ctx.lineJoin = 'miter';
+          ctx.beginPath(); ctx.moveTo(X(s0), Y(0));
+          for (let i = 0; i < steps; i++) { ctx.lineTo(X(s0 + going * i), Y(-rise * (i + 1))); ctx.lineTo(X(s0 + going * (i + 1)), Y(-rise * (i + 1))); }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
     drawStoreys(g) {
       const state = this.app.state, scene = state.scene, ctx = this.ctx, sc = this.cam.scale;
       this.base = 0;
@@ -228,6 +262,7 @@
       for (const r of runs) ctx.fillRect(X(r.s0), Y(highOf(r.room)) - Math.max(2, 0.05 * sc), (r.s1 - r.s0) * sc, Math.max(2, 0.05 * sc));
 
       this.drawRoof(g, hit, isSel, outline);
+      this.drawWells(g);
 
       // walls: crossed by the cut (upright bars), lying in it (seen face on), and the far wall of each room (its openings, faintly)
       const openingBox = (o, sA, sB, alpha, tagged) => {

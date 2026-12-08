@@ -249,6 +249,30 @@
       for (let i = 0; i <= n; i++) { const y = -h / 2 + 7 + i * st; ctx.lineTo(i % 2 ? L : R, y); if (i < n) ctx.lineTo(i % 2 ? L : R, y + st); }
       ctx.stroke();
     },
+    // a duct riser, seen from above: a round duct with the cross that marks a duct going through the floor
+    riser(ctx, w, h) {
+      const r = Math.max(4, Math.min(w, h) / 2 - 1);
+      ctx.fillStyle = 'rgba(157,180,201,0.38)'; ctx.strokeStyle = 'rgba(236,241,247,0.95)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.fill(); ctx.stroke();
+      ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-r * 0.7, -r * 0.7); ctx.lineTo(r * 0.7, r * 0.7); ctx.moveTo(-r * 0.7, r * 0.7); ctx.lineTo(r * 0.7, -r * 0.7); ctx.stroke();
+    },
+    // stairs or an open well: the hole in the floor, treads across its length and an arrow down them
+    well(ctx, w, h, d) {
+      const alongX = w >= h, long = alongX ? w : h, short = alongX ? h : w;
+      ctx.save();
+      if (!alongX) ctx.rotate(Math.PI / 2);
+      ctx.fillStyle = 'rgba(10,14,20,0.30)'; ctx.fillRect(-long / 2, -short / 2, long, short);
+      ctx.strokeStyle = 'rgba(236,241,247,0.92)'; ctx.lineWidth = 1.6; ctx.lineJoin = 'round'; ctx.strokeRect(-long / 2 + 0.8, -short / 2 + 0.8, long - 1.6, short - 1.6);
+      const n = Math.max(2, Math.min(16, Math.round(Math.max(d.w, d.h) / 0.28)));
+      ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(236,241,247,0.6)'; ctx.beginPath();
+      for (let i = 1; i < n; i++) { const x = -long / 2 + long * i / n; ctx.moveTo(x, -short / 2 + 1); ctx.lineTo(x, short / 2 - 1); }
+      ctx.stroke();
+      if (long > 26 && short > 10) {
+        const a = long / 2 - 5, b = Math.min(5, short / 4);
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(-a, 0); ctx.lineTo(a, 0); ctx.moveTo(a - b, -b); ctx.lineTo(a, 0); ctx.lineTo(a - b, b); ctx.stroke();
+      }
+      ctx.restore();
+    },
     // wood stove: black iron, a glowing door, the flue at the back
     stove(ctx, w, h, d, t) {
       body(ctx, w, h, lin(ctx, 0, -h / 2, 0, h / 2, '#4d535c', '#22262c'), 3);
@@ -750,8 +774,8 @@
       this.drawSnow(ctx, app, dtFrame);
       this.drawRoof(ctx, app);
       this.drawDucts(ctx, app);
-      for (const d of scene.devices) if (d.kind === 'radiant') this.drawDevice(ctx, d, X(d.x), Y(d.y), sc, 1, app.unitState(d));
-      for (const d of scene.devices) if (d.kind !== 'radiant') this.drawDevice(ctx, d, X(d.x), Y(d.y), sc, 1, d.kind === 'register' ? app.registerLook(d) : app.unitState(d));
+      for (const d of scene.devices) if (d.kind === 'radiant' || d.kind === 'well') this.drawDevice(ctx, d, X(d.x), Y(d.y), sc, 1, app.unitState(d));
+      for (const d of scene.devices) if (d.kind !== 'radiant' && d.kind !== 'well') this.drawDevice(ctx, d, X(d.x), Y(d.y), sc, 1, d.kind === 'register' ? app.registerLook(d) : app.unitState(d));
       this.updateEffects(app, state.playing ? Math.min(0.05, dtFrame) : 0);
       this.drawEffects(ctx, app);
 
@@ -810,6 +834,29 @@
       ctx.beginPath();
       for (const w of plan.walls) { ctx.moveTo((w.x1 - v.x) * sc, (w.y1 - v.y) * sc); ctx.lineTo((w.x2 - v.x) * sc, (w.y2 - v.y) * sc); }
       ctx.stroke();
+      // the stairs and open wells in the floor of the storey above: the holes in this storey's ceiling
+      if (now < n - 1) {
+        ctx.strokeStyle = state.layer === 'smoke' ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.8)'; ctx.fillStyle = state.layer === 'smoke' ? 'rgba(0,0,0,0.6)' : 'rgba(255,255,255,0.8)';
+        ctx.lineWidth = 1.4; ctx.setLineDash([5, 4]); ctx.font = '600 10px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        for (const d of S.storeyPlan(scene, now + 1).devices) {
+          if (d.kind === 'riser') {
+            // (the foot of a riser of the storey above: a duct end here joins it)
+            const r = Math.max(5, 0.5 * Math.min(d.w, d.h) * sc);
+            ctx.save(); ctx.translate((d.x - v.x) * sc, (d.y - v.y) * sc); ctx.globalAlpha = d.on === false ? 0.4 : 1;
+            ctx.beginPath(); ctx.arc(0, 0, r, 0, 7); ctx.moveTo(-r * 0.7, -r * 0.7); ctx.lineTo(r * 0.7, r * 0.7); ctx.moveTo(-r * 0.7, r * 0.7); ctx.lineTo(r * 0.7, -r * 0.7); ctx.stroke();
+            if (sc > 40) ctx.fillText('riser above', 0, r + 9);
+            ctx.restore();
+            continue;
+          }
+          if (d.kind !== 'well') continue;
+          ctx.save();
+          ctx.translate((d.x - v.x) * sc, (d.y - v.y) * sc); ctx.rotate(d.angle * Math.PI / 180);
+          ctx.globalAlpha = d.on === false ? 0.4 : 1;
+          ctx.strokeRect(-d.w * sc / 2, -d.h * sc / 2, d.w * sc, d.h * sc);
+          if (Math.min(d.w, d.h) * sc > 14 && Math.max(d.w, d.h) * sc > 44) { if (d.h > d.w) ctx.rotate(-Math.PI / 2); ctx.fillText(d.on === false ? 'shut above' : 'open above', 0, 0); }
+          ctx.restore();
+        }
+      }
       ctx.restore();
     }
     drawBlueprint(ctx, app) {
@@ -1484,7 +1531,7 @@
           ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x1, y1, 3, 0, 7); ctx.fill();
         }
         // where the end will click onto
-        const what = { supply: 'Supply side: blows air out', return: 'Return side: draws air back', register: 'Joins this register', end: 'Joins this duct', tee: 'Branches off this duct' }[g.magnet];
+        const what = { supply: 'Supply side: blows air out', return: 'Return side: draws air back', register: 'Joins this register', end: 'Joins this duct', tee: 'Branches off this duct', riser: 'Joins this riser: on to the storey below', riserUp: 'Joins the riser that comes down from the storey above' }[g.magnet];
         ctx.strokeStyle = g.magnet ? '#ffd84d' : '#fff'; ctx.lineWidth = 2; ctx.fillStyle = g.magnet ? 'rgba(255,216,77,0.25)' : 'rgba(255,255,255,0.9)';
         ctx.beginPath(); ctx.arc(x2, y2, g.magnet ? 8 : 3, 0, 7); ctx.fill(); if (g.magnet) ctx.stroke();
         const text = (len > 0 ? app.fmt.len(len) : '') + (what ? (len > 0 ? ' · ' : '') + what : '');

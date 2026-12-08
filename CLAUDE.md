@@ -252,9 +252,10 @@ known limit. This file is what to keep in mind when changing or publishing it.
     heights and `S.FLOOR_T` under it). `S.storeyScene(scene, k)` is a scene object for another storey, for reading: a
     list that is replaced on it must be put back on the stored plan by hand (`setUse` in `loadsInto` does).
   - **`S.storeySims(scene, sim)` gives a solver object for every storey** (`{ k, live, scene, sim, foot, base, name }`).
-    The others are made with `createSim` and kept until their plan, the grid, `env.mass`, `env.leak`, the roof or the
-    footprint of the storey above or below changes; nothing steps them. Anything that sums over the building walks
-    that list: `Loads.takeoff` gives the rooms of every storey (`storey`, `index` on its own storey, `ceilArea`,
+    The others live in a fleet on the one given (`sim.fleet`: `{ plan, json, sig, sim }`), found again by their plan
+    object, then by what the plan says, then by their place; when a plan, a setting of the building or the footprint
+    above or below has changed, the layout is put into the same solver object again, so its air stays. Anything that
+    sums over the building walks that list: `Loads.takeoff` gives the rooms of every storey (`storey`, `index` on its own storey, `ceilArea`,
     `floorArea`; the list carries `levels`), and the report, the year's shell, sizing, the report to print and two
     versions follow from it. The leaks are worked out storey by storey (`levelsOf` in `loads.js`).
   - What stands over and under a storey: `rasterize` sets `sim.storeys`, `sim.storey`, `sim.over`, `sim.under`
@@ -266,10 +267,65 @@ known limit. This file is what to keep in mind when changing or publishing it.
     changed in place, so nothing remembered about them is used). A new thing kept on a plan goes into `PLAN_KEYS`.
   - Page: `#storeyBox` (`storeySel`, `btnStorey`), `storeyFields` under Conditions (`data-k` `storeynameK`,
     `storeyshowK`, `storeydelK`), `showStorey` / `addStorey` / `removeStorey` / `storeyChanged` in `app.js`. Picking a
-    storey is not an undo step; `restore` starts the air afresh when an undo step shows another storey. A report room
+    storey is not an undo step. A report room
     has `label` (its name with its storey). Views: `drawStoreyUnder` (`render.js`), `buildStoreys` and
     `buildRoof(R, other)` (`view3d.js`: the storey shown keeps its floor at height 0, the others are groups set below
     and above it, and a click goes through them), `drawStoreys` (`cutview.js`). Checks: group L23.
+- **Every storey's air runs.** The storey shown is stepped by the page's own solver (flat or 3D); the others are flat
+  air stepped beside it: `S.stepStoreys(scene, sim, dt, opts)` after each step of the one shown, `S.ffStoreys`
+  (`begin`, `spin`, `end`) inside a fast-forward cycle, `S.resetStoreys` on Restart. Showing another storey swaps the
+  solver objects and keeps the air of both: `S.switchStorey(scene, sim, k)` returns the one to use next (the fleet goes
+  with it), and `S.adoptScene(prev, sim, next)` does the same when the layout was replaced by another state of itself
+  (undo, redo). In the page that is `liveSim(sim)` in `app.js`, used by `showStorey`, `addStorey`, `removeStorey` and
+  `restore`. **Anything in the page that holds on to `state.sim` across a storey switch is holding the wrong storey.**
+  A building of one storey has no fleet and nothing here touches it.
+- Air between storeys. A `well` (stairs or an open well; `DEVICES.well`, passive, sized, `on` = open) is a hole in the
+  floor of the storey it is drawn on; `rasterize` lists them in `sim.wells` (room cells). **`S.joinStoreys(scene, sim,
+  opts)`** runs before every step (`stepStoreys` and `ffStoreys.begin` call it): the members are the shut bodies of air
+  of each storey (`comp`) and one open member for a storey with a window open; wells join members into columns;
+  `S.stackNetwork(members, links, tout)` finds one pressure for each column (cracks `leak4 x (P/4)^0.65`, open windows
+  `0.6 A sqrt(2P/rho)`, each at its storey's mid-height against the weight of the air between). The building's total
+  stays the leak model's: a storey with N of net air in takes in `natural + N/2`; `sim.stackOne` (the one-way part)
+  comes off the two-way trade in `updateLeak`, and N is scaled down so no storey's one-way air passes twice its natural
+  trade (not where a window is open). `S.wellTrade` is Cooper's two-way trade through a hole in a floor when the air
+  above is colder. What it adds to the solvers' sources is remembered (`o.join`: cells and what they held) and taken
+  out first every time; both rasterizers drop it with the sources (`sim.join = null`). 3D air of the storey shown comes
+  in through `opts.view` (`S3.view3(s3)`: the well's cells at the floor or under the ceiling), and `srcDirty` tells the
+  graphics card to take the sources again (`gpu3.sendSources`). The report: `S.stackShift` (`rep.stack`), the year:
+  `levels[].stack` and `stackAt` in `Loads.shell`, carried to another temperature difference by `(dT/stackAt)^0.65` in
+  `shellLoss`. Page: the tool `well` under "Between storeys" in `THINGS`, its panel in `renderSel`, `ART.well` and the
+  wells of the storey above in `drawStoreyUnder` (`render.js`), `BUILD.well` with `c.drop` (`models3d.js`), holes in
+  the floor plates (`view3d.js`), `drawWells` (`cutview.js`). Checks: group L24.
+  - **Fans and ducts pass through the wells too.** Each storey's layout settles for itself what its fans and duct
+    registers push through its cracks (`settleAir`: `sim.compForced`, `sim.compCrack`, `sim.mechLeak`, `sim.compP`).
+    `joinStoreys` does the column's sum once more with that given to each body of air (`stackNetwork(..., forced)`); the
+    difference from the sum without is the fans' part. For the storeys a well joins it replaces what each had settled:
+    in the sources at the cracks, in `sim.crk`, `sim.mechLeak` and `sim.compP` (`unjoin` puts all of it back), and it
+    passes through the wells on top of the rest. The loads report asks `S.fanLeak(scene, sim)` for the same thing
+    without touching the solvers. **Read `mechLeak` and `compP` knowing whether the storeys are joined at that moment.**
+- Ducts between storeys. A `riser` (`DEVICES.riser`, passive, `size` and `ins`, `on` = open) stands on the storey whose
+  floor the duct passes through. **`S.ductsOf(scene, sim)` is what both rasterizers call instead of `Ducts.build`**: with
+  a riser anywhere it hands `Ducts.build(scene, tall)` every storey's ducts, and nodes, runs, registers and boxes then
+  know their storey (`st`) and whether it is this one (`here`); a system is `home` (its unit is here), `tall` (it reaches
+  another storey) or `away` (left out). The riser's run belongs to the upper storey; the node at its foot is where two
+  storeys' shares meet. `byDev` and `byDuct` hold this storey's things only (ids are per storey).
+  - **Every storey's solver solves the same whole system** and keeps its own share in `sim.ducts`: its runs and registers,
+    the unit where it stands; elsewhere a share with no unit (`far`, made by `S.farShare`). `S.tallPart` lists where a
+    share's air comes in or goes on (`tall.supIn`, `supOut`, `retIn`, `retOut`, `mix`): small objects that both shares
+    hold, kept in `tallPubs` on the solver object that keeps the fleet (it moves with it in `switchStorey` and
+    `adoptScene`). `sim.updateDucts` writes and reads them, so the flat solver, 3D air and the graphics card all work
+    unchanged; a share reads what the other wrote at its last step.
+  - **The same answer everywhere**: each solver object tells the others which of its registers have air to work on and
+    what its VAV boxes ask for (`S.tallTell`: `sim.tallOpen`, `tallOpenAt`; box `q`), and notes what it had seen
+    (`sim.tallIn`). `storeySims` puts a storey's layout in again when that is out of date and sets `sim.redo` for the
+    storey shown (the page's loop and the checks put it in again). **In a check, after `createSim` on a building with a
+    riser: `storeySims`, then `rasterize` while `sim.redo`.** With 3D air the flat solver object of the storey shown is
+    still the one the others ask.
+  - A unit whose return air all comes from other storeys reads it as it arrives (`u.viaReturn`, in `control`). A VAV box
+    is its own storey's unit (`boxUnits` skips boxes that are not here; `boxTargets` asks the box's own storey).
+  - Page: the tool `riser` under "Between storeys", its panel in `renderSel`, `ART.riser` and the foot of the risers of
+    the storey above in `drawStoreyUnder`, `S.risersHere` for the duct tool's magnets (`editor.js`), `BUILD.riser`.
+    Checks: group L25.
 - `js/weatherfile.js` reads an EPW weather file (`parseEpw`) and works the two design days out of its hours
   (`designDays`; `sunPlace` is where the sun stands). No DOM. The page hands it a file the user chose or dropped
   (`designFromFile` in `app.js`); nothing is fetched, and no real weather file is in the repo: check group L11 builds

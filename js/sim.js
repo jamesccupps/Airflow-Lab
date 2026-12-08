@@ -982,6 +982,10 @@
     // An economizer (s.econ) is the first step of cooling: while the unit is asked to cool and the outdoor air is
     // cool enough (ECON), it opens to more outdoor air, up to all of it, and the coil only does what is left
     // (s.free, W: the cooling the outdoor air did, which the compressor is spared).
+    // A system whose ducts reach other storeys (s.tall, see "ducts between storeys" in scene.js): each storey's
+    // solver holds its share. Supply air that leaves this share at a riser has its temperature written where the
+    // other share reads it (supOut, supIn); return air likewise, with the moisture, smoke and CO2 it carries (retOut,
+    // retIn), which are followed node by node here (tall.W, S, C). A share with no unit (s.far) only passes air on.
     updateDucts() {
       const list = this.ducts;
       if (!list || !list.length) return;
@@ -1013,8 +1017,9 @@
           s.oaFrac = 0; s.oaW = 0; s.free = 0; s.tMixed = NaN; if (s.unit) s.unit.free = 0;
           continue;
         }
-        const H = s.nodeH, M = s.nodeM, Tn = s.nodeT;
+        const H = s.nodeH, M = s.nodeM, Tn = s.nodeT, tall = s.tall || null;
         H.fill(0); M.fill(0);
+        if (tall) { tall.W.fill(0); tall.S.fill(0); tall.C.fill(0); }
         let w = 0, sm = 0, cc = 0, q = 0;
         for (const t of s.retTerms) {
           const cells = t.cells, n = cells.length;
@@ -1023,6 +1028,14 @@
           t.temp = a / n;
           H[t.node] += t.q * t.temp; M[t.node] += t.q;
           w += t.q * b / n; sm += t.q * c2 / n; cc += t.q * d / n; q += t.q;
+          if (tall) { tall.W[t.node] += t.q * b / n; tall.S[t.node] += t.q * c2 / n; tall.C[t.node] += t.q * d / n; }
+        }
+        if (tall) for (const p of tall.retIn) {          // return air arriving from another storey's share
+          if (!(p.q > 1e-9)) continue;
+          const a = p.pub;
+          H[p.node] += p.q * a.t; M[p.node] += p.q;
+          tall.W[p.node] += p.q * a.w; tall.S[p.node] += p.q * a.s; tall.C[p.node] += p.q * a.c;
+          w += p.q * a.w; sm += p.q * a.s; cc += p.q * a.c; q += p.q;
         }
         for (const e of s.retEdges) {          // farthest from the unit first
           if (!(e.q > 1e-9) || !(M[e.down] > 0)) { give(e, 0, s); e.tin = NaN; e.tout = NaN; continue; }
@@ -1030,6 +1043,33 @@
           give(e, rc * e.q * (tin - tout), s);
           e.tin = tin; e.tout = tout; e.ta = ta;
           H[e.up] += e.q * tout; M[e.up] += e.q;
+          if (tall) { const k = e.q / M[e.down]; tall.W[e.up] += k * tall.W[e.down]; tall.S[e.up] += k * tall.S[e.down]; tall.C[e.up] += k * tall.C[e.down]; }
+        }
+        if (tall) for (const p of tall.retOut) {          // return air going on to another storey's share
+          const mp = M[p.node], a = p.pub;
+          if (mp > 0) { a.t = H[p.node] / mp; a.w = tall.W[p.node] / mp; a.s = tall.S[p.node] / mp; a.c = tall.C[p.node] / mp; }
+        }
+        if (s.far) {
+          // its unit is on another storey: the supply air comes in at the risers as that storey's share sent it
+          let a = 0, b = 0;
+          for (const p of tall.supIn) { Tn[p.node] = p.pub.t; a += p.q * p.pub.t; b += p.q; }
+          for (const e of s.supEdges) {          // nearest the unit first
+            const tin = Tn[e.up];
+            if (!(e.q > 1e-9)) { give(e, 0, s); Tn[e.down] = tin; e.tin = NaN; e.tout = NaN; continue; }
+            const ta = around(e), tout = ta + (tin - ta) * e.keep;
+            give(e, rc * e.q * (tin - tout), s);
+            e.tin = tin; e.tout = tout; e.ta = ta;
+            Tn[e.down] = tout;
+          }
+          for (const p of tall.supOut) p.pub.t = Tn[p.node];
+          const mix = tall.mix;
+          for (const t of s.supTerms) {
+            const cells = t.cells, tt = Tn[t.node] + (t.box && t.box.reheat > 0 && t.box.qNow > 1e-9 ? t.box.reheat / (rc * t.box.qNow) : 0);
+            t.temp = tt;
+            for (let k = 0; k < cells.length; k++) { const c = cells[k]; srcT[c] = tt; srcW[c] = mix.w; srcS[c] = mix.s; srcC[c] = mix.c; }
+          }
+          s.tReturn = NaN; s.tSupply = b > 0 ? a / b : NaN; s.wMix = mix.w;
+          continue;
         }
         let h = 0, m = 0;
         for (const r of s.retRoots) { h += H[r]; m += M[r]; }
@@ -1059,6 +1099,7 @@
         s.oaFrac = f; s.oaW = rc * s.Q * f * (this.tout - tMix); s.free = free; s.tMixed = tIn; if (s.unit) s.unit.free = free;
         const tSup = tIn + (out + free + s.fanW) / (rc * s.Q);
         for (const r of s.supRoots) Tn[r] = tSup;
+        if (tall) for (const p of tall.supIn) Tn[p.node] = p.pub.t;      // (supply air that comes back to this storey from another)
         for (const e of s.supEdges) {          // nearest the unit first
           const tin = Tn[e.up];
           if (!(e.q > 1e-9)) { give(e, 0, s); Tn[e.down] = tin; e.tin = NaN; e.tout = NaN; continue; }
@@ -1069,6 +1110,7 @@
         }
         let wm = q > 0 ? w / q : this.humOut, smm = q > 0 ? sm / q : 0, ccm = q > 0 ? cc / q : 0;
         if (f > 0) { wm += f * (this.humOut - wm); smm *= 1 - f; ccm *= 1 - f; }      // (CO2 is counted above outdoors: outdoor air brings none)
+        if (tall) { for (const p of tall.supOut) p.pub.t = Tn[p.node]; tall.mix.w = wm; tall.mix.s = smm; tall.mix.c = ccm; }
         for (const t of s.supTerms) {
           // (behind a VAV box with reheat: its coil warms the air the box passes)
           const cells = t.cells, tt = Tn[t.node] + (t.box && t.box.reheat > 0 && t.box.qNow > 1e-9 ? t.box.reheat / (rc * t.box.qNow) : 0);

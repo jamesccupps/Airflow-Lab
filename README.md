@@ -43,7 +43,14 @@ draw is sent anywhere.
   crawl space under the offices. And a ceiling height of its own: a high bay
   beside offices. A building can have several storeys, each drawn as its own
   plan: **+ Storey** puts one on top, beginning with the outside walls of
-  the storey under it, and the Loads window adds them all up. In feet and
+  the storey under it, and the Loads window adds them all up. Every storey's
+  air runs, whichever one is shown. **Stairs or an open well** (under Between
+  storeys) join two storeys: in the cold the building draws outdoor air in
+  low down, sends it up the stairs and lets it out high up, and smoke and
+  warmth go up with it. A **duct riser** carries a duct through a floor, so
+  one air handler serves registers upstairs and down; the air it sends up
+  comes back down the stairs, or, with no stairs, is pushed out through the
+  upper storey's cracks while the lower storey draws as much in. In feet and
   inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
   and paste them, into another layout too.
@@ -267,7 +274,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-671 checks run on every change (`npm test`), among them the energy books of a
+743 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -338,11 +345,14 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **A fan in flat air** is counted over the whole height of the room, so a
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.
-- **Storeys keep their air to themselves.** The air that moves is the air of
-  the storey shown: none passes between storeys (no stairwells or open
-  wells), and a duct does not run from one storey to another. The storeys
-  are taken to be at the same temperature. One roof shape over the whole
-  building.
+- **Between storeys, air passes through stairs, open wells and duct
+  risers only.** No heat passes through the floor between two storeys. The
+  storey shown can have 3D air; the others run as flat air beside it, and
+  two storeys run at about half the pace of one. A duct system that reaches
+  two storeys hands its air from one storey's model to the other's a step
+  late (a twentieth of a second, or one long step when fast-forwarding).
+  The loads report takes the storeys to be at the same temperature. One
+  roof shape over the whole building.
 
 It is a tool for learning and exploring. Verify independently before sizing
 equipment or changing a real building. The [roadmap](ROADMAP.md) lists what is

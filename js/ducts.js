@@ -126,22 +126,35 @@
 
   // The network of a layout: nodes where duct ends meet, edges between them, and for every air
   // handler with ducts on it a supply tree and a return tree.
-  function build(scene) {
-    const ducts = Array.isArray(scene.ducts) ? scene.ducts : [];
+  //
+  // A building of several storeys whose ducts pass from one storey to another (a riser) is given as
+  // tall: { here, floor, storeys: [{ ducts, devices, z, depth }] } (here: the storey this network is
+  // for; floor: how thick the floor between two storeys is; z: how high a storey's floor is). Every
+  // storey's ducts are then one network: a node, a run, a register and a unit each know their storey
+  // (`st`) and whether that is this one (`here`). A riser stands on the storey whose floor it passes
+  // through: it joins the duct end on it there to the duct end under it on the storey below, and
+  // the run between them (up through that storey, to its ceiling) is the upper storey's. A system
+  // that reaches more than one storey is `tall`; one whose unit is on this storey is `home`; one
+  // with nothing on this storey is `away` and is left out of `systems` (all of them are in `all`).
+  // byDev and byDuct hold what is on this storey only (the ids of two storeys are not kept apart).
+  function build(scene, tall) {
+    const here = tall ? tall.here : 0;
+    const levels = tall ? tall.storeys : [{ ducts: Array.isArray(scene.ducts) ? scene.ducts : [], devices: scene.devices, z: 0, depth: 0 }];
     const tol = 0.6 * scene.dx;
     const nodes = [], edges = [], warnings = [];
-    const nodeAt = (x, y) => {
-      for (const n of nodes) if (Math.hypot(n.x - x, n.y - y) < tol) return n;
-      const n = { i: nodes.length, x, y, edges: [], dev: null, port: '', seen: false, parent: null, kids: [], term: null, p: 0, g: 0, dq: 0 };
+    const nodeAt = (x, y, st) => {
+      for (const n of nodes) if (n.st === st && Math.hypot(n.x - x, n.y - y) < tol) return n;
+      const n = { i: nodes.length, x, y, st, z: levels[st].z + levels[st].depth, edges: [], dev: null, port: '', seen: false, parent: null, kids: [], term: null, p: 0, g: 0, dq: 0 };
       nodes.push(n); return n;
     };
-    for (const d of ducts) { nodeAt(d.x1, d.y1); nodeAt(d.x2, d.y2); }
+    levels.forEach((lv, st) => { for (const d of lv.ducts) { nodeAt(d.x1, d.y1, st); nodeAt(d.x2, d.y2, st); } });
     // a duct is cut wherever another duct's end lands on it (a tee)
-    for (const d of ducts) {
+    for (let st = 0; st < levels.length; st++) for (const d of levels[st].ducts) {
       const ex = d.x2 - d.x1, ey = d.y2 - d.y1, L = Math.hypot(ex, ey);
       if (L < tol) continue;
       const on = [];
       for (const n of nodes) {
+        if (n.st !== st) continue;
         const t = ((n.x - d.x1) * ex + (n.y - d.y1) * ey) / (L * L);
         if (t < -tol / L || t > 1 + tol / L) continue;
         const tc = Math.max(0, Math.min(1, t));
@@ -152,15 +165,31 @@
       for (let k = 1; k < on.length; k++) {
         const a = on[k - 1], b = on[k];
         if (a.n === b.n) continue;
-        const e = { i: edges.length, a: a.n, b: b.n, duct: d, len: (b.t - a.t) * L, first, tree: null, bad: '', up: null, down: null, D: 0, K: 0, R: 0, Ri: 0, Q: 0, dq: 0, shut: false };
+        const e = { i: edges.length, a: a.n, b: b.n, duct: d, len: (b.t - a.t) * L, first, st, here: st === here, riser: null, tree: null, bad: '', up: null, down: null, D: 0, K: 0, R: 0, Ri: 0, Q: 0, dq: 0, shut: false };
         first = false;
         edges.push(e); a.n.edges.push(e); b.n.edges.push(e);
       }
     }
+    // risers: each joins the duct end on it to the duct end under it, on the storey below
+    const risers = [];
+    for (let st = 1; st < levels.length; st++) for (const r of levels[st].devices) {
+      if (r.kind !== 'riser' || r.on === false) continue;
+      const pick = (s) => {
+        let best = null, bd = Infinity;
+        for (const n of nodes) { if (n.st !== s || inDevice(r, n.x, n.y, tol) == null) continue; const q = Math.hypot(n.x - r.x, n.y - r.y); if (q < bd) { bd = q; best = n; } }
+        return best;
+      };
+      const up = pick(st), lo = pick(st - 1), info = { riser: true, dev: r, st, here: st === here, edge: null, up: !!up, lo: !!lo };
+      risers.push(info);
+      if (!up || !lo) { if (up || lo) warnings.push('A riser has a duct on one storey only. Draw a duct to the same spot on the storey ' + (up ? 'below' : 'above') + ' it too.'); continue; }
+      const duct = { id: 'riser' + st + ':' + r.id, size: r.size > 0 ? r.size : 0, kind: 'metal', ins: r.ins || 'r6', damper: 100, where: '', riser: true };
+      const e = { i: edges.length, a: lo, b: up, duct, len: levels[st].depth + (tall.floor || 0), first: true, st, here: st === here, riser: r, tree: null, bad: '', up: null, down: null, D: 0, K: 0, R: 0, Ri: 0, Q: 0, dq: 0, shut: false };
+      edges.push(e); lo.edges.push(e); up.edges.push(e); info.edge = e;
+    }
     // which device each node sits on
     const taken = new Set();
     for (const n of nodes) {
-      for (const dev of scene.devices) {
+      for (const dev of levels[n.st].devices) {
         if (dev.kind !== 'ahu' && dev.kind !== 'register') continue;
         const lx = inDevice(dev, n.x, n.y, tol);
         if (lx == null) continue;
@@ -169,8 +198,8 @@
       }
     }
     const systems = [], byDev = new Map(), byDuct = new Map();
-    const virtual = (unit) => ({ i: -1, x: unit.x, y: unit.y, edges: [], dev: unit, port: '', seen: true, parent: null, kids: [], term: null, p: 0, g: 0, dq: 0, virtual: true });
-    const grow = (unit, side) => {
+    const virtual = (unit, st) => ({ i: -1, x: unit.x, y: unit.y, st, z: levels[st].z + levels[st].depth, edges: [], dev: unit, port: '', seen: true, parent: null, kids: [], term: null, p: 0, g: 0, dq: 0, virtual: true });
+    const grow = (unit, side, ust) => {
       const roots = nodes.filter((n) => n.dev === unit && n.port === side);
       const tree = { side, roots, edges: [], terms: [], nodes: roots.slice(), ducted: roots.length > 0, R: Infinity };
       for (const r of roots) r.seen = true;
@@ -192,43 +221,48 @@
         }
       }
       for (const n of tree.nodes) {
-        if (n.dev && n.dev.kind === 'register') n.term = { node: n, dev: n.dev, open: n.dev.on !== false, own: false, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
-        else if (n.parent && !n.kids.length) n.term = { node: n, dev: null, open: true, own: false, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
-        if (n.term) { tree.terms.push(n.term); if (n.dev) byDev.set(n.dev.id, n.term); }
+        if (n.dev && n.dev.kind === 'register') n.term = { node: n, dev: n.dev, st: n.st, here: n.st === here, open: n.dev.on !== false, own: false, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
+        else if (n.parent && !n.kids.length) n.term = { node: n, dev: null, st: n.st, here: n.st === here, open: true, own: false, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
+        if (n.term) { tree.terms.push(n.term); if (n.dev && n.st === here) byDev.set(n.dev.id, n.term); }
       }
       if (!tree.ducted) {
         // no ducts on this side: the unit itself blows into, or draws from, the room it stands in
-        const v = virtual(unit);
-        v.term = { node: v, dev: unit, open: true, own: true, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
+        const v = virtual(unit, ust);
+        v.term = { node: v, dev: unit, st: ust, here: ust === here, open: true, own: true, cells: null, Q: 0, R: Infinity, design: 0, face: MIN_FACE, tree };
         tree.roots = [v]; tree.nodes = [v]; tree.terms = [v.term];
       }
       return tree;
     };
-    for (const unit of scene.devices) {
+    for (let st = 0; st < levels.length; st++) for (const unit of levels[st].devices) {
       if (unit.kind !== 'ahu') continue;
       if (!nodes.some((n) => n.dev === unit)) continue;
-      const sys = { unit, sup: grow(unit, 'S'), ret: grow(unit, 'R'), rt: null, Q: 0, esp: 0, dpSupply: 0, dpReturn: 0, dpFilter: 0, fanW: 0, speed: 0, Qr: unit.thru, capH: 0, capC: 0, iters: 0 };
+      const sys = { unit, st, home: st === here, tall: false, away: false, sup: grow(unit, 'S', st), ret: grow(unit, 'R', st), rt: null, Q: 0, esp: 0, dpSupply: 0, dpReturn: 0, dpFilter: 0, fanW: 0, speed: 0, Qr: unit.thru, capH: 0, capC: 0, iters: 0 };
       sys.sup.sys = sys; sys.ret.sys = sys;
-      systems.push(sys); byDev.set(unit.id, sys);
+      // (which storeys it reaches)
+      const reach = new Set([st]);
+      for (const tree of [sys.sup, sys.ret]) for (const n of tree.nodes) reach.add(n.st);
+      sys.tall = reach.size > 1; sys.away = !reach.has(here);
+      systems.push(sys); if (sys.home) byDev.set(unit.id, sys);
     }
-    for (const e of edges) { if (!byDuct.has(e.duct.id)) byDuct.set(e.duct.id, []); byDuct.get(e.duct.id).push(e); }
+    for (const e of edges) { if (!e.here || e.riser) continue; if (!byDuct.has(e.duct.id)) byDuct.set(e.duct.id, []); byDuct.get(e.duct.id).push(e); }
+    for (const r of risers) if (r.here) byDev.set(r.dev.id, r);
     // VAV boxes: each sits on the supply run nearest to it (within reach) and governs the air that run carries
     for (const sys of systems) sys.boxes = [];
-    for (const dev of scene.devices) {
+    for (let st = 0; st < levels.length; st++) for (const dev of levels[st].devices) {
       if (dev.kind !== 'vav' || dev.on === false) continue;
       let best = null, bd = Math.max(0.5, 2.5 * scene.dx);
       for (const e of edges) {
-        if (!e.tree || e.tree.side !== 'S' || e.box) continue;
+        if (!e.tree || e.tree.side !== 'S' || e.box || e.st !== st || e.riser) continue;
         const ex = e.b.x - e.a.x, ey = e.b.y - e.a.y, L2 = ex * ex + ey * ey;
         const t = L2 > 0 ? Math.max(0, Math.min(1, ((dev.x - e.a.x) * ex + (dev.y - e.a.y) * ey) / L2)) : 0;
         const q = Math.hypot(dev.x - (e.a.x + t * ex), dev.y - (e.a.y + t * ey));
         if (q < bd) { bd = q; best = e; }
       }
       if (!best) continue;
-      const box = { box: true, dev, edge: best, sys: best.tree.sys, target: 0, Q: 0, short: false };
-      best.box = box; best.tree.sys.boxes.push(box); byDev.set(dev.id, box);
+      const box = { box: true, dev, st, here: st === here, edge: best, sys: best.tree.sys, target: 0, Q: 0, short: false };
+      best.box = box; best.tree.sys.boxes.push(box); if (box.here) byDev.set(dev.id, box);
     }
-    return { nodes, edges, systems, byDev, byDuct, warnings: Array.from(new Set(warnings)), tol };
+    return { nodes, edges, systems: tall ? systems.filter((s) => !s.away) : systems, all: systems, risers, byDev, byDuct, warnings: Array.from(new Set(warnings)), tol, here, tall: null };
   }
 
   const roughOf = (duct) => (DUCT_KINDS[duct.kind] || DUCT_KINDS.metal).rough;
@@ -266,7 +300,9 @@
         if (!e.up.parent) k += tree.side === 'S' ? K.leavePlenum : K.enterPlenum;
         else {
           const p = e.up.parent, ax = p.down.x - p.up.x, ay = p.down.y - p.up.y, bx = e.down.x - e.up.x, by = e.down.y - e.up.y;
-          const cos = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
+          // (a riser goes up or down: the bend into it and out of it)
+          const az = p.riser ? p.down.z - p.up.z : 0, bz = e.riser ? e.down.z - e.up.z : 0;
+          const cos = az || bz ? (ax * bx + ay * by + az * bz) / (Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz) || 1) : (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
           const deg = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
           const ways = e.up.kids.length + (e.up.term && e.up.term.open ? 1 : 0);
           if (ways > 1) k += K.teeThrough + (K.teeBranch - K.teeThrough) * Math.min(deg, 90) / 90;

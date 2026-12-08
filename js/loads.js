@@ -330,10 +330,12 @@
   // The storeys of the building as the leaks see them: each storey's cracks by its own volume, its own fans, and (the
   // lowest) the air that comes up through its floor. One entry for a building of one storey.
   function levelsOf(rooms, scene, sim, leak) {
+    // (what the fans and ducts push through the cracks: storeys joined by stairs share it, S.fanLeak)
+    const fanQ = rooms.levels && rooms.levels.length > 1 ? S.fanLeak(scene, sim) : null;
     return (rooms.levels || [{ k: 0, sim, depth: scene.depth }]).map((e) => {
       const mine = rooms.filter((r) => (r.storey || 0) === e.k);
       const volume = mine.reduce((a, r) => a + r.volume, 0), outside = mine.reduce((a, r) => a + r.outside, 0);
-      const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? e.sim.mechLeak || 0 : 0;
+      const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? (fanQ ? fanQ[e.k] : e.sim.mechLeak || 0) : 0;
       // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
       // (one figure for the storey, as in the moving air: where the rooms stand over different things, each by its floor area)
       const under = S.floorAir(mine.map((r) => r.floor), mine.map((r) => r.area));
@@ -355,11 +357,17 @@
     // people, lights and plugs by the floor area: shared out the same way, on top of what is drawn (or in its place);
     // a room with a use of its own has that use's figures, and that use's ventilation air
     const ins = inside(rooms, D), vent = ventilation(rooms, D, sim, ins);
+    const stack = {};      // (heat, cool: m3/s of net outdoor air in for each storey, where wells join storeys)
     const one = (season) => {
       const heating = season === 'heat', d = D[season], dT = heating ? d.tin - d.tout : d.tout - d.tin;      // K, the way the heat flows
       const hi = FILM_STILL, ho = FILM_STILL + FILM_PER_SPEED * d.wind, U = (r) => 1 / (1 / hi + r + 1 / ho);
       // m3/s of outdoor air through the cracks of each storey
-      const flows = lv.map((e) => { const natural = S.leakFlow(e.ela, dT, d.wind, lv.length); return Math.sqrt(natural * natural + e.fans * e.fans); });
+      // (storeys joined by stairs or an open well stand as one column: it moves the leak air between them, see S.joinStoreys.
+      // A storey the column gives N of net air in takes in its natural flow + N/2; the building's total stays.)
+      const naturals = lv.map((e) => S.leakFlow(e.ela, dT, d.wind, lv.length));
+      const shift = lv.length > 1 ? S.stackShift(scene, sim, d.tin, d.tout, lv.map((e, j) => naturals[lv.findIndex((x) => x.k === j)] || 0)) : null;
+      const flows = lv.map((e, j) => { const natural = Math.max(0, naturals[j] + (shift ? shift[e.k] / 2 : 0)); return Math.sqrt(natural * natural + e.fans * e.fans); });
+      if (shift && shift.some((x) => Math.abs(x) > 1e-9)) stack[season] = lv.map((e) => shift[e.k]);
       // the sun, summer only: its strength on an upright face that looks toward (ox, oy)
       const a = (S.COMPASS[d.sunFrom] || 0) * Math.PI / 180, e = (d.sunHeight || 0) * Math.PI / 180, lx = -Math.sin(a), ly = Math.cos(a);
       const sunOn = (ox, oy) => (heating || !(d.sun > 0) ? 0 : d.sun * Math.cos(e) * Math.max(0, -(lx * ox + ly * oy)));
@@ -403,7 +411,9 @@
     });
     if (!plan) notes.push('This layout is a side view: the sums are for a building drawn from above.');
     if (!rooms.length) notes.push('There are no closed rooms yet. Draw walls all the way round.');
-    if (lv.length > 1) notes.push('The building has ' + lv.length + ' storeys, and every one is in these sums. The storeys are taken to be at the same temperature: nothing passes through the floors between them, and no air moves from one storey to another.');
+    if (lv.length > 1) notes.push('The building has ' + lv.length + ' storeys, and every one is in these sums. The storeys are taken to be at the same temperature, and nothing passes through the floors between them.'
+      + (stack.heat || stack.cool ? ' Stairs or an open well join storeys into one tall column of air: in winter the cold outside draws the leak air in on the lower storeys and lets it out on the upper ones, and in summer the other way round. The building leaks as much as before; the storey where the air comes in carries more of that load.'
+        : ' No stairs or open well join them, so each storey trades its own leak air with outdoors.'));
     if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
     if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
     if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
@@ -411,7 +421,7 @@
     if (rooms.some((rm) => uCeilOf(rm) > 0) && scene.roof && scene.roof.kind && scene.roof.kind !== 'none') notes.push('The attic is taken to be as cold as outdoors in winter and no hotter than outdoors in summer: the sun on the roof is not in these sums.');
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
-      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent, inside: ins,
+      canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent, inside: ins, stack,
       // (storeys: each storey's name, floor area and loads, from the bottom up; one entry for a building of one storey)
       storeys: lv.map((e) => { const mine = out.filter((r) => r.storey === e.k); return { k: e.k, name: e.name, area: e.area, rooms: mine.length, heat: mine.reduce((a, r) => a + r.heat.total, 0), cool: mine.reduce((a, r) => a + r.cool.total, 0), latent: mine.reduce((a, r) => a + r.cool.latent, 0) }; }),
       supplyHeat: DEFAULTS.supplyHeat, supplyCool: DEFAULTS.supplyCool,
@@ -432,6 +442,9 @@
     // the leaks, storey by storey (levelsOf); ela, fans, viaFloor: the building's, or the one storey's
     const lv = levelsOf(rooms, scene, sim, leak), one = lv.length === 1, under = lv[0].under;
     const ela = one ? lv[0].ela : lv.reduce((a, e) => a + e.ela, 0);
+    // storeys joined by wells (S.stackShift): what the column moves on the winter design day with no clip, storey by
+    // storey; shellLoss carries it to another temperature difference by the cracks' own law
+    const stackRef = one ? null : S.stackShift(scene, sim, D.heat.tin, D.heat.tout, lv.map(() => Infinity));
     const faces = [], units = [];
     // by the floor area: kept apart from what is drawn, since the year's sum runs them by the hours the building is occupied
     const ins = inside(rooms, D);
@@ -451,7 +464,7 @@
       design: D, faces, still: rooms.reduce((a, rm) => a + uCeilOf(rm) * rm.ceilArea + floorOf(rm), 0), ela, fans: one ? lv[0].fans : Math.sqrt(lv.reduce((a, e) => a + e.fans * e.fans, 0)),
       // (the damp ground's air is the lowest storey's: its share of all the leak air goes by that storey's part of the cracks)
       viaFloor: lv[0].viaFloor, ground: under && env.ground === 'damp' ? { share: under.air * (one || !(ela > 0) ? 1 : lv[0].ela / ela), t: env.tground == null ? 10 : env.tground } : null,
-      levels: lv.map((e) => ({ ela: e.ela, fans: e.fans, viaFloor: e.viaFloor })), storeys: lv.length,
+      levels: lv.map((e, j) => ({ ela: e.ela, fans: e.fans, viaFloor: e.viaFloor, stack: stackRef ? stackRef[e.k] : 0 })), storeys: lv.length, stackAt: Math.abs(D.heat.tin - D.heat.tout),
       vent: ventilation(rooms, D, sim, ins), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
       byArea: { people: ins.people, water: ins.water, lights: ins.lights, plugs: ins.plugs }, inside: ins,
     };
@@ -464,7 +477,16 @@
     let ua = sh.still;
     for (const f of sh.faces) ua += f.area / (1 / FILM_STILL + f.r + 1 / ho);
     let q = 0, leaks = 0;      // (storey by storey: each has its own cracks and fans, and the lowest the air that comes up through its floor)
-    for (const e of sh.levels || [{ ela: sh.ela, fans: sh.fans, viaFloor: sh.viaFloor }]) { const natural = S.leakFlow(e.ela, dT, wind, sh.storeys), f = Math.sqrt(natural * natural + e.fans * e.fans); q += f; leaks += AIR.rhoCp * f * e.viaFloor; }
+    const levels = sh.levels || [{ ela: sh.ela, fans: sh.fans, viaFloor: sh.viaFloor }], naturals = levels.map((e) => S.leakFlow(e.ela, dT, wind, sh.storeys));
+    // (storeys joined by wells: the column's air at this temperature difference, held so that no storey's one-way air is more than twice its natural flow)
+    let stack = null;
+    if (sh.stackAt > 0 && dT !== 0 && levels.some((e) => e.stack)) {
+      const k = Math.sign(dT) * Math.pow(Math.abs(dT) / sh.stackAt, 0.65);
+      let f = 1;
+      levels.forEach((e, j) => { const N = Math.abs(e.stack * k); if (N > 2 * naturals[j]) f = Math.min(f, 2 * naturals[j] / N); });
+      stack = levels.map((e) => e.stack * k * f);
+    }
+    levels.forEach((e, j) => { const natural = Math.max(0, naturals[j] + (stack ? stack[j] / 2 : 0)), f = Math.sqrt(natural * natural + e.fans * e.fans); q += f; leaks += AIR.rhoCp * f * e.viaFloor; });
     const vent = AIR.rhoCp * sh.vent.flow * (1 - sh.vent.keepHeat) * (ventShare == null ? 1 : ventShare);
     return { ua, leakFlow: q, leaks, vent, total: ua + leaks + vent };
   }

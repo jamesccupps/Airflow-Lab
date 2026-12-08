@@ -70,7 +70,7 @@
   // People and the things that only give off heat are part of the loads, not equipment: they are drawn faintly
   // and listed by room. A sensor belongs to the model, not to the building. Everything else is equipment.
   const isGain = (d) => d.kind === 'person' || (d.kind === 'appliance' && d.as !== 'aircurtain') || d.kind === 'smoke' || (d.kind === 'rack' && !d.tstat);
-  const isEquipment = (d) => d.kind !== 'sensor' && !isGain(d);
+  const isEquipment = (d) => d.kind !== 'sensor' && d.kind !== 'well' && d.kind !== 'riser' && !isGain(d);
   // The letters a tag starts with, by what the thing is; the schedule lists them in ORDER.
   const PREFIX = { rtu: 'RTU', ahu: 'AHU', heatpump: 'HP', makeupair: 'MAU', unitheater: 'UH', rack: 'UH', heater: 'H', radiator: 'RAD', baseboard: 'BB', hwbaseboard: 'BB', spaceheater: 'SH', radiant: 'RF',
     stove: 'WS', fireplace: 'FP', cooler: 'AC', windowac: 'AC', supply: 'SA', exhaust: 'EF', bathfan: 'EF', roofexhaust: 'EF', hood: 'KH', housefan: 'WHF', dryer: 'DR', fan: 'F', windowfan: 'F', wallfan: 'TF',
@@ -330,6 +330,12 @@
         continue;
       }
       const g = [`${t} class="eq" data-id="${esc(d.id)}">`], box = `x="${n2(-w / 2)}" y="${n2(-h / 2)}" width="${n2(w)}" height="${n2(h)}"`;
+      if (d.kind === 'well') {
+        // stairs or an open well: its outline, and treads across its length
+        const long = Math.max(w, h), alongX = w >= h, steps = Math.max(2, Math.min(16, Math.round(Math.max(d.w, d.h) / 0.28))), gl = [`${t} class="eq infloor" data-id="${esc(d.id)}"><rect ${box}/>`];
+        for (let i = 1; i < steps; i++) { const q = -long / 2 + long * i / steps; gl.push(alongX ? line(q, -h / 2, q, h / 2) : line(-w / 2, q, w / 2, q)); }
+        L.floor.push(gl.join('') + '</g>'); continue;
+      }
       if (d.kind === 'radiant') { L.floor.push(`${t} class="eq infloor" data-id="${esc(d.id)}"><rect ${box}/></g>`); continue; }      // (tubing in the floor: a dashed outline under everything)
       if (d.kind === 'ceilfan') {
         const r = Math.max(w, h) / 2;

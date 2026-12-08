@@ -44,6 +44,7 @@
     s3.bc = { xm: b2.l, xp: b2.r, ym: b2.t, yp: b2.b, uxm: b2.ul, uxp: b2.ur, vym: b2.vt, vyp: b2.vb };
     s3.tout = sim2.tout; s3.humOut = sim2.humOut;
     s3.clearFaces(); s3.clearSources();
+    s3.join = null;      // (what S.joinStoreys added went with the sources)
 
     // ---- walls: the faces their centre lines cut, seen from above --------------------------
     const NU = nx + 1, wu = new Int16Array(NU * ny).fill(-1), su = new Float32Array(NU * ny);
@@ -549,7 +550,7 @@
     };
     s3.warmed = [];
     const blown = [], airFlows = []; // the faces each fan and outlet holds, and the air each fan adds or takes, by device: for the pressures (S.settleAir)
-    const net = Ducts.build(scene);
+    const net = S.ductsOf(scene, sim2);      // (with the ducts of the other storeys, where risers join them)
     const prevOut = new Map((s3.units || []).map((u) => [u.id, u]));
     const units = [], hunits = [];
     let totalPower = 0;
@@ -659,8 +660,9 @@
         return Int32Array.from(seen);
       };
       for (const sys of net.systems) {
-        const d = sys.unit, own = cellsOf(d);
+        const d = sys.unit, own = sys.home ? cellsOf(d) : [];      // (not home: a unit on another storey, whose ducts come to this one)
         for (const tree of [sys.sup, sys.ret]) for (const t of tree.terms) {
+          if (!t.here) continue;      // (a register on another storey: S.tallFar)
           if (t.own) t.cells = own;
           else if (t.dev) {
             // a register or grille is in the ceiling unless it has been put at a height of its own
@@ -670,7 +672,8 @@
           else { const c = s3.cellAt(t.node.x, t.node.y, (stepped ? depthAt(t.node.x, t.node.y) : depth) - 0.5 * h); t.cells = c >= 0 ? [c] : []; }
           if (!t.cells.length) t.open = false;
         }
-        S.boxTargets(sys, s3.units);
+        S.tallFar(net, sys);
+        S.boxTargets(sys, s3.units, net);
         Ducts.solve(sys);
         const index = new Map(), at = (nd) => { let k = index.get(nd); if (k == null) { k = index.size; index.set(nd, k); } return k; };
         const run = (e) => {
@@ -680,11 +683,11 @@
           e.rt = r; return r;
         };
         const term = (t) => { const r = { node: at(t.node), q: t.Q, cells: Int32Array.from(t.cells), temp: NaN }; t.rt = r; return r; };
-        const supEdges = sys.sup.edges.map(run), retEdges = sys.ret.edges.map(run).reverse();
-        const supTerms = sys.sup.terms.filter((t) => t.Q > 0).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0).map(term);
+        const supEdges = sys.sup.edges.filter((e) => e.here).map(run), retEdges = sys.ret.edges.filter((e) => e.here).map(run).reverse();
+        const supTerms = sys.sup.terms.filter((t) => t.Q > 0 && t.here).map(term), retTerms = sys.ret.terms.filter((t) => t.Q > 0 && t.here).map(term);
         const boxes = S.boxUnits(sys, s3.units, roomOf, s3.rooms, cellVol);
         for (const t of sys.sup.terms) {
-          if (!(t.Q > 0)) continue;
+          if (!(t.Q > 0) || !t.here) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) { s3.src[c] += t.Q / vol; s3.srcT[c] = scene.env.tinit; s3.srcW[c] = s3.humOut; }
           if (t.own) { const a = d.angle * Math.PI / 180, sp = Math.min(d.jet || 3.5, Math.sqrt(t.Q * (d.jet || 3.5) / ((coarse ? Math.max(d.h, h) : d.h) * Math.max(h, S.deviceSpan('ahu', depthOf(d))[1])))); blow(t.cells, sp * Math.cos(a), sp * Math.sin(a)); }
@@ -700,9 +703,17 @@
           }
         }
         for (const t of sys.ret.terms) {
-          if (!(t.Q > 0)) continue;
+          if (!(t.Q > 0) || !t.here) continue;
           const vol = t.cells.length * cellVol;
           for (const c of t.cells) s3.src[c] -= t.Q / vol;
+        }
+        const tall = S.tallPart(net, sys, at);
+        if (!sys.home) {
+          // its unit is on another storey: this storey's share of its ducts
+          runtime.push(S.farShare(sys, tall, { supEdges, retEdges, supTerms, retTerms, boxes, nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size) }));
+          sys.rt = runtime[runtime.length - 1]; S.tallSize(tall, index.size);
+          for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
+          continue;
         }
         const hp = S.heatPumpSpec(d), gas = S.burnsGas(d), mostH = S.heatMost(hp, gas, s3.tout), mostC = S.heatPumpMost(hp, false, s3.tout);
         const capH = Math.min(mostH, sys.capH), capC = Math.min(mostC, sys.capC), old = prevOut.get(d.id);
@@ -717,6 +728,7 @@
         let cellsServed = 0;
         for (const r of served) cellsServed += s3.rooms[r].length;
         u.heatCap = AIR.rhoCp * (cellsServed || own.length || 1) * cellVol;
+        if (tall) u.heatCap = AIR.rhoCp * (cellsServed * cellVol + S.tallFarAir(net, sys)) || u.heatCap;      // (with the rooms it serves on other storeys)
         u.served = Array.from(served);
         u.sat = S.supplySetting(sys);
         units.push(u);
@@ -726,11 +738,13 @@
           supRoots: sys.sup.roots.map(at), retRoots: sys.ret.roots.map(at),
           nodeH: new Float64Array(index.size), nodeM: new Float64Array(index.size), nodeT: new Float64Array(index.size),
           tReturn: NaN, tSupply: NaN, lossIn: 0, lossOut: 0, wMix: 0,
-          oa: S.outdoorShare(d), econ: S.econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN,
+          oa: S.outdoorShare(d), econ: S.econOf(d), dcv: d.dcv > 0 ? d.dcv : 0, sat: u.sat, boxes, oaFrac: 0, oaW: 0, free: 0, tMixed: NaN, tall,
         });
-        sys.rt = runtime[runtime.length - 1];
+        sys.rt = runtime[runtime.length - 1]; S.tallSize(tall, index.size);
+        if (tall && !sensor && !retTerms.length) u.viaReturn = sys.rt;      // (all its return air comes from other storeys: it reads the air as it arrives)
         for (const b of boxes) { b.rt = sys.rt; units.push(b); totalPower += b.reheat; }
       }
+      S.tallTell(net, sim2);
       s3.ducts = runtime; s3.ductNet = net;
     }
     // for the thermostats' fast-forward rule: how fast the air each one looks after hands heat to the floors' stores, and what it has learned so far
@@ -976,5 +990,14 @@
       tempFloor: lay[0], tempCeil: lay[top - 1], layers: lay, sideLoss: 0 });
   }
 
-  return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3 };
+  // 3D air as S.joinStoreys wants it (its opts.view, for the storey whose air this is): the cells of a well are the
+  // lowest cells of the columns it stands on (a hole in this storey's floor) or the highest ones under the ceiling
+  // (a hole in the floor of the storey above).
+  function view3(s3) {
+    const { nx, ny, sz, f, h } = s3, n2x = nx * f;
+    const cols = (cells) => { const seen = new Set(); for (const c of cells) { const i = Math.min(nx - 1, ((c % n2x) / f) | 0), j = Math.min(ny - 1, (((c / n2x) | 0) / f) | 0); seen.add(i + nx * j); } return [...seen]; };
+    const top = (q) => (s3.colLevels && s3.colLevels[q] > 0 ? s3.colLevels[q] : s3.nzR) - 1;
+    return { o: s3, vol: h * h * h, floor: (cells) => cols(cells).filter((q) => s3.roomOf[q] >= 0), ceil: (cells) => cols(cells).map((q) => q + sz * top(q)).filter((c) => s3.roomOf[c] >= 0) };
+  }
+  return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3, view3 };
 });

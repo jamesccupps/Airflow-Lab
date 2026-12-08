@@ -124,6 +124,11 @@
         const side = d.kind === 'ahu' ? (lx >= 0 ? 'S' : 'R') : 'T', pt = S.Ducts.portPoint(d, side);
         return { x: r4(pt.x), y: r4(pt.y), magnet: side === 'S' ? 'supply' : side === 'R' ? 'return' : 'register', dev: d };
       }
+      // a riser of this storey, or the foot of one that comes down from the storey above
+      for (const r of S.risersHere(scene)) {
+        if (r.dev === skipDev || S.Ducts.inDevice(r.dev, p.x, p.y, pad) == null) continue;
+        return { x: r4(r.dev.x), y: r4(r.dev.y), magnet: r.above ? 'riserUp' : 'riser', dev: r.dev };
+      }
       let best = null, bd = 10 / sc;
       for (const k of scene.ducts || []) {
         if (skip.includes(k)) continue;
@@ -165,6 +170,7 @@
     freeEnd(x, y, own) {
       const scene = this.scene, tol = 0.6 * scene.dx;
       for (const d of scene.devices) if ((d.kind === 'ahu' || d.kind === 'register') && S.Ducts.inDevice(d, x, y, tol) != null) return false;
+      for (const r of S.risersHere(scene)) if (S.Ducts.inDevice(r.dev, x, y, tol) != null) return false;
       for (const k of scene.ducts) {
         if (k === own) continue;
         if (S.projectOnDuct(k, x, y).d < tol) return false;
@@ -247,12 +253,12 @@
         // one of several picked things: they all move together, by the same whole steps (a plain click picks just this one)
         const moving = new Set(many.filter((x) => x.type === 'duct').map((x) => x.obj));
         this.drag.group = many.map((x) => ({ type: x.type, obj: x.obj, orig: Object.assign({}, x.obj),
-          ends: x.type === 'device' && (x.obj.kind === 'ahu' || x.obj.kind === 'register') ? S.ductEndsOn(scene, x.obj).filter((en) => !moving.has(en.duct)).map((en) => ({ en, x: en.x, y: en.y })) : [] }));
+          ends: x.type === 'device' && (x.obj.kind === 'ahu' || x.obj.kind === 'register' || x.obj.kind === 'riser') ? S.ductEndsOn(scene, x.obj).filter((en) => !moving.has(en.duct)).map((en) => ({ en, x: en.x, y: en.y })) : [] }));
         this.drag.ref = { type, id: obj.id };
         return;
       }
       // duct ends on a unit or register go where it goes; the neighbours of a duct stay joined to it
-      if (type === 'device' && (obj.kind === 'ahu' || obj.kind === 'register')) this.drag.ends = S.ductEndsOn(scene, obj);
+      if (type === 'device' && (obj.kind === 'ahu' || obj.kind === 'register' || obj.kind === 'riser')) this.drag.ends = S.ductEndsOn(scene, obj);
       else if (type === 'duct') this.drag.ends = S.ductEndsAt(scene, obj.x1, obj.y1, obj).concat(S.ductEndsAt(scene, obj.x2, obj.y2, obj));
     }
     beginTurn(d) {
