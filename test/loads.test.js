@@ -2736,7 +2736,7 @@ console.log('L26. the example of a house on two storeys');
 
   // --- what the note says happens
   const base = run(scene, sim, 10), warm = Math.min(base['Bedroom 1'], base['Bedroom 2']) - base['Living room'], warmest = Math.max(base['Bedroom 1'], base['Bedroom 2'], base.Landing) - base['Living room'];
-  check('as built, after ten hours: the living room is at its setting and the bedrooms are 2 to 3 F warmer', near(base['Living room'], 21.111, 0.01) && warm > 1.8 / 1.8 && warmest < 3.2 / 1.8 && sim.units[0].out < 5275 && sim.units[0].out > 3000,
+  check('as built, after ten hours: the living room is at its setting and the bedrooms are about 2 F warmer', near(base['Living room'], 21.111, 0.01) && warm > 1.5 / 1.8 && warmest < 2.6 / 1.8 && sim.units[0].out < 5275 && sim.units[0].out > 3000,
     `living room ${(base['Living room'] * 1.8 + 32).toFixed(1)} F; bedrooms ${degF(warm)} to ${degF(warmest)} warmer; the unit gives ${sim.units[0].out.toFixed(0)} W`);
   {
     const sc2 = make((raw, upper) => { upper.ducts[0].damper = 65; }), s2 = start(sc2), Qup2 = upOf(s2.lo.ductNet.systems[0]);
@@ -2752,6 +2752,267 @@ console.log('L26. the example of a house on two storeys');
     check('with the stairs shut the air sent up is pushed out through the cracks upstairs and as much is drawn in downstairs: the first floor below outdoors, the second above, and the report\'s heat loss well up',
       J3.wells.length === 0 && near(s3.lo.mechLeak, Q3, 1e-6) && near(s3.up.mechLeak, Q3, 1e-6) && s3.lo.compP[kL] < -5 && s3.up.compP[kU] > 5 && rep3.heat.total > 1.5 * rep.heat.total,
       `${cfm(Q3)} through each storey's cracks; ${s3.lo.compP[kL].toFixed(0)} Pa below, +${s3.up.compP[kU].toFixed(0)} Pa above; the report's winter loss ${rep3.heat.total.toFixed(0)} W against ${rep.heat.total.toFixed(0)}`);
+  }
+}
+
+
+
+console.log('L27. heat through the floor between two storeys');
+{
+  const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js')), Report = require(path.join(__dirname, '..', 'js', 'report.js'));
+  // One room, 4.8 by 3.8 m inside (18.24 m2) and 2.5 m high, on each of n storeys. Nothing leaks, nothing is under
+  // the lowest floor, R-19 over the top ceiling with no roof drawn (it loses to the outdoor air), and no heat is
+  // stored but in the air and the walls. o.heat: the storeys that have a heater on a thermostat; o.well: a well of
+  // 1 m by 3 m in the floor of every storey but the lowest. The scene comes back showing the top storey.
+  const tower = (n, env, o) => {
+    o = o || {};
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: 20, tinit: 20, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'none' }, env || {});
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2);
+    const sc = S.normalize(s), heat = (k) => { if (o.heat && o.heat[k]) S.addDevice(sc, 'heater', 5.5, 4, 0, { power: 3000, tstat: true, setpoint: 21.111 }); };
+    heat(0);
+    for (let k = 1; k < n; k++) { S.addStorey(sc, sc.walls.slice(0, 4)); heat(k); if (o.well) S.addDevice(sc, 'well', 3.2, 4, 0); }
+    return sc;
+  };
+  const DT = S.SIM_DT, A = 4.8 * 3.8, films = 2 / FILM_STILL, LABEL = 1 / FILM_STILL + 1 / (FILM_STILL + FILM_PER_SPEED * 5.5);
+  const meanT = (o) => { let t = 0; for (const c of o.indoorCells) t += o.T[c]; return t / o.indoorCells.length; };
+  const setT = (o, t) => { for (const c of o.indoorCells) o.T[c] = t; };
+
+  // --- (a) the floors of the list, by hand: the layers add up, and between joists a tenth of the floor is wood
+  const rSub = 0.0191 / 0.115, rDry = 0.0127 / 0.16, rAir = 0.17, rWood = 0.235 / 0.115, rBatt = 0.235 / 0.0389;
+  const joists = (fill) => 1 / (0.9 / (LABEL + rSub + fill + rDry) + 0.1 / (LABEL + rSub + rWood + rDry)) - LABEL;
+  const rFramed = joists(rAir), rBatts = joists(rBatt), rConc = 0.1524 / 1.4, U = 1 / (rFramed + films);
+  check('the floors of the list by hand: joists with a subfloor and a drywall ceiling R-2.6, the same filled with batts R-31, a 6 in slab R-0.6; air to air with a still film on each face',
+    near(S.betweenRsi({}), rFramed, 1e-9) && near(S.betweenRsi({ between: 'batts' }), rBatts, 1e-9) && near(S.betweenRsi({ between: 'concrete' }), rConc, 1e-9)
+    && near(S.betweenU({}), U, 1e-9) && near(S.betweenU({ between: 'batts' }), 1 / (rBatts + films), 1e-9) && near(S.betweenU({ between: 'concrete' }), 1 / (rConc + films), 1e-9),
+    `R ${rFramed.toFixed(3)}, ${rBatts.toFixed(3)}, ${rConc.toFixed(3)} m2K/W; U ${U.toFixed(3)}, ${(1 / (rBatts + films)).toFixed(3)}, ${(1 / (rConc + films)).toFixed(3)} W/m2K`);
+  check('an R-value that is typed is used as it is, within its range; with none typed, or a kind that is not in the list, it is the joists',
+    near(S.betweenU({ between: 'set', betweenR: 2 }), 1 / (2 + films), 1e-12) && near(S.betweenRsi({ between: 'set', betweenR: 100 }), 17.6, 1e-12) && near(S.betweenRsi({ between: 'set' }), rFramed, 1e-9)
+    && near(S.betweenRsi({ between: 'marble' }), rFramed, 1e-9) && S.betweenKey({ between: 'marble' }) === 'framed' && S.betweenKey({}) === 'framed', '');
+
+  // --- (b) what passes right now: U x the floor both storeys have x how much warmer the one is
+  {
+    const scene = tower(2), sim = S.createSim(scene), sts = S.storeySims(scene, sim), lo = sts[0].sim;
+    setT(sim, 30);
+    const J = S.joinStoreys(scene, sim), sl = J.slabs[0], rU = S.roomStats(scene, sim, 0), rL = S.roomStats(sts[0].scene, lo, 0);
+    check('a room at 30 C over a room at 20 C, 18.24 m2 of floor between them: U x area x 10 K goes down through it',
+      J.slabs.length === 1 && near(sl.area, A, 1e-9) && near(sl.up, -U * A * 10, 1e-6) && lo.upCells.length === 1824 && sim.dnCells.length === 1824 && lo.dnCells.length === 0 && sim.upCells.length === 0,
+      `${(-sl.up).toFixed(1)} W down; by hand ${(U * A * 10).toFixed(1)} W`);
+    check('and the rooms read it: the upper one losing that through its floor, the lower one gaining it through its ceiling',
+      near(rU.storeyDown, -U * A * 10, 1e-6) && rU.storeyUp === 0 && near(rL.storeyUp, U * A * 10, 1e-6) && rL.storeyDown === 0, `${rU.storeyDown.toFixed(1)} W and ${rL.storeyUp.toFixed(1)} W`);
+    // another floor: nothing has to be put in again
+    scene.env.between = 'concrete';
+    const J2 = S.joinStoreys(scene, sim);
+    scene.env.between = 'set'; scene.env.betweenR = 2;
+    const J3 = S.joinStoreys(scene, sim);
+    check('a concrete slab passes twice as much, a floor of R 2 a third: the floor chosen is the one that counts at the next step',
+      near(J2.slabs[0].up, -(1 / (rConc + films)) * A * 10, 1e-6) && near(J3.slabs[0].up, -(1 / (2 + films)) * A * 10, 1e-6), `${(-J2.slabs[0].up).toFixed(1)} W and ${(-J3.slabs[0].up).toFixed(1)} W`);
+  }
+  {
+    // stairs: no floor where the well is open
+    const scene = tower(2, {}, { well: true }), sim = S.createSim(scene);
+    const open = S.joinStoreys(scene, sim).slabs[0].area;
+    scene.devices.find((d) => d.kind === 'well').on = false; S.rasterize(scene, sim);
+    const shut = S.joinStoreys(scene, sim).slabs[0].area;
+    check('where a well of 1 m by 3 m is open there is no floor: 15.24 m2 pass heat; with the well shut, all 18.24 m2', near(open, A - 3, 1e-9) && near(shut, A, 1e-9), `${open.toFixed(2)} m2, ${shut.toFixed(2)} m2`);
+  }
+  {
+    // an upper storey over a part of the one below
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: 20, tinit: 20, wind: 0, mass: 'none', leak: 'none', floor: 'none' });
+    s.roof = { kind: 'none' };
+    const a = S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2); S.addRoom(s, 7, 2, 11, 6, 'stud2x4', 0.2);
+    const scene = S.normalize(s);
+    S.addStorey(scene, scene.walls.slice(0, 4));
+    const sim = S.createSim(scene), lo = S.storeySims(scene, sim)[0].sim;
+    void a;
+    setT(sim, 30);
+    const J = S.joinStoreys(scene, sim), rB = lo.roomOf[lo.cellAt(9, 4)];
+    let inB = 0; for (const c of lo.upCells) if (lo.roomOf[c] === rB) inB++;
+    check('an upper storey over one of two rooms: only the room it stands on has it above its ceiling', lo.rooms.length === 2 && near(J.slabs[0].area, A, 1e-9) && inB === 0 && S.roomStats(S.storeySims(scene, sim)[0].scene, lo, rB).storeyUp === 0,
+      `${J.slabs[0].area.toFixed(2)} m2 of ${(lo.indoorCells.length * 0.01).toFixed(2)} m2 below`);
+  }
+  {
+    // three storeys: the middle one has a floor under it and a floor over it
+    const scene = tower(3); S.showStorey(scene, 1);
+    const sim = S.createSim(scene), sts = S.storeySims(scene, sim);
+    setT(sts[0].sim, 20); setT(sim, 24); setT(sts[2].sim, 30);
+    const J = S.joinStoreys(scene, sim), r = S.roomStats(scene, sim, 0);
+    check('three storeys at 20, 24 and 30 C: the middle one gains through its ceiling what 6 K sends down and loses through its floor what 4 K does',
+      J.slabs.length === 2 && near(J.slabs[0].up, -U * A * 4, 1e-6) && near(J.slabs[1].up, -U * A * 6, 1e-6) && near(r.storeyUp, U * A * 6, 1e-6) && near(r.storeyDown, -U * A * 4, 1e-6) && sim.upCells.length === 1824 && sim.dnCells.length === 1824,
+      `${r.storeyUp.toFixed(1)} W in from above, ${(-r.storeyDown).toFixed(1)} W out below`);
+  }
+
+  // --- (c) the books: what one storey gives up through the floor is what the other gets, joule for joule
+  // Each side counts what it gave with the other's temperature held still (upJ, dnJ); what does not agree is handed
+  // back as the same small change of temperature on both sides. Here the storeys are stepped by hand, so the count
+  // can be read before it is handed over.
+  const vol = (o) => o.dx * o.dx * o.depth;
+  const counted = (lo, hi) => { let a = 0, b = 0; for (const c of lo.upCells) a += lo.upJ[c]; for (const c of hi.dnCells) b += hi.dnJ[c]; return [a * vol(lo), b * vol(hi)]; };
+  const airE = (o) => { let e = 0; for (const c of o.indoorCells) e += o.T[c] * o.rhoCp[c] * o.wz[c]; return e * vol(o); };
+  // (hand the count over, and return [what the lower storey gave net of what it was handed back, what the upper got, how much was handed back])
+  const handOver = (scene, sim, lo, hi) => {
+    const [jl, jh] = counted(lo, hi), el = airE(lo), eh = airE(hi);
+    S.joinStoreys(scene, sim);
+    const bl = airE(lo) - el, bh = airE(hi) - eh;
+    return [jl - bl, -jh + bh, Math.abs(bl) + Math.abs(bh)];
+  };
+  {
+    // short steps: a cold day, the upper storey starts warm, both are moving
+    const scene = tower(2, { tout: 0 }), sim = S.createSim(scene), sts = S.storeySims(scene, sim), lo = sts[0].sim;
+    setT(sim, 30);
+    S.joinStoreys(scene, sim);
+    let gave = 0, got = 0, back = 0, byTemps = 0, w0 = U * A * (meanT(lo) - meanT(sim));
+    for (let i = 0; i < 2000; i++) {
+      S.applyWeather(scene, sim); S.control(sim, DT); sim.step(DT);
+      lo.time = sim.time - DT; S.applyWeather(sts[0].scene, lo); S.control(lo, DT); lo.step(DT); lo.time = sim.time;
+      const h = handOver(scene, sim, lo, sim);
+      gave += h[0]; got += h[1]; back += h[2];
+      const w1 = U * A * (meanT(lo) - meanT(sim)); byTemps += (w0 + w1) / 2 * DT; w0 = w1;
+    }
+    check('short steps, 100 s with both storeys cooling: what the lower storey gave is what the upper one got, to a part in a billion, and it is U x area x the difference, added up',
+      near(gave, got, 1e-9) && near(gave, byTemps, 2e-3) && gave < -1e4 && back < 1e-3 * Math.abs(gave),
+      `${(-gave / 1000).toFixed(2)} kJ down through the floor (by the temperatures ${(-byTemps / 1000).toFixed(2)} kJ); ${back.toFixed(2)} J handed back`);
+  }
+  {
+    // long steps: fast-forward from a cold start, the lower storey heated, the upper one not
+    const scene = tower(2, { tout: -8.333, tinit: 5 }, { heat: [true, false] }), sim = S.createSim(scene), sts = S.storeySims(scene, sim), lo = sts[0].sim;
+    let dt = 5, gave = 0, got = 0, back = 0, worst = 0, longest = 0;
+    S.joinStoreys(scene, sim);
+    while (sim.time < 6 * 3600) {
+      S.ffBegin(sim, dt, scene); S.ffStoreys.begin(scene, sim, dt);
+      for (let k = 0; k < S.FF_SPIN; k++) { sim.step(DT); sim.addMean(); S.ffStoreys.spin(scene, sim); }
+      // the long step alone: what each side counts is its term x the length of the step, with the other side as it was handed in
+      const before = counted(lo, sim), used = dt;
+      dt = Math.min(S.ffEnd(sim, used), S.ffStoreys.end(scene, sim, used));
+      const after = counted(lo, sim);
+      let fl = 0, fh = 0;
+      for (const c of lo.upCells) fl += lo.upH[c] * (lo.T[c] - lo.upT[c]); for (const c of sim.dnCells) fh += sim.dnH[c] * (sim.T[c] - sim.dnT[c]);
+      worst = Math.max(worst, Math.abs(after[0] - before[0] - fl * used * vol(lo)), Math.abs(after[1] - before[1] - fh * used * vol(sim)));
+      longest = Math.max(longest, used);
+      const h = handOver(scene, sim, lo, sim);
+      gave += h[0]; got += h[1]; back += h[2];
+    }
+    const tl = meanT(lo), tu = meanT(sim), up = sim.joined.slabs[0].up, rU = S.roomStats(scene, sim, 0);
+    check('long steps, six hours from a cold start with only the lower storey heated: each long step counts its term x its length, and the two storeys\' books agree to a part in a billion',
+      worst < 1e-6 && near(gave, got, 1e-9) && gave > 1e6 && longest > 100 && back < 0.05 * gave, `${(gave / 1e6).toFixed(2)} MJ up through the floor in steps of up to ${longest.toFixed(0)} s; ${(back / 1000).toFixed(1)} kJ handed back`);
+    // at rest: the unheated storey sits where what comes up through the floor is what it loses
+    const loss = -(rU.surface);      // (W out through its walls and its ceiling)
+    check('at rest the unheated upper storey sits between the lower one and outdoors, where what comes up through its floor is what goes out through its walls and ceiling',
+      near(tl, 21.111, 5e-3) && tu > 5 && tu < tl - 3 && near(up, U * A * (tl - tu), 1e-3) && near(up, loss, 0.02) && near(rU.storeyDown, up, 1e-6),
+      `lower ${tl.toFixed(2)} C, upper ${tu.toFixed(2)} C, outdoors -8.33 C; ${up.toFixed(0)} W up through the floor, ${loss.toFixed(0)} W out`);
+    // by hand, with the report's own figures for the upper storey: its walls and ceiling for each kelvin
+    const rep = Loads.report(scene, sim, { heat: WINTER }), K = rep.storeys[1].heat / dT, tHand = (U * A * tl + K * -8.333) / (U * A + K);
+    // (the lower storey's heater: what goes out through its own walls, as the model has it, and what goes up)
+    const heatL = lo.units[0].out, wallsL = -S.roomStats(sts[0].scene, lo, 0).surface;
+    check('by hand with the report\'s figure for what the upper storey loses for each kelvin: its temperature within 0.5 K; and the lower storey\'s heater gives what goes out through its walls and what goes up, within 1%',
+      Math.abs(tu - tHand) < 0.5 && near(heatL, wallsL + up, 0.01) && up > 0.3 * heatL, `upper ${tu.toFixed(2)} C, by hand ${tHand.toFixed(2)} C; heater ${heatL.toFixed(0)} W: ${wallsL.toFixed(0)} W through its walls and ${up.toFixed(0)} W up`);
+    // the loads report takes every storey at the design temperature: the floor between them changes nothing in it
+    const sc2 = tower(2, { tout: -8.333, tinit: 5, between: 'concrete' }, { heat: [true, false] }), rep2 = Loads.report(sc2, S.createSim(sc2), { heat: WINTER });
+    check('the loads report takes every storey at the same temperature, so the floor between them changes nothing in it', rep2.heat.total === rep.heat.total && rep.heat.total > 0, `${rep.heat.total.toFixed(0)} W either way`);
+  }
+
+  // --- (d) 3D air on the storey shown: column by column with the flat cells over or under it
+  {
+    const res = [1, 0].map((shown) => {
+      const scene = tower(2, { tout: 0 }); scene.air3d = true; S.showStorey(scene, shown);
+      const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {}), air3 = { view: (st) => (st.live ? S3.view3(s3) : null) };
+      const other = S.storeySims(scene, sim)[1 - shown].sim, hot = shown === 1 ? s3 : other;
+      for (const c of hot.indoorCells) hot.T[c] = 30;
+      const J = S.joinStoreys(scene, sim, air3), first = J.slabs[0].up, st3 = S3.roomStats3(scene, sim, s3, 0);
+      const cols = shown === 1 ? s3.dnCols : s3.upCols, G = shown === 1 ? s3.dnG : s3.upG, J3 = shown === 1 ? s3.dnJ : s3.upJ, J2 = shown === 1 ? other.upJ : other.dnJ, cells2 = shown === 1 ? other.upCells : other.dnCells;
+      let g = 0; for (const q of cols) g += G[q];
+      const levels = shown === 1 ? [0] : [...new Set(Array.from(cols, (q) => (s3.upCell[q] / s3.sz) | 0))];
+      // stepped by hand, to read the count before it is handed over
+      const c3 = AIR.rhoCp * s3.h * s3.h * s3.h, e3 = () => { let e = 0; for (const c of s3.indoorCells) e += s3.T[c]; return e * c3; };
+      let gave3 = 0, got2 = 0, back = 0;
+      for (let i = 0; i < 40; i++) {
+        S3.weather3(sim, s3); S.control(s3, S3.DT3); s3.step(S3.DT3); sim.time = s3.time;
+        const m = Math.round(S3.DT3 / DT);
+        other.time = sim.time - S3.DT3; S.applyWeather(S.storeySims(scene, sim)[1 - shown].scene, other); for (let k = 0; k < m; k++) { S.control(other, DT); other.step(DT); } other.time = sim.time;
+        let j3 = 0, j2 = 0; for (const q of cols) j3 += J3[q]; for (const c of cells2) j2 += J2[c]; j2 *= vol(other);
+        const a3 = e3(), a2 = airE(other);
+        S.joinStoreys(scene, sim, air3);
+        const b3 = e3() - a3, b2 = airE(other) - a2;
+        gave3 += j3 - b3; got2 += -j2 + b2; back += Math.abs(b3) + Math.abs(b2);
+      }
+      // long steps of the 3D air: each counts its term x its length, and the books still agree
+      const T3 = shown === 1 ? s3.dnT : s3.upT, cell3 = (q) => (shown === 1 ? q : s3.upCell[q]);
+      let dt = 20, worst = 0, gaveL = 0, gotL = 0;
+      for (let n = 0; n < 4; n++) {
+        S3.ffBegin3(scene, sim, s3, dt); S.ffStoreys.begin(scene, sim, dt, air3);
+        for (let k = 0; k < S3.FF_SPIN3; k++) { s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; S.ffStoreys.spin(scene, sim); }
+        let before = 0; for (const q of cols) before += J3[q];
+        const used = dt; dt = S3.ffEnd3(s3, used); sim.time = s3.time; dt = Math.min(dt, S.ffStoreys.end(scene, sim, used));
+        let after = 0, term = 0; for (const q of cols) { after += J3[q]; term += G[q] * (s3.T[cell3(q)] - T3[q]); }
+        worst = Math.max(worst, Math.abs(after - before - term * used) / Math.abs(term * used));
+        let j3 = 0, j2 = 0; for (const q of cols) j3 += J3[q]; for (const c of cells2) j2 += J2[c]; j2 *= vol(other);
+        const a3 = e3(), a2 = airE(other);
+        S.joinStoreys(scene, sim, air3);
+        gaveL += j3 - (e3() - a3); gotL += -j2 + (airE(other) - a2);
+      }
+      let ok = true; for (const c of s3.indoorCells) if (!(s3.T[c] > -40 && s3.T[c] < 60)) ok = false;
+      return { shown, first, g, cols: cols.length, cells: cells2.length, levels, top: s3.nzR - 1, read: shown === 1 ? st3.storeyDown : st3.storeyUp, gave3, got2, back, ok, worst, gaveL, gotL };
+    });
+    const up = res[0], low = res[1];
+    check('3D air on the upper storey: its lowest cells trade with the flat cells under them, the same U x area, and the same watts at the start',
+      near(up.g, U * A, 1e-6) && up.cells === 1824 && up.cols === 25 * 20 && near(up.first, -U * A * 10, 1e-5) && near(up.read, -U * A * 10, 1e-5) && up.ok, `${up.cols} columns over ${up.cells} cells; ${(-up.first).toFixed(1)} W down`);
+    check('3D air on the lower storey: the cells under its ceiling trade with the flat cells over them', near(low.g, U * A, 1e-6) && low.cols === 25 * 20 && low.levels.join() === String(low.top) && near(low.first, -U * A * 10, 1e-5) && near(low.read, U * A * 10, 1e-5) && low.ok,
+      `level ${low.levels.join()} of 0 to ${low.top}; ${(-low.first).toFixed(1)} W down`);
+    check('and the books of the two kinds of air agree, joule for joule, either way round', res.every((r) => near(r.gave3, r.got2, 1e-9) && Math.abs(r.gave3) > 1e3 && r.back < 0.01 * Math.abs(r.gave3)),
+      res.map((r) => `${(r.gave3 / 1000).toFixed(2)} kJ out of the 3D storey, ${r.back.toFixed(2)} J handed back`).join('; '));
+    check('the long steps of 3D air count their term x their length too, and the books agree over them', res.every((r) => r.worst < 1e-9 && near(r.gaveL, r.gotL, 1e-9) && Math.abs(r.gaveL) > 1e3 && r.ok),
+      res.map((r) => `${(r.gaveL / 1000).toFixed(1)} kJ out of the 3D storey in four long steps`).join('; '));
+  }
+
+  // --- (e) 3D air through hours of long steps, with a concrete slab between: the case that once blew up
+  // (one cell of 3D air holds a tenth of the heat of the flat cells over it: what the two sides' counts do not agree
+  // on after a step of ten minutes must not be handed to it by halves)
+  {
+    const res = [0, 1].map((shown) => {
+      const scene = tower(2, { tout: -8.333, tinit: 5, between: 'concrete' }, { heat: [true, false] }); scene.air3d = true; S.showStorey(scene, shown);
+      const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {}), air3 = { view: (st) => (st.live ? S3.view3(s3) : null) };
+      const other = S.storeySims(scene, sim)[1 - shown].sim;
+      const cols = shown === 1 ? s3.dnCols : s3.upCols, J3 = shown === 1 ? s3.dnJ : s3.upJ, J2 = shown === 1 ? other.upJ : other.dnJ;
+      const c3 = AIR.rhoCp * s3.h * s3.h * s3.h, e3 = () => { let e = 0; for (const c of s3.indoorCells) e += s3.T[c]; return e * c3; };
+      let dt = 5, longest = 0, lowest = 1e9, highest = -1e9, real = true, gave = 0, got = 0, moved = 0;
+      S.joinStoreys(scene, sim, air3);
+      while (s3.time < 3 * 3600 && real) {
+        S3.ffBegin3(scene, sim, s3, dt); S.ffStoreys.begin(scene, sim, dt, air3);
+        for (let k = 0; k < S3.FF_SPIN3; k++) { s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; S.ffStoreys.spin(scene, sim); }
+        const used = dt; dt = S3.ffEnd3(s3, used); sim.time = s3.time; dt = Math.min(dt, S.ffStoreys.end(scene, sim, used));
+        longest = Math.max(longest, used);
+        const cells2 = shown === 1 ? other.upCells : other.dnCells, cols3 = shown === 1 ? s3.dnCols : s3.upCols;
+        let j3 = 0, j2 = 0; for (const q of cols3) j3 += J3[q]; for (const c of cells2) j2 += J2[c]; j2 *= vol(other);
+        const a3 = e3(), a2 = airE(other);
+        S.joinStoreys(scene, sim, air3);
+        gave += j3 - (e3() - a3); got += -j2 + (airE(other) - a2); moved += Math.abs(j3);
+        lowest = 1e9; highest = -1e9;      // (as it stands after this step: right at the heater the air is far hotter in the first minutes)
+        for (const c of s3.indoorCells) { const t = s3.T[c]; if (!(t > -50 && t < 250)) real = false; if (t < lowest) lowest = t; if (t > highest) highest = t; }
+      }
+      void cols;
+      return { shown, longest, lowest, highest, real, gave, got, moved, t3: s3.indoorCells.reduce((a, c) => a + s3.T[c], 0) / s3.indoorCells.length, t2: meanT(other) };
+    });
+    check('three hours of long steps with 3D air on either storey and a concrete slab between: steps of ten minutes, every temperature stays a real one, and the books agree',
+      res.every((r) => r.real && r.longest >= 500 && r.lowest > -9 && r.highest < 60 && near(r.gave, r.got, 1e-9) && r.moved > 1e6) && res[0].t3 > res[0].t2 + 3 && res[1].t2 > res[1].t3 + 3,
+      res.map((r) => `${r.shown ? 'upper' : 'lower'} storey in 3D: ${r.lowest.toFixed(1)} to ${r.highest.toFixed(1)} C in it, ${(Math.abs(r.gave) / 1e6).toFixed(2)} MJ through the floor`).join('; '));
+  }
+
+  // --- (f) kept, and gone with the storeys
+  {
+    const scene = tower(2); scene.env.between = 'set'; scene.env.betweenR = 1.5;
+    const back = S.normalize(JSON.parse(JSON.stringify(scene)));
+    const facts = Report.constructions(scene, S.createSim(scene), scene.design, false).facts.find((f) => f[0] === 'Floor between storeys');
+    check('the floor between storeys is kept in a saved file, and the report to print names it', back.env.between === 'set' && near(back.env.betweenR, 1.5, 1e-12) && near(S.betweenU(back.env), 1 / (1.5 + films), 1e-12) && !!facts && /1\.50 m²K\/W/.test(facts[1]), facts ? facts[1].slice(0, 60) : 'no line');
+    const one = tower(1), s1 = S.createSim(one);
+    for (let i = 0; i < 20; i++) { S.applyWeather(one, s1); S.control(s1, DT); s1.step(DT); S.stepStoreys(one, s1, DT); }
+    const two = tower(2), sim = S.createSim(two);
+    S.joinStoreys(two, sim);
+    const had = sim.dnCells.length;
+    S.removeStorey(two, 0); S.rasterize(two, sim); S.storeySims(two, sim);
+    check('a building of one storey has none of it, and a storey left alone when the other is taken away has none either', s1.upCells.length === 0 && s1.dnCells.length === 0 && !s1.slabUp && !s1.slabDn && had === 1824 && sim.dnCells.length === 0 && sim.upCells.length === 0 && !sim.slabDn,
+      `${had} cells before, ${sim.dnCells.length} after`);
   }
 }
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

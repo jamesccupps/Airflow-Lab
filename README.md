@@ -50,7 +50,10 @@ draw is sent anywhere.
   warmth go up with it. A **duct riser** carries a duct through a floor, so
   one air handler serves registers upstairs and down; the air it sends up
   comes back down the stairs, or, with no stairs, is pushed out through the
-  upper storey's cracks while the lower storey draws as much in. In feet and
+  upper storey's cracks while the lower storey draws as much in. Heat passes
+  through the floor between two storeys, by what that floor is built of: wood
+  joists, joists filled with batts, a concrete slab, or an R-value you type.
+  In feet and
   inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
   and paste them, into another layout too.
@@ -275,7 +278,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-753 checks run on every change (`npm test`), among them the energy books of a
+773 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -347,8 +350,9 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.
 - **Between storeys, air passes through stairs, open wells and duct
-  risers only.** No heat passes through the floor between two storeys. The
-  storey shown can have 3D air; the others run as flat air beside it, and
+  risers only.** Heat passes through the floor between two storeys, which is
+  one kind of floor for the whole building, with no heat capacity of its own
+  beyond the rooms' stores. The storey shown can have 3D air; the others run as flat air beside it, and
   two storeys run at about half the pace of one. A duct system that reaches
   two storeys hands its air from one storey's model to the other's a step
   late (a twentieth of a second, or one long step when fast-forwarding).

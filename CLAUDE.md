@@ -327,8 +327,23 @@ known limit. This file is what to keep in mind when changing or publishing it.
     the storey above in `drawStoreyUnder`, `S.risersHere` for the duct tool's magnets (`editor.js`), `BUILD.riser`.
     Checks: group L25.
   - The example `twostorey` ("A house on two storeys") is one small house with stairs, a riser and one air handler.
-    **What its note tells the reader to expect is held by check group L26** (the air down the stairs, the bedrooms 2 to
-    3 F warmer, the damper at 65%, the stairs shut): change the example, its note and those checks together.
+    **What its note tells the reader to expect is held by check group L26** (the air down the stairs, the bedrooms about
+    2 F warmer, the damper at 65%, the stairs shut): change the example, its note and those checks together.
+- Heat through the floor between two storeys. The floor is `env.between` (a key of `S.BETWEENS`; `'set'` with
+  `env.betweenR`; not written down when it is the usual one, and `normalize` keeps both): **ask `S.betweenRsi(env)` and
+  `S.betweenU(env)`** (air to air, a still film on each face). Each solver has the term for itself: the flat one
+  `upH` / `upT` / `upJ` / `upCells` (through its ceiling to the storey above) and `dnH` / `dnT` / `dnJ` / `dnCells`
+  (through its floor), in the plain step, in `assemble` and in the joules after a long step; 3D air `upG` / `upT` /
+  `upJ` / `upCell` / `upCols` and `dnG` / `dnT` / `dnJ` / `dnCols`, column by column, in `heatStep`, its `assemble` and
+  its long step. **`S.slabHeat(scene, sts, views)`, called at the end of `joinStoreys` (so before every step), sets
+  them up, makes the books balance and hands the temperatures over**: for each pair of storeys a link kept on both
+  solver objects (`slabUp`, `slabDn`), made of the cells that are room on both less the cells of an open well; both
+  rasterizers drop it (`S.dropSlabs`) and it is made again at the next call. What the two sides counted (`upJ`, `dnJ`)
+  and do not agree on is handed back as the same change of air temperature on both sides (never by halves: a 3D cell
+  holds a tenth of what the flat cells over it hold, and long steps then blow up). With 3D air the view
+  (`S3.view3`) gives `col` and `top`. A room reads it as `storeyUp` / `storeyDown` (`roomStats`, `roomStats3`), the
+  page adds them to the room's ceiling and floor lines and to `rdStorey`. The loads report and the year know nothing
+  of it (every storey at one temperature). Page: `betweenFields` (`data-k` `between`, `betweenr`). Checks: group L27.
 - The start state (`resetState`): rooms at the start temperature, outdoors at the outdoor temperature. The air in an
   open opening with indoor air on every side (a doorway between two rooms) is indoor air too; with every opening shut
   its cells are the shut door and in no room, so they are found again after the layout is put in with its openings as

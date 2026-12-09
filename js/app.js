@@ -476,8 +476,8 @@
       row.append(inp, go, del); box.append(row);
     }
     body.append(box);
-    body.append(el('p', 'hintline', 'The drawing, the ceiling height and the room settings are those of the storey shown: ' + S.storeyName(sc, now) + '. A ceiling under a storey above and a floor over a storey below lose nothing; '
-      + 'the roof and the ceiling insulation are over whatever no storey covers. Every storey\'s air runs, whichever is shown. Air passes between storeys only through stairs or an open well (Between storeys, in the list of things).'));
+    body.append(el('p', 'hintline', 'The drawing, the ceiling height and the room settings are those of the storey shown: ' + S.storeyName(sc, now) + '. A ceiling under a storey above and a floor over a storey below lose nothing to outdoors: heat passes through that floor between the two storeys (Floor between storeys, below). '
+      + 'The roof and the ceiling insulation are over whatever no storey covers. Every storey\'s air runs, whichever is shown. Air passes between storeys only through stairs or an open well (Between storeys, in the list of things).'));
   }
 
   // --- selection ---------------------------------------------------------------
@@ -887,6 +887,22 @@
     const framed = layers.some((l) => l.fr && (S.LAYER_MATS[l.m] || {}).fill);
     body.append(el('p', 'hintline', (forWall ? 'Listed from the outside in. ' : 'Listed from the top down. ') + 'Together they come to ' + fmt.rvalue(sum.r) + (framed ? ', framing and all' : '') + ', and ' + S.thinLen(sum.t, us()) + ' thick.'
       + (framed ? ' Beside a layer is what its filling is worth by itself: the framing it lies between takes the whole down.' : '')));
+  }
+  // The floor between two storeys (every such floor of the building): what it is built of, or an R-value that is typed.
+  function betweenFields(body) {
+    const env = state.scene.env, key = S.betweenKey(env), kr = CONV.rvalue(), usual = S.betweenRsi({});
+    const row = selectField(body, {
+      label: 'Floor between storeys', wide: true, value: key, options: Object.entries(S.BETWEENS).map(([k, m]) => [k, m.label]),
+      onChange: (v) => { if (v === 'framed') delete env.between; else env.between = v; if (v === 'set') env.betweenR = env.betweenR > 0 ? env.betweenR : Math.round(usual * 1e4) / 1e4; else delete env.betweenR; commit(); renderEnv(); },
+    });
+    row.querySelector('select').dataset.k = 'between';
+    if (key === 'set') {
+      const r = numField(body, { label: 'Its R-value', conv: kr, value: S.betweenRsi(env), min: S.TYPED.floorR[0], max: S.TYPED.floorR[1], onChange: (v) => { env.betweenR = S.typed('floorR', v) || usual; commit(); renderEnv(); } });
+      r.querySelector('input').dataset.k = 'betweenr'; r.title = 'The floor and the ceiling under it, framing and all, without the still air on its two faces.';
+    }
+    const u = S.betweenU(env);
+    body.append(el('p', 'hintline', 'Heat passes through it between the room above and the room below when they differ in temperature: ' + fmt.rvalue(S.betweenRsi(env)) + ', which with the still air on its two faces passes '
+      + (us() ? (u / 5.678).toFixed(2) + ' BTU/h for each sq ft and °F' : u.toFixed(2) + ' W for each m² and °C') + '. Where stairs or a well are open there is no floor.'));
   }
   // The R-value of a floor over a crawl space or a basement: the kind's own until another is typed.
   // (o: the building's conditions or a room's own, with `floor` and `floorR`)
@@ -1375,7 +1391,7 @@
         c.querySelector('select').dataset.k = 'roomceiling'; c.title = 'The ceiling over this room, where it is not the one the building has (under Conditions).';
         if (mine.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: mine.ceilingR, min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => set({ ceilingR: v }) });
         if (mine.ceiling === 'layers') layersEditor(body, mine.ceilingLayers, false, (list) => set({ ceilingLayers: list }));
-        if (S.storeyNow(sc) > 0) body.append(el('p', 'hintline', 'This storey stands on the one below: its floor loses nothing, except where it sticks out over outdoor air.'));
+        if (S.storeyNow(sc) > 0) body.append(el('p', 'hintline', 'This storey stands on the one below: through its floor heat passes only to and from that storey, except where it sticks out over outdoor air.'));
         else {
           const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined, floorR: undefined }) });
           f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
@@ -1400,9 +1416,16 @@
         set('h', fmt.heat(r.heat));
         const ce = r.ceilingLoss || 0, wl = r.surface - ce;
         set('s', Math.abs(wl) < 1 ? 'none' : (wl < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(wl)));
-        set('ce', Math.abs(ce) < 1 ? 'none' : (ce < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ce)));
+        // (through the ceiling and the floor: to the roof and the ground, and to the storeys above and below)
+        const both = (out, other, where) => {
+          const all = out + other;
+          if (Math.abs(other) < 1) return Math.abs(all) < 1 ? 'none' : (all < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(all));
+          const part = fmt.heat(Math.abs(other)) + (other < 0 ? ' to ' : ' from ') + where;
+          return Math.abs(out) < 1 ? (other < 0 ? 'losing ' : 'gaining ') + part : (all < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(all)) + ' · ' + part;
+        };
+        set('ce', both(ce, r.storeyUp || 0, 'the storey above'));
         const fl = r.floorLoss || 0, lh = r.leakLoss || 0;
-        set('fl', Math.abs(fl) < 1 ? 'none' : (fl < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(fl)));
+        set('fl', both(fl, r.storeyDown || 0, 'the storey below'));
         set('lkh', !(r.leakFlow > 2e-5) ? 'none' : fmt.flow(r.leakFlow) + ' of outdoor air · ' + (lh < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(lh)));
         set('sup', fmt.flow(r.supply)); set('exh', fmt.flow(r.exhaust));
         // a sealed room that is given more air than is taken out (or the other way round) trades the rest through its walls
@@ -1914,6 +1937,7 @@
       const fl = S.floorOf(env), ownFl = ownShells();
       if (S.storeyCount(sc) > 1) body.append(el('p', 'hintline', 'This is under the lowest storey. An upper storey stands on the one below it; where it sticks out over outdoor air its floor is taken as insulated to ' + fmt.rvalue(S.FLOOR_OVER.rsi) + '.'));
       if (fl.rsi != null) floorRField(body, env, (r) => { if (r) env.floorR = r; else delete env.floorR; commit(); renderEnv(); });
+      if (S.storeyCount(sc) > 1) betweenFields(body);
       if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
       else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
@@ -2342,7 +2366,7 @@
 
   // "Whole layout" numbers on the right
   const READ_ROWS = [
-    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'],
+    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['To the other storeys', 'rdStorey'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'],
     ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Water held by furnishings', 'rdHeld'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
@@ -2350,13 +2374,18 @@
   const setRead = (id, text) => { if (readEl[id].textContent !== text) readEl[id].textContent = text; };
   function updateTotals() {
     const sim = state.sim, sc = state.scene;
-    let area = 0, vol = 0, surf = 0, sup = 0, n = 0, ceil = 0, floorW = 0, leakW = 0, leakQ = 0;
+    let area = 0, vol = 0, surf = 0, sup = 0, n = 0, ceil = 0, floorW = 0, leakW = 0, leakQ = 0, storeyW = 0;
     for (let r = 0; r < (sim.rooms || []).length; r++) {
       if (sim.rooms[r].length < 40) continue;
       const st = roomStats(r);
       area += st.area; vol += st.volume; surf += st.surface - (st.ceilingLoss || 0); ceil += st.ceilingLoss || 0; sup += st.supply; n++;
       floorW += st.floorLoss || 0; leakW += st.leakLoss || 0; leakQ += st.leakFlow || 0;
+      storeyW += (st.storeyUp || 0) + (st.storeyDown || 0);
     }
+    // through the floors between this storey and the ones above and below it (a building of several storeys)
+    const showStorey = n > 0 && sc.mode === 'plan' && S.storeyCount(sc) > 1;
+    readEl.rdStorey.hidden = readEl.rdStoreyL.hidden = !showStorey;
+    if (showStorey) setRead('rdStorey', Math.abs(storeyW) < 1 ? 'none right now' : (storeyW < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(storeyW)) + ' through the floors between');
     // through the floor, and the outdoor air that leaks in (shown when the layout has either)
     const showFloor = n > 0 && sc.env.floor && sc.env.floor !== 'none' && sc.mode === 'plan', showLeak = n > 0 && sc.env.leak && sc.env.leak !== 'none';
     readEl.rdFloor.hidden = readEl.rdFloorL.hidden = !showFloor;

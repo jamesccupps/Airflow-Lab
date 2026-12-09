@@ -10,7 +10,9 @@
 //   - The ceiling: its insulation between two still-air films, to the outdoor temperature (an attic is taken to
 //     be as cold as outdoors, which is the safe side); nothing with a heated room above.
 //   - A building of several storeys: the rooms of every storey, each storey measured off its own plan. A ceiling
-//     under a storey above and a floor over a storey below lose nothing; the part of a ceiling nothing covers is
+//     under a storey above and a floor over a storey below lose nothing (heat passes through the floor between
+//     two storeys only while they differ in temperature, and here every storey is at the design temperature); the
+//     part of a ceiling nothing covers is
 //     under the roof, a floor that sticks out over outdoor air loses to it, and what is under the building is
 //     under its lowest storey. The leaks go by how many storeys there are, each storey's cracks by its own volume.
 //   - The floor: the simulation's own figures (a crawl space or basement part of the way to outdoors; a slab by

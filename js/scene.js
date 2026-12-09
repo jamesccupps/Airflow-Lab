@@ -623,16 +623,29 @@
   // devices, ducts, roomTags, depth, seq), exactly as in a building of one storey, and its place in the list holds
   // only its name; the others keep their plan there. The weather, the conditions, the roof, the design days and the
   // cut belong to the building. A layout of one storey has no list at all, and nothing here touches it.
-  //   - A ceiling with a storey above it and a floor with a storey below it lose nothing: the storeys are taken to
-  //     be at the same temperature. The part of a storey that nothing covers has the roof and the ceiling's
-  //     insulation; a floor that sticks out over outdoor air is FLOOR_OVER. What is under the floor (Conditions) is
-  //     under the lowest storey only.
+  //   - A ceiling with a storey above it and a floor with a storey below it lose nothing to outdoors: heat passes
+  //     through that floor between the air of the two storeys (BETWEENS, slabHeat). The part of a storey that
+  //     nothing covers has the roof and the ceiling's insulation; a floor that sticks out over outdoor air is
+  //     FLOOR_OVER. What is under the floor (Conditions) is under the lowest storey only.
   //   - Every storey's air runs (storeySims, stepStoreys): the one shown by the caller's own solver, the others as
   //     flat air beside it.
   //   - The air leaks go by how many storeys the building has (leakFlow), each storey's cracks by its own volume.
   const STOREYS_MOST = 8, FLOOR_T = 0.3048;      // (FLOOR_T: the floor between two storeys, 1 ft: a storey's floor is that far above the ceiling below)
   const PLAN_KEYS = ['depth', 'walls', 'openings', 'devices', 'ducts', 'roomTags', 'seq'];
   const FLOOR_OVER = { label: 'A floor over outdoor air (R-19)', short: 'Over outdoor air', rsi: 3.3, share: 1, over: true };
+  // The floor between two storeys (env.between, for every such floor of the building): what it is built of, from the
+  // top down, which gives its R-value the way a ceiling's layers do (layersR), or an R-value that is typed
+  // (env.betweenR, m2.K/W: the floor and the ceiling under it, without their air films). Heat passes through it
+  // between the air of the room above and the air of the room below, with a film of still air on each face.
+  const BETWEENS = {
+    framed: { label: 'Wood joists, a subfloor and a drywall ceiling', layers: [{ m: 'osb', t: 0.0191 }, { m: 'air', t: 0.235, fr: 'joists16' }, { m: 'drywall', t: 0.0127 }] },
+    batts: { label: 'Wood joists filled with batts (for sound or heat)', layers: [{ m: 'osb', t: 0.0191 }, { m: 'batt', t: 0.235, fr: 'joists16' }, { m: 'drywall', t: 0.0127 }] },
+    concrete: { label: 'A concrete slab, 6 in (150 mm)', layers: [{ m: 'concrete', t: 0.1524 }] },
+    set: { label: 'An R-value I type' },
+  };
+  const betweenKey = (env) => (env && own(BETWEENS, env.between) ? env.between : 'framed');
+  const betweenRsi = (env) => { const k = betweenKey(env); return k === 'set' ? typed('floorR', env.betweenR) || layersR(BETWEENS.framed.layers).r : layersR(BETWEENS[k].layers).r; };
+  const betweenU = (env) => 1 / (betweenRsi(env) + 2 / FILM_STILL);      // W/m2.K, air to air
   const STOREY_NAMES = ['First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor', 'Sixth floor', 'Seventh floor', 'Eighth floor'];
   const storeyCount = (s) => (s && s.mode === 'plan' && Array.isArray(s.storeys) && s.storeys.length > 1 ? s.storeys.length : 1);
   const storeyNow = (s) => (storeyCount(s) > 1 ? Math.max(0, Math.min(s.storeys.length - 1, s.storey | 0)) : 0);
@@ -767,7 +780,7 @@
   const settingsOf = (scene) => JSON.stringify(Object.keys(scene).filter((k) => !SETTINGS_SKIP.has(k)).sort().map((k) => [k, scene[k]]));
   function storeySims(scene, sim) {
     const n = storeyCount(scene), now = storeyNow(scene);
-    if (n < 2) { if (sim && (sim.fleet || sim.stackOne)) { sim.fleet = null; unjoin(sim); sim.stackOne = 0; sim.joined = null; } return [{ k: 0, live: true, scene, sim, foot: null, base: 0, name: '' }]; }
+    if (n < 2) { if (sim && (sim.fleet || sim.stackOne)) { sim.fleet = null; unjoin(sim); sim.stackOne = 0; sim.joined = null; } if (sim && (sim.slabUp || sim.slabDn)) dropSlabs(sim); return [{ k: 0, live: true, scene, sim, foot: null, base: 0, name: '' }]; }
     const head = sim.fleetOf && sim.fleetOf.fleet ? sim.fleetOf : null;
     if (head && head !== sim) {
       // (asked with the solver object of a storey that is not the one shown, and its scene object: the same fleet, as it is)
@@ -1156,6 +1169,7 @@
     }
     const out = { members, links, N: net.N, P: net.P, up: net.up, natural, oneWay: one, wells, net: new Float64Array(n), fanN, pooled: members.map((m, i) => pooled(i)) };
     members.forEach((m, i) => { out.net[m.j] += net.N[i]; });
+    out.slabs = slabHeat(scene, sts, views);      // (and the heat through the floors between them)
     sim.joined = out;
     return out;
   }
@@ -1226,6 +1240,88 @@
       }
     }
     return { members, links };
+  }
+
+  // --- heat through the floor between two storeys -------------------------------------
+  // Where a room stands over a room, heat passes through the floor between them: U (betweenU) for each m2, from the
+  // air of the one to the air of the other. Each storey's solver has the term for itself (flat air: upH / upT / upJ
+  // for its ceiling and dnH / dnT / dnJ for its floor, cell by cell; 3D air: upG, dnG and so on, column by column) and
+  // holds the other storey's air temperature as it was handed in before the step, so each can be stepped by itself,
+  // by a short step or a long one. slabHeat runs before every step (joinStoreys calls it):
+  //   - it sets the terms up for each pair of storeys, one over the other (a `link`, kept on both solver objects as
+  //     slabUp and slabDn; both rasterizers drop it, and it is made again here): the cells that are room on both
+  //     storeys, less the cells of an open well. 3D air (the storey shown) trades column by column with the flat
+  //     cells of the other storey that lie over or under each column;
+  //   - it makes the books balance: each side has counted the joules it gave up through the floor, with the other
+  //     side's temperature held still, so the two do not quite agree while both are moving. What one gave and the
+  //     other did not get is handed back as the same small change of air temperature on both sides, so each gets
+  //     it by the heat its air holds (for a short step a millionth of a degree). By halves it would not do: one
+  //     cell of 3D air holds a tenth of what the flat cells over it hold, and half of a long step's leftover
+  //     would move it by more than the step did;
+  //   - it hands each side the other's air temperature for the step to come.
+  // Returns [{ j: the lower storey, u, area: m2 of floor that passes heat, up: W going up through it right now }].
+  function dropSlabs(o) {
+    if (!o) return;
+    if (o.upH) { o.upH.fill(0); o.upJ.fill(0); o.upCells = new Int32Array(0); o.dnH.fill(0); o.dnJ.fill(0); o.dnCells = new Int32Array(0); }
+    if (o.upG) { o.upG.fill(0); o.upJ.fill(0); o.upCols = new Int32Array(0); o.dnG.fill(0); o.dnJ.fill(0); o.dnCols = new Int32Array(0); }
+    o.slabUp = null; o.slabDn = null;
+  }
+  function slabHeat(scene, sts, views) {
+    const n = sts.length, out = [];
+    if (n < 2) return out;
+    const u = betweenU(scene.env);
+    for (let j = 0; j + 1 < n; j++) {
+      const lo = views[j].o, hi = views[j + 1].o, sl = sts[j].sim, sh = sts[j + 1].sim, a = sl.dx * sl.dx;
+      let L = lo.slabUp;
+      if (!L || L !== hi.slabDn || L.lo !== lo || L.hi !== hi || L.u !== u) {
+        // (set up again: one side's half first, so nothing of an older link is left on either)
+        if (lo.upH) { lo.upH.fill(0); lo.upJ.fill(0); } else { lo.upG.fill(0); lo.upJ.fill(0); }
+        if (hi.dnH) { hi.dnH.fill(0); hi.dnJ.fill(0); } else { hi.dnG.fill(0); hi.dnJ.fill(0); }
+        const hole = new Set();
+        for (const W of sh.wells || []) for (const c of W.cells) hole.add(c);
+        const v3 = views[j].col ? views[j] : views[j + 1].col ? views[j + 1] : null, low3 = v3 && v3 === views[j];
+        const cells = [], cols = [], colAt = new Map(), of = [];
+        for (let c = 0; c < sl.n; c++) {
+          if (!(sl.roomOf[c] >= 0 && sh.roomOf[c] >= 0) || hole.has(c)) continue;
+          if (v3) {
+            const q = v3.col(c), c3 = low3 ? v3.top(q) : q;
+            if (!(v3.o.roomOf[c3] >= 0)) continue;
+            if (!colAt.has(q)) { colAt.set(q, cols.length); cols.push(q); }
+            of.push(colAt.get(q));
+          }
+          cells.push(c);
+        }
+        L = { lo, hi, u, j, cells: Int32Array.from(cells), cols: v3 ? Int32Array.from(cols) : null, of: v3 ? Int32Array.from(of) : null, low3, area: cells.length * a };
+        const flat = (o, H, name) => { for (const c of cells) H[c] = u / o.depth; o[name] = L.cells; };
+        if (v3 && low3) { for (const i of of) lo.upG[cols[i]] += u * a; for (const q of cols) lo.upCell[q] = v3.top(q); lo.upCols = L.cols; } else flat(lo, lo.upH, 'upCells');
+        if (v3 && !low3) { for (const i of of) hi.dnG[cols[i]] += u * a; hi.dnCols = L.cols; } else flat(hi, hi.dnH, 'dnCells');
+        lo.slabUp = L; hi.slabDn = L;
+      }
+      const { cells, cols, of } = L, vl = a * lo.depth, vh = a * hi.depth;
+      let up = 0;
+      if (!cols) {
+        // flat air on both sides: cell over cell
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i], e = lo.upJ[c] * vl + hi.dnJ[c] * vh;
+          if (e !== 0) { const d = e / (lo.rhoCp[c] * vl * lo.wz[c] + hi.rhoCp[c] * vh * hi.wz[c]); lo.T[c] += d; hi.T[c] += d; }
+          lo.upJ[c] = 0; hi.dnJ[c] = 0;
+          lo.upT[c] = hi.T[c]; hi.dnT[c] = lo.T[c];
+          up += u * a * (lo.T[c] - hi.T[c]);
+        }
+      } else {
+        // 3D air on one side: each of its columns with the flat cells over or under it
+        const three = L.low3 ? lo : hi, two = L.low3 ? hi : lo, J3 = L.low3 ? lo.upJ : hi.dnJ, J2 = L.low3 ? hi.dnJ : lo.upJ, v2 = L.low3 ? vh : vl;
+        const T3 = L.low3 ? lo.upT : hi.dnT, T2 = L.low3 ? hi.dnT : lo.upT, cell3 = (q) => (L.low3 ? three.upCell[q] : q), c3 = AIR.rhoCp * three.h * three.h * three.h;
+        const e = new Float64Array(cols.length), m = new Int32Array(cols.length), t = new Float64Array(cols.length), cap = new Float64Array(cols.length).fill(c3);
+        for (let i = 0; i < cells.length; i++) { const c = cells[i], k = of[i]; e[k] += J2[c] * v2; m[k]++; J2[c] = 0; cap[k] += two.rhoCp[c] * v2 * two.wz[c]; }
+        for (let k = 0; k < cols.length; k++) { const q = cols[k]; e[k] += J3[q]; J3[q] = 0; e[k] /= cap[k]; if (e[k] !== 0) three.T[cell3(q)] += e[k]; }      // (e: now the change of temperature)
+        for (let i = 0; i < cells.length; i++) { const c = cells[i], k = of[i]; if (e[k] !== 0) two.T[c] += e[k]; t[k] += two.T[c]; }
+        for (let k = 0; k < cols.length; k++) T3[cols[k]] = t[k] / m[k];
+        for (let i = 0; i < cells.length; i++) { const c = cells[i], t3 = three.T[cell3(cols[of[i]])]; T2[c] = t3; up += u * a * (L.low3 ? t3 - two.T[c] : two.T[c] - t3); }
+      }
+      out.push({ j, u, area: L.area, up });
+    }
+    return out;
   }
 
   // --- ducts between storeys ---------------------------------------------------------
@@ -2043,6 +2139,7 @@
     const roomOf = sim.roomOf;
     sim.clearSources();
     sim.join = null;      // (what joinStoreys added went with the sources)
+    dropSlabs(sim);       // (and the heat through the floor between storeys: slabHeat sets it up again)
     setHeights(scene, sim, gap, owner, shut);
     // the ceiling over the rooms, and the roof and attic above it (floor plans)
     { const st = storeyMasks(scene); sim.storeys = st.n; sim.storey = st.k; sim.over = st.over; sim.under = st.under; }      // (a building of several storeys: what is right above and below this one)
@@ -3279,7 +3376,7 @@
       t += T[c]; c2 += co2[c]; q += heat[c]; hw += sim.hum[c];
       const sv = src[c] - sim.crk[c]; if (sv > 0) sup += sv; else exh -= sv;      // (what fans and vents give and take; the air through the cracks has its own line)
     }
-    const volume = airVolume(sim, cells), ceil = sim.ceilingHeat(cells), side = sim.sideHeat(cells);
+    const volume = airVolume(sim, cells), ceil = sim.ceilingHeat(cells), side = sim.sideHeat(cells), other = sim.storeyHeat(cells);
     let lf = 0;
     for (let k = 0; k < n; k++) lf += sim.vent[cells[k]] + sim.mk[cells[k]];
     return {
@@ -3293,6 +3390,8 @@
       surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil + side, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
       // down through the floor and out with the air that leaks (W, negative: losing), and the outdoor air the leaks bring in (m3/s)
       floorLoss: sim.floorHeat(cells), leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
+      // through the floor between two storeys, W into the room: from the storey above and from the storey below
+      storeyUp: other.up, storeyDown: other.down,
       // how far the room's air sits above (or below) the outdoor air's pressure, Pa: what its fans and its cracks settle at
       pressure: pressureAt(sim, cells[0]), crack: (() => { let s = 0; for (let k = 0; k < n; k++) s += sim.crk[cells[k]]; return s * cellVol; })(),
     };
@@ -3540,6 +3639,8 @@
     if (out.env.ceiling === 'set') out.env.ceilingR = typed('ceilingR', s.env.ceilingR) || CEILINGS.set.rsi;
     if (out.env.ceiling === 'layers') out.env.ceilingLayers = cleanLayers(s.env.ceilingLayers) || ceilingLayersFor('r38');
     if (FLOORS[out.env.floor].rsi != null && typed('floorR', s.env.floorR)) out.env.floorR = typed('floorR', s.env.floorR);
+    // (the floor between two storeys: written down only when it is not the usual one)
+    if (s.env && own(BETWEENS, s.env.between) && s.env.between !== 'framed') { out.env.between = s.env.between; if (s.env.between === 'set') out.env.betweenR = typed('floorR', s.env.betweenR) || r4(layersR(BETWEENS.framed.layers).r); }
     let seq = 1;
     const W = sceneW(out), H = sceneH(out), ids = new Map();
     for (const w of Array.isArray(s.walls) ? s.walls : []) {
@@ -3840,7 +3941,7 @@
       id: 'twostorey', label: 'A house on two storeys, one air handler (floor plan)',
       build() {
         const s = newScene('plan'); s.name = 'A house on two storeys';
-        s.note = 'A small house on a cold day, seen from above, one storey at a time: pick the storey in the list at the top. One air handler, in the closet beside the stairs, heats both storeys. Its supply duct goes up through the floor at the duct riser (a round duct with a cross upstairs, a dashed ring down here) to the registers of two bedrooms and a bathroom. The only return grille is downstairs, at the foot of the stairs, so the air sent up has to come back down the stairs: show the second floor and click the stairs to see how much. Press Fast and give it half a day: the bedrooms end up 2 to 3 °F warmer than the living room, where the thermostat is. The cure is upstairs: click the duct that leaves the riser and set "Damper open" to 65%, and the two storeys stay within about 1 °F of each other. Then shut the stairs (click them and untick Open): now the air sent up is pushed out through the cracks upstairs, the first floor draws as much cold air in from outdoors, and the house cannot be kept warm.';
+        s.note = 'A small house on a cold day, seen from above, one storey at a time: pick the storey in the list at the top. One air handler, in the closet beside the stairs, heats both storeys. Its supply duct goes up through the floor at the duct riser (a round duct with a cross upstairs, a dashed ring down here) to the registers of two bedrooms and a bathroom. The only return grille is downstairs, at the foot of the stairs, so the air sent up has to come back down the stairs: show the second floor and click the stairs to see how much. Press Fast and give it half a day: the bedrooms end up about 2 °F warmer than the living room, where the thermostat is. The cure is upstairs: click the duct that leaves the riser and set "Damper open" to 65%, and the two storeys stay within about 1 °F of each other. Then shut the stairs (click them and untick Open): now the air sent up is pushed out through the cracks upstairs, the first floor draws as much cold air in from outdoors, and the house cannot be kept warm.';
         s.env = Object.assign(s.env, { tout: -5, tinit: 20, wind: 1.5, windFrom: 'W', rhOut: 60, rhIn: 35, ceiling: 'r38', leak: 'average', floor: 'slabIns' });
         s.roof = { kind: 'gable', pitch: 6, ridge: 'auto', over: 0.4, vent: 'code' };
         const X = { left: 2.6, stair: 5.4, mid: 7.6, right: 10.6 }, Y = { top: 1.4, bottom: 6.8 };
@@ -4165,6 +4266,6 @@
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
-    STOREYS_MOST, FLOOR_T, FLOOR_OVER, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
+    STOREYS_MOST, FLOOR_T, FLOOR_OVER, BETWEENS, betweenKey, betweenRsi, betweenU, slabHeat, dropSlabs, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
   };
 });

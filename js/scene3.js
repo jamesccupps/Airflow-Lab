@@ -45,6 +45,7 @@
     s3.tout = sim2.tout; s3.humOut = sim2.humOut;
     s3.clearFaces(); s3.clearSources();
     s3.join = null;      // (what S.joinStoreys added went with the sources)
+    S.dropSlabs(s3);     // (and the heat through the floor between storeys: S.slabHeat sets it up again)
 
     // ---- walls: the faces their centre lines cut, seen from above --------------------------
     const NU = nx + 1, wu = new Int16Array(NU * ny).fill(-1), su = new Float32Array(NU * ny);
@@ -978,16 +979,18 @@
       if (b >= 0 && roomOf[b] === r) surf -= s3.wallGb[m] * (T[b] - s3.wallT[m]);
     }
     // down through the floor, and out with the air that leaks
-    let down = 0, lk = 0, lf = 0;
+    let down = 0, lk = 0, lf = 0, sUp = 0, sDown = 0;      // (sUp, sDown: through the floor between storeys, from the storey above and from the one below)
     for (let m = 0; m < cells.length; m++) {
       const c = cells[m], col = c % sz;
       if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]);
       if (c < sz && s3.botG[c] > 0) down -= s3.botG[c] * (T[c] - s3.tBelow);
+      if (s3.upG[col] > 0 && s3.upCell[col] === c) sUp -= s3.upG[col] * (T[c] - s3.upT[col]);
+      if (c < sz && s3.dnG[c] > 0) sDown -= s3.dnG[c] * (T[c] - s3.dnT[c]);
       const vn = s3.vent[c] + s3.mk[c];
       if (vn > 0) { lk -= vn * (T[c] - (s3.tLeak == null ? s3.tout : s3.tLeak)); lf += vn; }
     }
     return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol, pressure: S.pressureAt(s3, cells[0]), crack: (() => { let q = 0; for (let m = 0; m < cells.length; m++) q += s3.crk[cells[m]]; return q * vol; })(),
-      tempFloor: lay[0], tempCeil: lay[top - 1], layers: lay, sideLoss: 0 });
+      tempFloor: lay[0], tempCeil: lay[top - 1], layers: lay, sideLoss: 0, storeyUp: sUp, storeyDown: sDown });
   }
 
   // 3D air as S.joinStoreys wants it (its opts.view, for the storey whose air this is): the cells of a well are the
@@ -997,7 +1000,9 @@
     const { nx, ny, sz, f, h } = s3, n2x = nx * f;
     const cols = (cells) => { const seen = new Set(); for (const c of cells) { const i = Math.min(nx - 1, ((c % n2x) / f) | 0), j = Math.min(ny - 1, (((c / n2x) | 0) / f) | 0); seen.add(i + nx * j); } return [...seen]; };
     const top = (q) => (s3.colLevels && s3.colLevels[q] > 0 ? s3.colLevels[q] : s3.nzR) - 1;
-    return { o: s3, vol: h * h * h, floor: (cells) => cols(cells).filter((q) => s3.roomOf[q] >= 0), ceil: (cells) => cols(cells).map((q) => q + sz * top(q)).filter((c) => s3.roomOf[c] >= 0) };
+    // (col, top: the column a cell of the plan stands in, and the highest cell of a column under its ceiling: for S.slabHeat)
+    const col = (c) => Math.min(nx - 1, ((c % n2x) / f) | 0) + nx * Math.min(ny - 1, (((c / n2x) | 0) / f) | 0);
+    return { o: s3, vol: h * h * h, floor: (cells) => cols(cells).filter((q) => s3.roomOf[q] >= 0), ceil: (cells) => cols(cells).map((q) => q + sz * top(q)).filter((c) => s3.roomOf[c] >= 0), col, top: (q) => q + sz * top(q) };
   }
   return { DT3, grid3, create3, reset3, refresh3, rasterize3, mirror, roomStats3, sun3, weather3, ffBegin3, ffEnd3, fastForward3, FF_SPIN3, view3 };
 });

@@ -55,6 +55,12 @@
       this.leakQ = 0; this.leakEla = 0;
       this.topT = F32(nx * ny); this.topJ = F64(nx * ny);                 // what is above each column's ceiling (C), and the heat (J) that has gone up since the roof model took it
       this.planRoof = null;
+      // The floor between two storeys (S.slabHeat in scene.js sets these up and hands in the other storey's air
+      // temperature before every step): for each column, W/K up through its ceiling to the air of the storey above
+      // (from the cell upCell) and down through its floor to the air of the storey below (from its lowest cell),
+      // that air's temperature, and the joules that have gone since slabHeat last took them.
+      this.upG = F32(nx * ny); this.upT = F32(nx * ny); this.upJ = F64(nx * ny); this.upCell = new Int32Array(nx * ny); this.upCols = new Int32Array(0);
+      this.dnG = F32(nx * ny); this.dnT = F32(nx * ny); this.dnJ = F64(nx * ny); this.dnCols = new Int32Array(0);
       // The levels from the floor to the ceiling. With an attic that is part of this air (set up by the
       // layout code) there are more levels above them: attic air under the roof, outdoor air over it.
       this.nzR = nz;
@@ -465,6 +471,9 @@
         if (g2 > 0) { const w = g2 * (T[q] - this.tBelow); T[q] -= k * w; bot += w; }
       }
       this.stats.topLoss = top; this.stats.botLoss = bot;
+      // through the floor between two storeys
+      { const cols = this.upCols, { upG, upT, upJ, upCell } = this; for (let m = 0; m < cols.length; m++) { const q = cols[m], c = upCell[q], w = upG[q] * (T[c] - upT[q]); T[c] -= k * w; upJ[q] += w * dt; } }
+      { const cols = this.dnCols, { dnG, dnT, dnJ } = this; for (let m = 0; m < cols.length; m++) { const q = cols[m], w = dnG[q] * (T[q] - dnT[q]); T[q] -= k * w; dnJ[q] += w * dt; } }
       if (this.hasMass) {
         const { massH, massC, massS, Tm } = this;
         for (let c = 0; c < n; c++) {
@@ -694,6 +703,8 @@
       }
       const topCell = this.topCell;
       for (let q = 0; q < sz; q++) if (topG[q] > 0) topJ[q] += topG[q] * (T[topCell[q]] - topT[q]) * Dt;
+      { const cols = this.upCols, { upG, upT, upJ, upCell } = this; for (let m = 0; m < cols.length; m++) { const q = cols[m]; upJ[q] += upG[q] * (T[upCell[q]] - upT[q]) * Dt; } }
+      { const cols = this.dnCols, { dnG, dnT, dnJ } = this; for (let m = 0; m < cols.length; m++) { const q = cols[m]; dnJ[q] += dnG[q] * (T[q] - dnT[q]) * Dt; } }
       // how far the rooms' air moved: sets the length of the next long step
       // (judged by where each room is heading, not by its flicker from one step to the next: see the flat solver)
       let ch = 0;
@@ -768,6 +779,8 @@
           if (hm > 0) { const a = this.massC[c] / Dt; ap += h * hm * a / (a + hm); b += h * hm * (a * this.Tm[c] + this.massS[c] + this.massQ[c]) / (a + hm); }
           if (c === topCell[c - sz * k]) { const g = this.topG[c - sz * k]; if (g > 0) { ap += g / h2; b += g / h2 * this.topT[c - sz * k]; } }
           if (k === 0) { const g = this.botG[c]; if (g > 0) { ap += g / h2; b += g / h2 * this.tBelow; } }
+          if (k === 0) { const g = this.dnG[c]; if (g > 0) { ap += g / h2; b += g / h2 * this.dnT[c]; } }
+          { const q = c - sz * k, g = this.upG[q]; if (g > 0 && c === this.upCell[q]) { ap += g / h2; b += g / h2 * this.upT[q]; } }
         } else if (rate) b += h * rate[c];
         if (isHum && this.soakH[c] > 0) {
           // what the room's materials hold, solved together with the air cell they trade vapour with

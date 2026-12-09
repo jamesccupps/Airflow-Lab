@@ -176,7 +176,18 @@
       // the part of a taller room's wall that stands above a lower room beside it: an outside wall the picture does not draw
       this.sideH = new Float32Array(n);        // W/m3.K between the air cell and the outdoor air through that part
       this.sideCells = new Int32Array(0);
-      this.planRoof = null;                    // the roof and attic of a floor plan (roof.js), stepped along with the air
+      // The floor between two storeys (set up by slabHeat in scene.js, which also hands each storey the other's air
+      // temperature before every step): up through the ceiling to the air of the storey above, down through the floor
+      // to the air of the storey below.
+      this.upH = new Float32Array(n);          // W/m3.K between the air cell and the air of the storey above it
+      this.upT = new Float32Array(n);          // that air's temperature
+      this.upJ = new Float64Array(n);          // J/m3 that has gone up since slabHeat last took it
+      this.upCells = new Int32Array(0);
+      this.dnH = new Float32Array(n);          // and the same down through the floor
+      this.dnT = new Float32Array(n);
+      this.dnJ = new Float64Array(n);
+      this.dnCells = new Int32Array(0);
+      this.planRoof = null;                   // the roof and attic of a floor plan (roof.js), stepped along with the air
       this.lin = null;
       this.gU = new Float32Array(nu); this.gV = new Float32Array(nv);
       this.filmU = new Uint8Array(nu); this.filmV = new Uint8Array(nv);
@@ -858,6 +869,16 @@
         const sideH = this.sideH, tb = this.tout;
         for (let k = 0; k < sc.length; k++) { const c = sc[k]; T[c] -= dt * sideH[c] * (T[c] - tb) / rhoCp[c] / wz[c]; }
       }
+      // through the floor between two storeys, to the air of the storey above and of the storey below
+      const uc = this.upCells, dc = this.dnCells;
+      if (uc.length) {
+        const { upH, upT, upJ } = this;
+        for (let k = 0; k < uc.length; k++) { const c = uc[k], q = upH[c] * (T[c] - upT[c]); T[c] -= dt * q / rhoCp[c] / wz[c]; upJ[c] += q * dt; }
+      }
+      if (dc.length) {
+        const { dnH, dnT, dnJ } = this;
+        for (let k = 0; k < dc.length; k++) { const c = dc[k], q = dnH[c] * (T[c] - dnT[c]); T[c] -= dt * q / rhoCp[c] / wz[c]; dnJ[c] += q * dt; }
+      }
     }
 
     // The leaks let in this much outdoor air (m3/s), shared out over the cells along the outside walls.
@@ -899,6 +920,15 @@
       let w = 0;
       for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (sideH[c] > 0) w += sideH[c] * (this.tout - T[c]); }
       return w * vol;
+    }
+
+    // Heat through the floor between two storeys into a set of cells right now, W (negative: the rooms are losing it):
+    // from the storey above, and from the storey below.
+    storeyHeat(cells) {
+      const { upH, upT, dnH, dnT, T } = this, vol = this.dx * this.dx * this.depth;
+      let up = 0, down = 0;
+      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (upH[c] > 0) up += upH[c] * (upT[c] - T[c]); if (dnH[c] > 0) down += dnH[c] * (dnT[c] - T[c]); }
+      return { up: up * vol, down: down * vol };
     }
 
     // Heat going up through the ceilings of a set of cells right now, W (negative: the rooms are losing it).
@@ -1276,6 +1306,8 @@
         }
       }
       { const tc = this.topCells, { topH, topT, topJ } = this; for (let k = 0; k < tc.length; k++) { const c = tc[k]; topJ[c] += topH[c] * (T[c] - topT[c]) * Dt; } }
+      { const uc = this.upCells, { upH, upT, upJ } = this; for (let k = 0; k < uc.length; k++) { const c = uc[k]; upJ[c] += upH[c] * (T[c] - upT[c]) * Dt; } }
+      { const dc = this.dnCells, { dnH, dnT, dnJ } = this; for (let k = 0; k < dc.length; k++) { const c = dc[k]; dnJ[c] += dnH[c] * (T[c] - dnT[c]) * Dt; } }
       // How far the air temperature moved in this step, judged by the average of each room (of all
       // the air when nothing is walled in). Churning air that is not warming or cooling overall
       // does not count, so a room with a strong plume can still be stepped a long way.
@@ -1399,6 +1431,10 @@
             if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tout; }
             const sh = this.sideH[c];
             if (sh > 0 && !sc) { ap += dx * sh; b += dx * sh * this.tout; }
+            const uh = this.upH[c];
+            if (uh > 0 && !sc) { ap += dx * uh; b += dx * uh * this.upT[c]; }
+            const dh = this.dnH[c];
+            if (dh > 0 && !sc) { ap += dx * dh; b += dx * dh * this.dnT[c]; }
           }
           else if (rate) b += dx * rate[c];
           if (isHum && this.soakH[c] > 0) {
