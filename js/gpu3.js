@@ -433,7 +433,7 @@ void main() {
       // 3. the scalars with that flow, in as many sub-steps as the fastest air needs
       let nsub = Math.ceil(1.25 * this.maxOut * dt / h / 0.5);
       if (!(nsub >= 1)) nsub = 1; else if (nsub > 60) nsub = 60;
-      const dts = dt / nsub, nums = { phiOut: [s3.tout, s3.humOut, 0, 0], ref: [tsum / n, 0, 0, 0], cdt: dts / h, dts, h };
+      const dts = dt / nsub, nums = { phiOut: [s3.tFar, s3.humOut, 0, 0], ref: [tsum / n, 0, 0, 0], cdt: dts / h, dts, h };
       let from = 'scaA', to = 'scaB';
       for (let q = 0; q < nsub; q++) { this.pass('scalar', to, { sca: T[from], vel: T.velA, flag: T.flag, cell: T.cell, sup: T.sup }, nums); const sw = from; from = to; to = sw; }
       // bring it all back

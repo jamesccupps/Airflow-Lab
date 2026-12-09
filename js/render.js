@@ -721,6 +721,19 @@
         ctx.stroke();
       }
 
+      // a basement: what lies outside its walls is the ground
+      if (this.sim.tgnd != null && this.sim.roomOf) {
+        const ro = this.sim.roomOf, nx = this.sim.nx, ny = this.sim.ny, dx = this.sim.dx, vw = state.view, s = vw.scale;
+        ctx.fillStyle = state.layer === 'smoke' ? 'rgba(92,70,48,0.9)' : 'rgba(46,33,22,0.92)';
+        for (let j = 0; j < ny; j++) {
+          let i0 = -1;
+          for (let i = 0; i <= nx; i++) {
+            const out = i < nx && ro[i + j * nx] === -2;
+            if (out && i0 < 0) i0 = i;
+            else if (!out && i0 >= 0) { ctx.fillRect((i0 * dx - vw.x) * s, (j * dx - vw.y) * s, (i - i0) * dx * s + 0.6, dx * s + 0.6); i0 = -1; }
+          }
+        }
+      }
       if (this.wallsDirty) { this.drawWalls(state); this.wallsDirty = false; }
       ctx.globalAlpha = state.layer === 'temp' ? 0.6 : 0.97;
       ctx.drawImage(this.wallLayer, 0, 0, this.cssW, this.cssH);
@@ -1321,8 +1334,9 @@
 
     drawWind(ctx, app, x, y) {
       // the weather right now (it may be changing through the day)
-      const wx = this.sim.weather || app.state.scene.env, env = { wind: wx.wind, windFrom: wx.windFrom }, windy = env.wind > 0;
-      const text = 'Outdoors ' + app.fmt.temp(this.sim.tout, 0) + ' · ' + (windy ? 'wind ' + app.fmt.wind(env.wind) : 'no wind') + (wx.mode && wx.mode !== 'steady' ? ' · ' + app.fmt.clock(wx.hour, wx.day) : '');
+      const wx = this.sim.weather || app.state.scene.env, below = this.sim.tgnd != null, env = { wind: wx.wind, windFrom: wx.windFrom }, windy = env.wind > 0 && !below;
+      // (round a basement: the ground and its temperature, with the outdoor air's after it; no wind blows there)
+      const text = (below ? 'In the ground: ' + app.fmt.temp(this.sim.tgnd, 0) + ' round it · outdoors ' + app.fmt.temp(this.sim.tout, 0) : 'Outdoors ' + app.fmt.temp(this.sim.tout, 0) + ' · ' + (windy ? 'wind ' + app.fmt.wind(env.wind) : 'no wind')) + (wx.mode && wx.mode !== 'steady' ? ' · ' + app.fmt.clock(wx.hour, wx.day) : '');
       if (!windy) { this.label(ctx, text, x + 4, y + 12, 'left'); return; }
       const section = app.state.scene.mode === 'section';
       let ang = 0;

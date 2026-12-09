@@ -451,6 +451,53 @@
     storeyChanged();
     toast(S.storeyName(sc, S.storeyNow(sc)) + ' added, with the outside walls of the storey under it. Draw its rooms, windows and equipment.', 6000);
   }
+  // Put a basement under the building: a new lowest storey, in the ground, with the outside walls of the storey over
+  // it in poured concrete. It gets a solver object of its own; every other storey keeps its air.
+  function addBasement() {
+    const sc = state.scene;
+    if (sc.mode !== 'plan' || S.hasBasement(sc)) return;
+    if (S.storeyCount(sc) >= S.STOREYS_MOST) { toast('A building here has ' + S.STOREYS_MOST + ' storeys at most.', 4000); return; }
+    if (state.dirty) { S.rasterize(sc, state.sim); state.dirty = false; }
+    const sts = S.storeySims(sc, state.sim), ids = new Set();
+    for (const rm of Loads.takeoff(sc, state.sim)) if ((rm.storey || 0) === 0) for (const q of rm.pieces) if (!q.above) ids.add(q.wall);
+    const walls = sts[0].scene.walls.filter((w) => ids.has(w.id));
+    if (!walls.length) { toast('Draw the rooms of the building first: a basement starts with the outside walls of the storey over it.', 5000); return; }
+    undoStack.push(lastCommitted); if (undoStack.length > 200) undoStack.shift();
+    redoStack.length = 0;
+    const was = S.storeyNow(sc);
+    S.addBasement(sc, walls);
+    S.showStorey(sc, was + 1);      // (the storey that was shown, one place up now: its solver object is still the one drawn)
+    liveSim(S.switchStorey(sc, state.sim, 0));
+    storeyChanged();
+    toast('Basement added under the building, with the outside walls of the storey over it in poured concrete. Draw its rooms and equipment; stairs and duct risers go on the storey above (Between storeys).', 8000);
+  }
+  // A basement under the building (Conditions): the button that adds one, or, with one, how far its walls stand out
+  // of the ground, what is under its slab and the deep ground's temperature.
+  function basementFields(body) {
+    const sc = state.scene, env = sc.env;
+    if (!S.hasBasement(sc)) {
+      const row = el('div', 'field wide'), b = el('button', 'btn', 'Add a basement');
+      b.type = 'button'; b.dataset.k = 'basementadd'; b.title = 'A new lowest storey, in the ground, with the outside walls of the storey over it in poured concrete';
+      b.addEventListener('click', addBasement);
+      row.append(b); body.append(row);
+      if (S.storeyCount(sc) > 1) checkField(body, 'The lowest storey is a basement (in the ground)', false, () => { S.setBasement(sc, true); commit(); renderEnv(); }).querySelector('input').dataset.k = 'basementis';
+      return;
+    }
+    const B = S.basementOf(sc), tg = S.groundNear(env), kr = CONV.rvalue();
+    body.append(el('div', 'live-title', 'Basement'));
+    const o = lenField(body, 'Its walls stand out of the ground', B.out, (v) => { sc.basement.out = Math.round(Math.max(0, Math.min(B.depth - S.BASEMENT.least, v || 0)) * 1e4) / 1e4; commit(); renderEnv(); }, 'level with it');
+    o.querySelector('input').dataset.k = 'basementout'; o.title = 'How far the top of the basement\'s walls is above the ground. That part loses heat to the outdoor air; the rest of the wall is in the ground.';
+    const f = numField(body, { label: 'Insulation under its floor', conv: kr, value: B.floorR, min: 0, max: S.TYPED.floorR[1], onChange: (v) => { const r = S.typed('floorR', v); if (r) sc.basement.floorR = r; else delete sc.basement.floorR; commit(); renderEnv(); } });
+    f.querySelector('input').dataset.k = 'basementfloor'; f.title = 'Under its concrete slab. None: a bare slab on the ground.';
+    const g = numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); renderEnv(); } });
+    g.querySelector('input').dataset.k = 'tground'; g.title = 'The deep ground, which sits near the average outdoor temperature of the whole year.';
+    const wall = sc.walls.length || S.storeyNow(sc) !== 0 ? S.storeyPlan(sc, 0).walls[0] : null, uw = wall && B.zf > 0 ? S.wallBelowOf(wall, B.zf) : 0;
+    const per = (u) => (us() ? (u / 5.678).toFixed(2) + ' BTU/h for each sq ft and °F' : u.toFixed(2) + ' W for each m² and °C');
+    body.append(el('p', 'hintline', 'The lowest storey is in the ground: its floor lies ' + fmt.len(B.zf) + ' under it. Its walls and its floor lose heat to the ground, less the deeper and the further in (the handbook\'s sums for walls and floors below the ground)'
+      + (uw > 0 ? ': the part of its walls under the ground passes ' + per(uw) + ' on the average' : '') + '. The ground near the surface follows the weather of the past weeks, not of the hour: it is taken as ' + fmt.temp(tg, 0)
+      + ', halfway between the deep ground and outdoors. The part of the walls that stands out of the ground loses to the outdoor air, and so does a window or a door in them, which stays shut. No sun reaches a basement.'));
+    checkField(body, 'The lowest storey is a basement (in the ground)', true, () => { S.setBasement(sc, null); commit(); renderEnv(); }).querySelector('input').dataset.k = 'basementis';
+  }
   function removeStorey(k) {
     const sc = state.scene, name = S.storeyName(sc, k);
     if (S.storeyCount(sc) < 2) return;
@@ -1391,7 +1438,8 @@
         c.querySelector('select').dataset.k = 'roomceiling'; c.title = 'The ceiling over this room, where it is not the one the building has (under Conditions).';
         if (mine.ceiling === 'set') numField(body, { label: 'Its R-value', conv: CONV.rvalue(), value: mine.ceilingR, min: S.TYPED.ceilingR[0], max: S.TYPED.ceilingR[1], onChange: (v) => set({ ceilingR: v }) });
         if (mine.ceiling === 'layers') layersEditor(body, mine.ceilingLayers, false, (list) => set({ ceilingLayers: list }));
-        if (S.storeyNow(sc) > 0) body.append(el('p', 'hintline', 'This storey stands on the one below: through its floor heat passes only to and from that storey, except where it sticks out over outdoor air.'));
+        if (S.isBasement(sc)) body.append(el('p', 'hintline', 'This room is in the basement: its floor lies on the ground, ' + fmt.len(S.basementOf(sc).zf) + ' under it, and loses heat to it (Basement, under Conditions).'));
+        else if (S.storeyNow(sc) > 0) body.append(el('p', 'hintline', 'This storey stands on the one below: through its floor heat passes only to and from that storey, except where it sticks out over outdoor air.'));
         else {
           const f = selectField(body, { label: 'Under the floor', wide: true, value: mine.floor || '', options: [['', 'As the building: ' + asFloor]].concat(Object.entries(S.FLOORS).map(([k, m]) => [k, m.label])), onChange: (v) => set({ floor: v || undefined, floorR: undefined }) });
           f.querySelector('select').dataset.k = 'roomfloor'; f.title = 'What is under this room\'s floor, where it is not what the building stands on (under Conditions).';
@@ -1935,9 +1983,11 @@
       body.append(el('p', 'hintline', sc.roof.kind === 'none' ? 'With no roof drawn, the ceiling loses heat to the outdoor temperature, as under a well-aired attic.' : 'Click the roof in the Side view or 3D for the attic temperature, snow and ice.'));
       selectField(body, { label: 'Under the floor', wide: true, value: env.floor || 'none', options: Object.entries(S.FLOORS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.floor = v; delete env.floorR; commit(); renderEnv(); } });
       const fl = S.floorOf(env), ownFl = ownShells();
-      if (S.storeyCount(sc) > 1) body.append(el('p', 'hintline', 'This is under the lowest storey. An upper storey stands on the one below it; where it sticks out over outdoor air its floor is taken as insulated to ' + fmt.rvalue(S.FLOOR_OVER.rsi) + '.'));
+      if (S.hasBasement(sc)) body.append(el('p', 'hintline', 'With a basement under the building, this is under the part of the ' + S.storeyName(sc, 1).toLowerCase() + ' that does not stand over the basement. An upper storey stands on the one below it; where it sticks out over outdoor air its floor is taken as insulated to ' + fmt.rvalue(S.FLOOR_OVER.rsi) + '.'));
+      else if (S.storeyCount(sc) > 1) body.append(el('p', 'hintline', 'This is under the lowest storey. An upper storey stands on the one below it; where it sticks out over outdoor air its floor is taken as insulated to ' + fmt.rvalue(S.FLOOR_OVER.rsi) + '.'));
       if (fl.rsi != null) floorRField(body, env, (r) => { if (r) env.floorR = r; else delete env.floorR; commit(); renderEnv(); });
       if (S.storeyCount(sc) > 1) betweenFields(body);
+      basementFields(body);
       if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
       else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
@@ -1945,7 +1995,7 @@
         // damp earth under the floor wets the air that leaks in through it (a room of its own over a crawl space counts)
         selectField(body, { label: 'Ground under it', wide: true, value: env.ground || 'dry', options: Object.entries(S.GROUNDS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ground = v; commit(); renderEnv(); } });
         if (env.ground === 'damp') {
-          numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });
+          if (!S.hasBasement(sc)) numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });      // (with a basement it is among the basement's settings)
           body.append(el('p', 'hintline', (S.LEAKS[env.leak] || S.LEAKS.none).ach50 ? 'About half of the air that leaks in comes up through the floor, carrying the moisture of the damp ground: the rooms stay damp through a dry winter. The deep ground sits near the average outdoor temperature of the whole year.' : 'This matters once the building leaks: pick how leaky it is under Air leaks.'));
         }
       }
@@ -2492,7 +2542,7 @@
       }
     }
     const where = sim.roomOf ? sim.roomOf[cell] : -1, sp = sim.spd[cell];
-    const rows = [['tip-title', where >= 0 ? 'Room air' : where === -2 ? 'Outdoor air' : 'Air in the opening'],
+    const rows = [['tip-title', where >= 0 ? 'Room air' : where === -2 ? (sim.tgnd != null ? 'The ground round the basement' : 'Outdoor air') : 'Air in the opening'],
       ['tip-line', fmt.temp(sim.T[cell]) + ' · ' + (sp < 0.03 ? 'still' : 'moving at ' + fmt.speed(sp))]];
     rows.push(['tip-line', 'Humidity ' + Math.round(100 * psy.rhOf(sim.T[cell], sim.hum[cell])) + ' % · dew point ' + fmt.temp(psy.dewPoint(sim.hum[cell]), 0)]);
     if (sim.co2Active) rows.push(['tip-line', 'CO₂ ' + commas(420 + sim.co2[cell]) + ' ppm']);

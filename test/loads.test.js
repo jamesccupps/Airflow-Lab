@@ -3015,5 +3015,279 @@ console.log('L27. heat through the floor between two storeys');
       `${had} cells before, ${sim.dnCells.length} after`);
   }
 }
+console.log('L28. a basement as a storey of its own');
+{
+  const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js')), Report = require(path.join(__dirname, '..', 'js', 'report.js')), Season = require(path.join(__dirname, '..', 'js', 'season.js'));
+  const Sizing = require(path.join(__dirname, '..', 'js', 'sizing.js')), Compare = require(path.join(__dirname, '..', 'js', 'compare.js'));
+  // One room, 4.8 by 3.8 m inside and 2.5 m high, on the ground, and the same room under it as a basement with walls
+  // of 20 cm of poured concrete that stand 1 ft out of the ground. Nothing leaks, R-19 over the top ceiling with no
+  // roof drawn, no heat stored but in the air and the walls. It is 20 C indoors, -10 C outdoors, and the deep ground
+  // is at 10 C. o.heat: [basement, first floor] have a heater on a thermostat at 20 C. The scene comes back showing
+  // the basement.
+  const cellar = (env, o) => {
+    o = o || {};
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'none', tground: 10 }, env || {});
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2);
+    const sc = S.normalize(s), heat = (k) => { if (!o.heat || o.heat[k]) S.addDevice(sc, 'heater', 5.5, 4, 0, { power: 4000, tstat: true, setpoint: 20 }); };
+    heat(1);
+    S.addBasement(sc, sc.walls.slice(0, 4));
+    heat(0);
+    if (o.basement) Object.assign(sc.basement, o.basement);
+    if (o.light) for (const w of sc.walls) w.mat = 'stud2x4';
+    if (o.more) o.more(sc);
+    return sc;
+  };
+  const DT = S.SIM_DT, P = 2 * (4.8 + 3.8), A = 4.8 * 3.8, K = 1.4, hi = FILM_STILL, rConc = 0.2 / 1.4, OUT = 0.3048, ZF = 2.5 - OUT;
+  const meanT = (o) => { let t = 0; for (const c of o.indoorCells) t += o.T[c]; return t / o.indoorCells.length; };
+  // the handbook's sums, written out again
+  const wallU = (r, z1, z2) => 2 * K / (Math.PI * (z2 - z1)) * (Math.log(z2 + 2 * K * r / Math.PI) - Math.log(z1 + 2 * K * r / Math.PI));
+  const floorAvg = (r, zf, wb) => 2 * K / (Math.PI * wb) * (Math.log(wb / 2 + zf / 2 + K * r / Math.PI) - Math.log(zf / 2 + K * r / Math.PI));
+  // a floor a by b (a the shorter side), every point of it by how far it is from the nearest wall: the strip at x from the walls is
+  // 2 (a + b) - 8 x long, so the sum is (k / pi) x the integral of (2 (a + b) - 8 x) / (x + c) from 0 to a / 2
+  const floorSum = (r, zf, a, b) => { const c = zf / 2 + K * r / Math.PI; return K / Math.PI * ((2 * (a + b) + 8 * c) * Math.log((a / 2 + c) / c) - 4 * a); };
+  const rSlab = 0.1016 / 1.4 + 1 / hi, uBelow = wallU(rConc + 1 / hi, 0, ZF), uAbove = 1 / (2 / hi + rConc);
+  const wallsHand = uBelow * ZF * P, aboveHand = uAbove * OUT * P, floorHand = floorSum(rSlab, ZF, 3.8, 4.8);
+  const rest = (scene, sim, hours) => {
+    let dt = 5;
+    S.joinStoreys(scene, sim);
+    while (sim.time < hours * 3600) {
+      S.ffBegin(sim, dt, scene); S.ffStoreys.begin(scene, sim, dt);
+      for (let k = 0; k < S.FF_SPIN; k++) { sim.step(DT); sim.addMean(); S.ffStoreys.spin(scene, sim); }
+      const used = dt; dt = Math.min(S.ffEnd(sim, used), S.ffStoreys.end(scene, sim, used));
+    }
+  };
+
+  // --- (a) the handbook's sums
+  check('a wall under the ground by the handbook\'s sum: its own figures for a bare concrete wall come out, 2.468 W/m2K over the first foot down to 0.902 over eight feet',
+    near(S.wallBelowU(0.26, 0, 0.3), 2.468, 5e-4) && near(S.wallBelowU(0.26, 0, 0.6), 1.898, 5e-4) && near(S.wallBelowU(0.26, 0, 0.9), 1.571, 5e-4) && near(S.wallBelowU(0.26, 0, 1.2), 1.353, 5e-4)
+    && near(S.wallBelowU(0.26, 0, 1.5), 1.195, 5e-4) && near(S.wallBelowU(0.26, 0, 1.8), 1.075, 5e-4) && near(S.wallBelowU(0.26, 0, 2.1), 0.980, 5e-4) && near(S.wallBelowU(0.26, 0, 2.4), 0.902, 5e-4) && S.SOIL_K === 1.4,
+    [0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1, 2.4].map((z) => S.wallBelowU(0.26, 0, z).toFixed(3)).join(', '));
+  {
+    // at one depth it is the wall in line with a quarter circle of soil; between two depths, that summed
+    let s = 0; const n = 4000; for (let i = 0; i < n; i++) { const z = 0.5 + (i + 0.5) * 1.5 / n; s += 1 / (0.7 + Math.PI * z / (2 * K)); }
+    let f = 0; for (let i = 0; i < n; i++) { const x = (i + 0.5) * 3 / n; f += 1 / (0.4 + Math.PI * (x + 1) / K); }
+    check('at a depth z it is 1 / (the wall + pi z / 2k of soil), and between two depths that added up; a floor x from the wall is 1 / (the slab + pi (x + half its depth) / k), which across half the width is the handbook\'s average',
+      near(S.wallBelowU(0.7, 1, 1), 1 / (0.7 + Math.PI / (2 * K)), 1e-12) && near(S.wallBelowU(0.7, 0.5, 2), s / n, 1e-6) && near(S.wallBelowU(0.7, 0.5, 2), wallU(0.7, 0.5, 2), 1e-12)
+      && near(S.floorBelowU(0.4, 2, 1.5), 1 / (0.4 + Math.PI * 2.5 / K), 1e-12) && near(S.floorBelowAvg(0.4, 2, 6), f / n, 1e-6) && near(S.floorBelowAvg(0.4, 2, 6), floorAvg(0.4, 2, 6), 1e-12),
+      `a wall of R 0.7 from 0.5 to 2 m down: ${S.wallBelowU(0.7, 0.5, 2).toFixed(4)} W/m2K; a floor 6 m wide, 2 m down: ${S.floorBelowAvg(0.4, 2, 6).toFixed(4)} W/m2K`);
+    check('the ground near the surface is halfway between the deep ground and outdoors: 0 C for 10 C deep and -10 C outdoors', S.groundNear({ tground: 10, tout: -10 }) === 0 && S.groundNear({ tground: 12, tout: 30 }) === 21 && S.groundNear({ tout: 0 }) === 5, '');
+  }
+
+  // --- (b) the layout: names, heights, what is kept
+  {
+    const scene = cellar(), B = S.basementOf(scene);
+    check('a basement is put under the building as its lowest storey and shown: walls of poured concrete where the storey over it has its outside walls, 1 ft out of the ground',
+      S.storeyCount(scene) === 2 && S.storeyNow(scene) === 0 && S.hasBasement(scene) && S.isBasement(scene) && scene.walls.length === 4 && scene.walls.every((w) => w.mat === 'concrete' && w.r == null && !w.layers)
+      && S.storeyName(scene, 0) === 'Basement' && S.storeyName(scene, 1) === 'First floor' && near(B.out, OUT, 1e-9) && near(B.zf, ZF, 1e-9) && near(S.groundLevel(scene), ZF, 1e-9) && S.groundStorey(scene) === 1 && S.storeysAbove(scene) === 1
+      && !S.addBasement(scene, []), `${S.storeyName(scene, 0)}, ${S.storeyName(scene, 1)}; its floor ${B.zf.toFixed(3)} m under the ground`);
+    const again = S.normalize(JSON.parse(JSON.stringify(Object.assign({}, scene, { basement: { out: 0.5, floorR: 1.76 } })))), lone = S.normalize(JSON.parse(JSON.stringify(Object.assign({}, scene, { storeys: undefined, storey: undefined }))));
+    const up = S.normalize(JSON.parse(JSON.stringify(scene))); S.showStorey(up, 1);
+    const ft = S.normalize(JSON.parse(JSON.stringify(scene))); S.convertGrid(ft, 'ft'); const back = JSON.parse(JSON.stringify(ft)); S.convertGrid(back, 'm');
+    const gone = S.normalize(JSON.parse(JSON.stringify(scene))); S.removeStorey(gone, 0);
+    const three = S.normalize(JSON.parse(JSON.stringify(scene))); S.showStorey(three, 1); S.addStorey(three, three.walls.slice(0, 4)); S.removeStorey(three, 2);
+    check('a saved file keeps it; a layout of one storey has none; it goes with its storey when that is taken away, and stays when another is; on the other storey nothing is a basement',
+      again.basement.out === 0.5 && again.basement.floorR === 1.76 && near(S.basementOf(again).rf, rSlab + 1.76, 1e-9) && !lone.basement && !S.hasBasement(lone) && S.groundLevel(lone) === 0
+      && S.hasBasement(up) && !S.isBasement(up) && !gone.basement && S.storeyCount(gone) === 1 && S.hasBasement(three) && S.storeyCount(three) === 2
+      && near(ft.basement.out, 0.3048, 1e-9) && near(back.basement.out, 0.3, 1e-9), `out ${again.basement.out} m, R ${again.basement.floorR} under the slab; in feet ${(ft.basement.out / 0.0254).toFixed(1)} in, back in metres ${back.basement.out} m`);
+    // a basement under a building of two storeys: every storey moves one place up and keeps its air
+    const two = cellarless(2), sim2 = S.createSim(two), before = S.storeySims(two, sim2).map((st) => st.sim);
+    for (const c of sim2.indoorCells) sim2.T[c] = 23;
+    const was = S.storeyNow(two);
+    S.addBasement(two, S.storeyPlan(two, 0).walls.slice(0, 4)); S.showStorey(two, was + 1);
+    const simB = S.switchStorey(two, sim2, 0), after = S.storeySims(two, simB);
+    check('under a building of two storeys: three storeys, the basement lowest, and the two that were there keep their solver objects and their air',
+      after.length === 3 && after[0].sim === simB && after[1].sim === before[0] && after[2].sim === before[1] && after[2].sim === sim2 && near(meanT(sim2), 23, 1e-9) && simB.tgnd === 0 && after[1].sim.tgnd == null && after[2].sim.tgnd == null
+      && after.map((st) => st.name).join() === 'Basement,First floor,Second floor' && near(after[1].base, 2.5 + 0.3048, 1e-9) && S.storeysAbove(two) === 2, after.map((st) => st.name).join(', '));
+  }
+  function cellarless(n) {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'none', tground: 10 });
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2);
+    const sc = S.normalize(s);
+    for (let k = 1; k < n; k++) S.addStorey(sc, sc.walls.slice(0, 4));
+    return sc;
+  }
+
+  // --- (c) what the model is given: the walls, the part of them out of the ground, the floor
+  {
+    const scene = cellar(), sim = S.createSim(scene), up = S.storeySims(scene, sim)[1].sim, bl = sim.below;
+    let outT = 0, outN = 0; for (let c = 0; c < sim.n; c++) if (sim.roomOf[c] === -2) { outT += sim.T[c]; outN++; }
+    check('round the basement the cells outside its walls are ground at 0 C, no wind blows there and no sun shines; the storey over it has the outdoor air as before',
+      sim.tgnd === 0 && near(outT / outN + 100, 100, 1e-9) && sim.fieldWind === 0 && sim.tout === -10 && up.tgnd == null && up.tout === -10 && !up.below && sim.planRoof.cells.length === 0 && sim.topCells.length === 0,
+      `${outN} cells of ground at ${(outT / outN).toFixed(2)} C`);
+    check('the walls under the ground, 2.195 m of them round 17.2 m: the handbook\'s sum for a 20 cm concrete wall, 0.949 W/m2K on the average', near(bl.wallUA, wallsHand, 1e-9) && near(uBelow, 0.949, 1e-3), `${bl.wallUA.toFixed(2)} W/K; by hand ${wallsHand.toFixed(2)}`);
+    let side = 0; for (const c of sim.sideCells) side += sim.sideH[c]; side *= sim.dx * sim.dx * sim.depth;
+    check('the foot of wall that stands out of the ground loses to the outdoor air like any wall: its area over (the concrete and a film of still air on each face)', near(bl.aboveUA, aboveHand, 1e-9) && near(side, aboveHand, 1e-6) && sim.sideCells.length === 2 * (48 + 38) - 4, `${side.toFixed(2)} W/K on ${sim.sideCells.length} cells along the walls; by hand ${aboveHand.toFixed(2)}`);
+    let fl = 0; for (const c of sim.botCells) fl += sim.botH[c]; fl *= sim.dx * sim.dx * sim.depth;
+    const mid = sim.cellAt(4.5, 4), edge = sim.cellAt(2.15, 4);
+    check('the floor, every cell by how far it is from the outside walls: the sum over the 4.8 by 3.8 m is the hand sum, the middle loses the least, and it comes to more than the handbook\'s average for a long basement of that width, which counts no end walls',
+      near(fl, floorHand, 0.005) && near(bl.floorUA, fl, 1e-6) && sim.botCells.length === 1824 && near(bl.floorU[mid], S.floorBelowU(rSlab, ZF, 1.85), 1e-6) && near(bl.floorU[edge], S.floorBelowU(rSlab, ZF, 0.05), 1e-6) && bl.floorU[mid] < 0.7 * bl.floorU[edge]
+      && fl > floorAvg(rSlab, ZF, 3.8) * A && fl < 1.2 * floorAvg(rSlab, ZF, 3.8) * A, `${fl.toFixed(3)} W/K; by hand ${floorHand.toFixed(3)}; the handbook's average x the area ${(floorAvg(rSlab, ZF, 3.8) * A).toFixed(3)}; ${bl.floorU[edge].toFixed(3)} W/m2K by the wall, ${bl.floorU[mid].toFixed(3)} in the middle`);
+  }
+  {
+    // level with the ground, deeper, insulated
+    const flush = cellar({}, { basement: { out: 0 } }), sf = S.createSim(flush);
+    const ins = cellar({}, { basement: { out: 0.6, floorR: 1.76 } }), si = S.createSim(ins);
+    for (const w of ins.walls) w.r = 1.9; S.rasterize(ins, si);
+    const uI = wallU(1.9 + 1 / hi, 0, 1.9);
+    check('level with the ground, nothing of the walls meets the outdoor air; walls insulated to R 1.9 and 0.6 m out of the ground, with R 1.76 under the slab: the sums again',
+      sf.sideCells.length === 0 && sf.below.aboveUA === 0 && near(sf.below.wallUA, wallU(rConc + 1 / hi, 0, 2.5) * 2.5 * P, 1e-9)
+      && near(si.below.wallUA, uI * 1.9 * P, 1e-9) && near(si.below.aboveUA, 0.6 * P / (2 / hi + 1.9), 1e-9) && near(si.below.floorUA, floorSum(rSlab + 1.76, 1.9, 3.8, 4.8), 0.005),
+      `flush: ${sf.below.wallUA.toFixed(2)} W/K to the ground; insulated: ${si.below.wallUA.toFixed(2)} W/K to the ground, ${si.below.aboveUA.toFixed(2)} to the air, floor ${si.below.floorUA.toFixed(2)}`);
+  }
+
+  // --- (d) a window in a basement wall, and the leaks
+  {
+    const plain = cellar(), sp = S.createSim(plain);
+    const scene = cellar({}, { more: (sc) => { const o = S.addOpening(sc, sc.walls[0], 2.5, 0.8, 'window', true, 'double'); o.z0 = 1.9; o.z1 = 2.35; } }), sim = S.createSim(scene);
+    const hO = 0.45, gO = 0.8 * hO / (1 / 4.9 + 2 / hi), gW = 0.8 * Math.min(hO, OUT) * uAbove;
+    let same = true; for (let c = 0; c < sim.n; c++) if (sim.solid[c] !== sp.solid[c] || sim.roomOf[c] !== sp.roomOf[c]) same = false;
+    check('a window in a basement wall is in the part above the ground: the grid keeps the wall whole (it stays shut even when it is set open), and it loses to the outdoor air what its glass passes, in place of the wall it takes up',
+      same && near(sim.below.openUA, gO, 1e-9) && near(sim.below.aboveUA, aboveHand - gW, 1e-9) && near(sim.below.wallUA, wallsHand, 1e-9) && sim.closedComps.length === sp.closedComps.length,
+      `${sim.below.openUA.toFixed(3)} W/K through the glass, ${(aboveHand - sim.below.aboveUA).toFixed(3)} W/K less through the wall`);
+    const leaky = cellar({ leak: 'leaky' }), sl = S.createSim(leaky), upL = S.storeySims(leaky, sl)[1].sim, ach = S.LEAKS.leaky.ach50, flush = cellar({ leak: 'leaky' }, { basement: { out: 0 } }), sfl = S.createSim(flush);
+    check('a basement leaks only through the part of its walls out of the ground, that share of what a storey of its size would; level with the ground it does not leak; and the house over it leaks as a house of one storey',
+      near(sl.leakEla, S.leakArea(ach, A * 2.5) * OUT / 2.5, 1e-9) && near(upL.leakEla, S.leakArea(ach, A * 2.5), 1e-9) && sl.above === 1 && upL.above === 1 && sl.ventCells.length > 0 && sfl.leakEla === 0 && sfl.ventCells.length === 0,
+      `${sl.leakEla.toFixed(1)} cm2 for the basement, ${upL.leakEla.toFixed(1)} cm2 for the storey over it`);
+  }
+
+  // --- (e) at rest, and the loads report
+  {
+    const scene = cellar(), sim = S.createSim(scene), up = S.storeySims(scene, sim)[1].sim;
+    rest(scene, sim, 30);
+    const r = S.roomStats(scene, sim, 0), tin = meanT(sim), heat = sim.units[0].out, toGround = -(r.surface - r.sideLoss), hand = wallsHand * tin + aboveHand * (tin + 10) + floorHand * tin;
+    check('at rest, both storeys held at 20 C: the basement\'s heater gives what goes out, and that is the hand sum: its walls and floor to the ground at 0 C, the foot of wall above it to the air at -10 C',
+      near(tin, 20, 2e-3) && near(meanT(up), 20, 2e-3) && near(heat, -(r.surface + r.floorLoss) + (r.storeyUp || 0) * -1, 0.01) && near(heat, hand, 0.05) && near(-r.floorLoss, floorHand * tin, 0.01) && near(-r.sideLoss, aboveHand * (tin + 10), 0.04) && near(toGround, wallsHand * tin, 0.06),
+      `heater ${heat.toFixed(0)} W; by hand ${hand.toFixed(0)} W (walls ${toGround.toFixed(0)} against ${(wallsHand * tin).toFixed(0)}, above the ground ${(-r.sideLoss).toFixed(0)} against ${(aboveHand * (tin + 10)).toFixed(0)}, floor ${(-r.floorLoss).toFixed(0)} against ${(floorHand * tin).toFixed(0)})`);
+    const design = { heat: { tout: -10, tin: 20, wind: 0 }, cool: { tout: 33, tin: 24, wind: 0, sun: 0 } }, rep = Loads.report(scene, sim, design), b = rep.rooms.find((x) => x.storey === 0), f = rep.rooms.find((x) => x.storey === 1);
+    check('the loads report has the same sums: the basement\'s walls to the ground and to the air, its floor to the ground, nothing through its ceiling; and it is the running model\'s figure',
+      near(b.heat.walls, wallsHand * 20 + aboveHand * 30, 1e-3) && near(b.heat.floor, floorHand * 20, 0.005) && b.heat.ceiling === 0 && b.heat.windows === 0 && b.label === 'Room 1 (Basement)' && near(b.heat.total, heat, 0.05)
+      && rep.ground && rep.ground.t === 0 && near(rep.ground.zf, ZF, 1e-9) && rep.notes.some((t) => /basement loses heat to the ground/.test(t)) && rep.storeys[0].name === 'Basement',
+      `${b.heat.total.toFixed(0)} W: walls ${b.heat.walls.toFixed(0)}, floor ${b.heat.floor.toFixed(0)}; the model ${heat.toFixed(0)} W`);
+    check('in summer the report counts nothing through the ground, only the foot of wall above it; and the floor of the storey over the basement loses nothing downward, whatever is set under the building',
+      near(b.cool.walls, aboveHand * 9, 1e-3) && b.cool.floor === 0 && b.cool.sunWalls === 0 && f.heat.floor === 0 && up.botCells.length === 0, `${b.cool.walls.toFixed(1)} W through the walls in summer`);
+    // a window in it, in the report
+    const win = cellar({}, { more: (sc) => { const o = S.addOpening(sc, sc.walls[0], 2.5, 0.8, 'window', false, 'double'); o.z0 = 1.9; o.z1 = 2.35; } }), sw = S.createSim(win), rw = Loads.report(win, sw, design).rooms.find((x) => x.storey === 0);
+    check('a basement window in the report: its glass to the outdoor air, and that much less wall above the ground, as the model has it',
+      near(rw.heat.windows, sw.below.openUA * 30, 1e-3) && near(rw.heat.walls, wallsHand * 20 + sw.below.aboveUA * 30, 1e-3) && rw.cool.sunGlass === 0, `${rw.heat.windows.toFixed(1)} W through the glass, ${rw.heat.walls.toFixed(0)} W through the walls`);
+    // the leaks in the report
+    const leaky = cellar({ leak: 'leaky' }), sl = S.createSim(leaky), rl = Loads.report(leaky, sl, design), bl = rl.rooms.find((x) => x.storey === 0), fl = rl.rooms.find((x) => x.storey === 1), ach = S.LEAKS.leaky.ach50;
+    const q0 = S.leakFlow(S.leakArea(ach, A * 2.5) * OUT / 2.5, 30, 0, 1), q1 = S.leakFlow(S.leakArea(ach, A * 2.5), 30, 0, 1);
+    check('the leaks in the report: the basement\'s by its share of wall above the ground, the house over it by the figures for one storey', near(bl.heat.leakFlow, q0, 1e-6) && near(fl.heat.leakFlow, q1, 1e-6) && near(bl.heat.leaks, AIR.rhoCp * q0 * 30, 1e-6),
+      `${(bl.heat.leakFlow * 1000).toFixed(2)} L/s into the basement, ${(fl.heat.leakFlow * 1000).toFixed(2)} L/s into the storey over it`);
+  }
+  {
+    // an unheated basement under a heated house: it sits where what comes down through the floor is what goes out
+    // (its walls framed and insulated to R 2, which hold little heat: concrete walls take days to settle)
+    const scene = cellar({}, { heat: [false, true], light: true }), sim = S.createSim(scene), up = S.storeySims(scene, sim)[1].sim;
+    rest(scene, sim, 48);
+    const tb = meanT(sim), t1 = meanT(up), uF = S.betweenU(scene.env), r = S.roomStats(scene, sim, 0);
+    const wallsL = wallU(2.0 + 1 / hi, 0, ZF) * ZF * P, aboveL = OUT * P / (2 / hi + 2.0);
+    const tHand = (uF * A * t1 + aboveL * -10) / (uF * A + wallsL + floorHand + aboveL);
+    check('an unheated basement under a house held at 20 C settles between the house and the ground, where what comes down through the floor between them is what its walls and floor lose',
+      near(t1, 20, 3e-3) && tb > 5 && tb < 15 && Math.abs(tb - tHand) < 0.6 && near(r.storeyUp, uF * A * (t1 - tb), 0.01) && near(r.storeyUp, -(r.surface + r.floorLoss), 0.03),
+      `${tb.toFixed(2)} C; by hand ${tHand.toFixed(2)} C; ${r.storeyUp.toFixed(0)} W down through the floor, ${(-(r.surface + r.floorLoss)).toFixed(0)} W out`);
+  }
+
+  // --- (f) a basement under part of the house
+  {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'slab', tground: 10 });
+    s.roof = { kind: 'none' };
+    const a = S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2); S.addRoom(s, 7, 2, 11, 6, 'stud2x4', 0.2);
+    const scene = S.normalize(s);
+    S.addBasement(scene, scene.walls.slice(0, 4));      // (under the first room only)
+    const sim = S.createSim(scene), st1 = S.storeySims(scene, sim)[1], up = st1.sim, sh = S.roomShells(st1.scene, up);
+    let inB = 0; for (const c of up.botCells) if (up.roomOf[c] === 1) inB++;
+    const rep = Loads.report(scene, sim, { heat: { tout: -10, tin: 20, wind: 0 } }), rooms1 = rep.rooms.filter((x) => x.storey === 1);
+    check('a basement under one of two rooms: that room has the basement under its floor and loses nothing downward; the other keeps the slab the building stands on, in the model and in the report',
+      sh.floor[0] === S.FLOORS.none && sh.floor[1] === S.FLOORS.slab && up.botCells.length > 0 && inB === up.botCells.length && rooms1[0].heat.floor === 0 && near(rooms1[1].heat.floor, S.FLOORS.slab.edge * (3.8 + 2 * 3.9) * 30, 0.03),
+      `${up.botCells.length} cells of slab along the outside walls of the second room; ${rooms1[1].heat.floor.toFixed(0)} W through it in the report`);
+    void a;
+  }
+
+  // --- (g) the year, the load line, two versions, the report to print
+  {
+    const scene = cellar(), sim = S.createSim(scene), design = { heat: { tout: -10, tin: 20, wind: 0 }, cool: { tin: 26 }, price: 0.2 };
+    const sh = Loads.shell(scene, sim, design), outK = Loads.shellLoss(sh, 30, 3).total;
+    const year = (fn) => {
+      const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+      for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { const x = fn(d, h); wx.t.push(x.t); wx.dew.push(x.t - 30); wx.wind.push(3); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+      return wx;
+    };
+    check('the building\'s shell for the year: what goes to the ground is kept apart from what goes to the outdoor air, and the leak model counts one storey', near(sh.earth, wallsHand + floorHand, 0.002) && sh.storeys === 1 && sh.tDeep === 10 && near(Loads.groundLoss(sh, 20, -10), sh.earth * 20, 1e-9) && Loads.groundLoss(Loads.shell(cellarless(1), S.createSim(cellarless(1)), design), 20, -10) === 0,
+      `${sh.earth.toFixed(2)} W/K to the ground; by hand ${(wallsHand + floorHand).toFixed(2)}`);
+    // the same cold hour all year: the deep ground is then that cold too, and so is the ground near the surface
+    const cold = Season.season(scene, sim, design, year(() => ({ t: -10 })), {});
+    // half the year at -10 C, half at 10 C: the deep ground is at 0 C, the ground near the surface at -5 C and at 5 C
+    const two = Season.season(scene, sim, design, year((d) => ({ t: d <= 182 ? -10 : 10 })), {}), k10 = Loads.shellLoss(sh, 10, 3).total;
+    const byHand = (182 * 24 * (outK * 30 + sh.earth * 25) + 183 * 24 * (k10 * 10 + sh.earth * 15)) / 1000;
+    check('a year of one cold hour: the deep ground is the year\'s own average, so every hour loses (what goes to the air + what goes to the ground) x 30 K; half a year at -10 C and half at 10 C: the ground near the surface at -5 C and 5 C',
+      near(cold.heat.need, (outK + sh.earth) * 30 * 8760 / 1000, 1e-3) && cold.ground && near(cold.ground.deep, -10, 1e-9) && near(cold.ground.earth, sh.earth, 1e-12) && near(two.ground.deep, (182 * -10 + 183 * 10) / 365, 1e-9) && near(two.heat.need, byHand, 2e-3),
+      `${cold.heat.need.toFixed(0)} kWh in the cold year; ${two.heat.need.toFixed(0)} kWh in the other, by hand ${byHand.toFixed(0)}`);
+    const line = Sizing.loadLine(scene, sim, design), rep = Loads.report(scene, sim, design);
+    check('the heating load line at the winter day is the report\'s loss there, the ground and all', near(line.need(-10), rep.heat.total, 2e-3) && near(line.need(5), Loads.shellLoss(sh, 15, 0).total * 15 + sh.earth * (20 - 7.5), 1e-6), `${line.need(-10).toFixed(0)} W at -10 C, the report ${rep.heat.total.toFixed(0)} W`);
+    const other = JSON.parse(JSON.stringify(scene)); other.basement = { out: 0.6, floorR: 1.76 };
+    const diffs = Compare.differences(scene, other, {}).map((l) => l.text), none = Compare.differences(scene, JSON.parse(JSON.stringify(scene)), {});
+    const facts = Report.constructions(scene, sim, design, false), fact = (facts.facts || facts).find((x) => x[0] === 'Basement');
+    check('two versions that differ in the basement say so, and the report to print names it', diffs.length === 1 && /^Basement: /.test(diffs[0]) && /0\.6/.test(diffs[0]) && none.length === 0 && !!fact && /in the ground/.test(fact[1]) && /bare slab/.test(fact[1]), diffs[0] + ' | ' + (fact ? fact[1] : 'no fact'));
+  }
+
+  // --- (h) 3D air in the basement
+  {
+    const scene = cellar({}, { light: true }); scene.air3d = true;
+    const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {}), air3 = { view: (st) => (st.live ? S3.view3(s3) : null) }, up = S.storeySims(scene, sim)[1].sim;
+    const P3 = 2 * (5 + 4), rW = 2.0, levels = new Map();
+    let gB = 0, gA = 0, nA = 0;
+    for (let m = 0; m < s3.wallN; m++) {
+      const a = s3.wallA[m], b = s3.wallB[m], G = s3.wallGa[m] / 2;
+      if (!(s3.roomOf[a] >= 0)) continue;
+      if (b < 0) { gA += G; nA++; } else { gB += G; const k = (a / s3.sz) | 0; levels.set(k, (levels.get(k) || 0) + G); }
+    }
+    let gF = 0; for (let q = 0; q < s3.nx * s3.ny; q++) gF += s3.botG[q];
+    const lv = [...levels.keys()].sort((x, y) => x - y), deep = levels.get(lv[0]), shallow = levels.get(lv[lv.length - 1]);
+    check('3D air: the walls level by level. The levels under the ground lose to the ground, the deepest the least, and together the handbook\'s sum; the two levels above it lose to the outdoor air what the foot of wall does',
+      s3.tgnd === 0 && s3.tBelow === 0 && near(gB, wallU(rW + 1 / hi, 0, ZF) * ZF * P3, 1e-6) && near(gA, OUT * P3 / (2 / hi + rW), 1e-6) && lv.length === 11 && nA === 2 * 90 && deep < shallow
+      && near(deep, wallU(rW + 1 / hi, ZF * 10 / 11, ZF) * (ZF / 11) * P3, 1e-6) && near(shallow, wallU(rW + 1 / hi, 0, ZF / 11) * (ZF / 11) * P3, 1e-6),
+      `${gB.toFixed(2)} W/K to the ground over ${lv.length} levels (${deep.toFixed(2)} at the bottom, ${shallow.toFixed(2)} at the top), ${gA.toFixed(2)} W/K to the air`);
+    check('3D air: the floor column by column from the same sum (over the 3D room\'s own 5 by 4 m), and the leaks only where the wall is above the ground', gF > floorSum(rSlab, ZF, 3.8, 4.8) && gF < 1.2 * floorSum(rSlab, ZF, 3.8, 4.8) && s3.ventCells.length === 0,
+      `${gF.toFixed(2)} W/K; the flat picture's ${sim.below.floorUA.toFixed(2)}`);
+    let dt = 20;
+    S.joinStoreys(scene, sim, air3);
+    while (s3.time < 8 * 3600) {
+      S3.ffBegin3(scene, sim, s3, dt); S.ffStoreys.begin(scene, sim, dt, air3);
+      for (let k = 0; k < S3.FF_SPIN3; k++) { s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; S.ffStoreys.spin(scene, sim); }
+      const used = dt; dt = S3.ffEnd3(s3, used); sim.time = s3.time; dt = Math.min(dt, S.ffStoreys.end(scene, sim, used));
+    }
+    const st = S3.roomStats3(scene, sim, s3, 0), tin = meanT(s3), heat = s3.units[0].out;
+    let qa = 0, qb = 0, worst = 0;
+    for (let m = 0; m < s3.wallN; m++) {
+      const a = s3.wallA[m], b = s3.wallB[m], G = s3.wallGa[m] / 2;
+      if (!(s3.roomOf[a] >= 0)) continue;
+      if (b < 0) qa += G * (s3.T[a] + 10); else { qb += G * (s3.T[a] - s3.T[b]); worst = Math.max(worst, Math.abs(s3.T[b])); }
+    }
+    const hand = gB * tin + gA * (tin + 10) + gF * tin;
+    check('3D air at rest: the heater gives what goes out through the walls, the floor and up to the storey above; the walls pass what their levels\' sums say for the air beside them; and it is near the hand sum for the room\'s average',
+      near(tin, 20, 0.02) && near(heat, -(st.surface + st.floorLoss) - (st.storeyUp || 0), 0.02) && near(-st.surface, qa + qb, 0.03) && worst < 1.5 && near(heat, hand, 0.12) && isFinite(heat),
+      `heater ${heat.toFixed(0)} W; walls ${(-st.surface).toFixed(0)} W (${qb.toFixed(0)} to the ground, ${qa.toFixed(0)} to the air), floor ${(-st.floorLoss).toFixed(0)} W, ${(-(st.storeyUp || 0)).toFixed(0)} W up; by hand for ${tin.toFixed(1)} C everywhere ${hand.toFixed(0)} W`);
+    void up;
+  }
+  {
+    // 3D air with a window in the basement wall, and with the walls level with the ground
+    const scene = cellar({}, { light: true, more: (sc) => { const o = S.addOpening(sc, sc.walls[0], 2.5, 0.8, 'window', false, 'double'); o.z0 = 1.9; o.z1 = 2.35; } }); scene.air3d = true;
+    const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {});
+    let gA = 0; for (let m = 0; m < s3.wallN; m++) if (s3.wallB[m] < 0 && s3.roomOf[s3.wallA[m]] >= 0) gA += s3.wallGa[m] / 2;
+    const P3 = 2 * (5 + 4), uA = 1 / (2 / hi + 2.0), gO = 0.8 * 0.45 / (1 / 4.9 + 2 / hi), gW = 0.8 * OUT * uA;
+    const flush = cellar({}, { light: true, basement: { out: 0 }, more: (sc) => { const o = S.addOpening(sc, sc.walls[0], 2.5, 0.8, 'window', false, 'double'); o.z0 = 1.9; o.z1 = 2.35; } }); flush.air3d = true;
+    const sf = S.createSim(flush), f3 = S3.create3(flush, sf, {});
+    let fA = 0, fB = 0; for (let m = 0; m < f3.wallN; m++) if (f3.roomOf[f3.wallA[m]] >= 0) { if (f3.wallB[m] < 0) fA += f3.wallGa[m] / 2; else fB += f3.wallGa[m] / 2; }
+    check('3D air: a window in the basement wall adds what its glass passes to the faces above the ground, less the wall it takes up; with the walls level with the ground the window still has faces to lose through',
+      near(gA, OUT * P3 * uA + gO - gW, 1e-6) && near(fA, 0.8 * 0.45 / (1 / 4.9 + 2 / hi), 1e-4) && near(fB, wallU(2.0 + 1 / hi, 0, 2.5) * 2.5 * P3, 1e-6),
+      `${gA.toFixed(3)} W/K to the air with the window, ${(OUT * P3 * uA).toFixed(3)} without; level with the ground ${fA.toFixed(3)} W/K through the window alone`);
+  }
+}
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

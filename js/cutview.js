@@ -247,8 +247,17 @@
       // the ground, the floor, and the ceiling over the rooms
       // (the ground is under the lowest storey: this.base below the floor of the storey shown)
       this.base = S.storeyCount(scene) > 1 ? S.storeyBase(scene, S.storeyNow(scene)) : 0;
-      ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(-this.base), this.cssW, this.cssH - Y(-this.base));
-      ctx.fillStyle = '#5f8f4a'; ctx.fillRect(0, Y(-this.base), this.cssW, 2);
+      // (with a basement the ground lies higher than the lowest floor: gz is its height above the floor of the storey shown)
+      const gz = S.groundLevel(scene) - this.base;
+      ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(Math.min(gz, 0)), this.cssW, this.cssH - Y(Math.min(gz, 0)));
+      if (gz > 0) {
+        // the basement is the storey shown: the ground stands round it, up its walls
+        const step = sim.dx, isOut = (s) => { const p = g.pt(s), c = sim.cellAt(p[0], p[1]); return c < 0 || sim.roomOf[c] === -2; };
+        const earth = (x0, x1) => { if (x1 > x0) { ctx.fillStyle = '#1f1a15'; ctx.fillRect(x0, Y(gz), x1 - x0, gz * sc + 1); ctx.fillStyle = '#5f8f4a'; ctx.fillRect(x0, Y(gz), x1 - x0, 2); } };
+        let s0 = null;
+        for (let s = step / 2; s < g.span + step; s += step) { const o = s < g.span && isOut(s); if (o && s0 == null) s0 = s - step / 2; else if (!o && s0 != null) { earth(X(s0), X(s - step / 2)); s0 = null; } }
+        earth(0, X(0)); earth(X(g.span), this.cssW);
+      } else { ctx.fillStyle = '#5f8f4a'; ctx.fillRect(0, Y(gz), this.cssW, 2); }
       this.drawStoreys(g);
       const roomAtS = (s) => { const p = g.pt(s), c = sim.cellAt(p[0], p[1]); return c >= 0 ? sim.roomOf[c] : -1; };
       const runs = [];                       // stretches of the cut that lie in one room

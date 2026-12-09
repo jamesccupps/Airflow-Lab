@@ -123,6 +123,12 @@
     const U = D.use, by = sh.byArea, ventOff = U.air === 'occupied' && U.hours !== 'always';
     const peak = { heat: 0, heatAt: null, cool: 0, coolAt: null }, far = { low: Th, high: Tc };
     let Ti = (Th + Tc) / 2, Ta = Ti;      // the indoor temperature: with all the heating and cooling it could want, and with what the layout has
+    // A basement's walls under the ground and its floor trade Ke W/K with the ground near the surface (S.groundNear),
+    // whose deep end is the year's own average outdoor temperature. In the hour's sum that is Ke more W/K to
+    // outdoors and Ke x (ground - outdoors) W coming in.
+    const Ke = sh.earth > 0 ? sh.earth : 0;
+    let tDeep = sh.tDeep;
+    if (Ke > 0 && n > 0) { let s = 0, k = 0; for (let i = 0; i < n; i++) if (Number.isFinite(wx.t[i])) { s += wx.t[i]; k++; } if (k) tDeep = s / k; }
 
     const hour = (i, count) => {
       const tout = wx.t[i], wind = Number.isFinite(wx.wind[i]) ? wx.wind[i] : usualWind;
@@ -132,18 +138,18 @@
       const spread = (wx.sky && wx.sky[i] > 0 ? 0.5 * wx.sky[i] : 0) + (wx.level && wx.level[i] > 0 ? 0.5 * GROUND_SHINE * wx.level[i] : 0);
       const occ = Loads.occupied(U, wx.doy[i], wx.hour[i]), here = occ ? 1 : 0, lit = (by.lights + by.plugs) * (occ ? 1 : U.idle), air = ventOff && !occ ? 0 : 1;
       const set = Loads.settings(U, Th, Tc, wx.doy[i], wx.hour[i]), Thi = set.heat, Tci = set.cool;      // (this hour's two temperatures: set back while it is empty)
-      const G = (sh.people + by.people) * here + lit + sh.equipment + Loads.shellSun(sh, beam, from, height, spread, wind);
+      const G = (sh.people + by.people) * here + lit + sh.equipment + Loads.shellSun(sh, beam, from, height, spread, wind) + (Ke > 0 ? Ke * (S.groundNear({ tground: tDeep, tout }) - tout) : 0);
       const wOut = Number.isFinite(wx.dew[i]) ? psy.wFromRh(wx.dew[i], 1) : null;
       const wet = (L) => (wOut == null ? 0 : Math.max(0, AIR.rho * L.leakFlow * (S.leakHumidity(wOut, sh.ground) - wIn) * psy.L_VAP) + Math.max(0, AIR.rho * sh.vent.flow * air * (wOut - wIn) * psy.L_VAP) * (1 - sh.vent.keepMoist)) + (sh.peopleWater + by.water) * here * psy.L_VAP;
       // with all it could want
       const airing = mild && !set.back && tout <= Tci - AIRING;      // (nobody opens a window in an empty building)
-      const Li = Loads.shellLoss(sh, Ti - tout, wind, air), ri = hourStep(Ti, tout, Li.total, G, sh.store, Thi, Tci, Infinity, Infinity, 3600, airing);
+      const Li = Loads.shellLoss(sh, Ti - tout, wind, air), ri = hourStep(Ti, tout, Li.total + Ke, G, sh.store, Thi, Tci, Infinity, Infinity, 3600, airing);
       Ti = ri.T;
       // with what the layout has
       const La = Loads.shellLoss(sh, Ta - tout, wind, air), moist = wet(La);
       const most = P.pumps.map((p) => [p.heat ? S.heatPumpMost(p.hp, true, tout) : 0, p.cool ? S.heatPumpMost(p.hp, false, tout) : 0]);
       const capHp = most.reduce((a, m) => a + m[0], 0), capCp = most.reduce((a, m) => a + m[1], 0);
-      const ra = hourStep(Ta, tout, La.total, G, sh.store, Thi, Tci, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
+      const ra = hourStep(Ta, tout, La.total + Ke, G, sh.store, Thi, Tci, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
       Ta = ra.T;
       if (!count) return;
       const qh = ra.heat / 3600, fromPumps = Math.min(qh, capHp), fromGas = Math.min(qh - fromPumps, P.gas), back = qh - fromPumps - fromGas;      // W, over the hour: the heat pumps first, then gas, then electric heat
@@ -182,7 +188,7 @@
     const elecHeat = (sum.elecPumpHeat + sum.backHeat) * k, elecCool = (sum.elecPumpCool + sum.elecRoomCool) * k, equipment = sh.equipment * n * k;
     // gas: the heat it gave, the gas burned for it (kWh of gas, and therms), and its cost at the price of a therm
     const gasHeat = sum.gasHeat * k, gasBurned = gasHeat / S.GAS.eff, therms = gasBurned * 3.6e6 / S.GAS.therm, gasPrice = D.gasPrice > 0 ? D.gasPrice : 0;
-    const lossK = Loads.shellLoss(sh, Th - D.heat.tout, D.heat.wind).total;
+    const lossK = Loads.shellLoss(sh, Th - D.heat.tout, D.heat.wind).total + Ke;
     return {
       place: wx.place || '', hours: n, price, heatTo: Th, coolTo: Tc, meanOut: sum.tout / n, mild, aired: sum.aired, airingBelow: Tc - AIRING,
       heat: {
@@ -199,6 +205,7 @@
       // year on those hours, and what they cost (not in the heating and cooling sums: their heat is)
       use: { kind: sh.inside.kind, hours: U.hours, occupied: sum.occupied, setBack: sum.setBack, back: U.back && U.hours !== 'always', backHeat: Math.min(Th, U.backHeat), backCool: Math.max(Tc, U.backCool),
         lights: sum.lights * k, costLights: sum.lights * k * price, people: sum.people * k, ventOff },
+      ground: Ke > 0 ? { earth: Ke, deep: tDeep } : null,      // (a basement: W/K to the ground, and the deep ground the year took: its own average)
       plant: { pumps: P.pumps.length, sheets: P.sheets, canHeat: P.pumps.some((p) => p.heat) || P.electric > 0 || P.gas > 0, gas: P.gas, canCool: P.pumps.some((p) => p.cool) || P.coolers > 0, electric: P.electric, coolers: P.coolers, wood: P.wood },
     };
   }

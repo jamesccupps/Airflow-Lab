@@ -225,6 +225,7 @@
       };
       const roof = scene.roof && AirRoof && AirRoof.KINDS && AirRoof.KINDS[scene.roof.kind] ? scene.roof : null;
       if (sts.length > 1) facts.push(['Storeys', sts.length + ': ' + sts.map((st) => st.name + ' (ceiling at ' + F.len(st.scene.depth) + ')').join(', ') + '. A ceiling under a storey above and a floor over a storey below lose nothing to outdoors']);
+      if (S.hasBasement(scene)) { const B = S.basementOf(scene); facts.push(['Basement', 'The lowest storey is in the ground: its floor lies ' + F.len(B.zf) + ' under it and its walls stand ' + (B.out > 0 ? F.len(B.out) : 'no way') + ' out of it; ' + (B.floorR > 0 ? F.rvalue(B.floorR) + ' under its slab' : 'a bare slab') + '. Its walls and floor lose to the ground, taken at ' + F.temp(S.groundNear({ tground: env.tground, tout: D.heat.tout })) + ' on the winter day']); }
       if (sts.length > 1) facts.push(['Floor between storeys', (S.betweenKey(env) === 'set' ? 'An R-value that was typed' : S.BETWEENS[S.betweenKey(env)].label) + ', ' + F.rvalue(S.betweenRsi(env)) + ': heat passes through it only while the storeys differ in temperature, and these loads take them at the same one']);
       facts.push(['Floor area', F.area(area)]);
       part('height', 'Ceiling height', 'Ceiling height of ', (o) => F.len(o.height || H));

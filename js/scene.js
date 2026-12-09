@@ -566,7 +566,9 @@
   // count the rooms that have their own.
   function roomShells(scene, sim) {
     const n = sim.rooms ? sim.rooms.length : 0, env = scene.env || {};
-    const upper = storeyNow(scene) > 0;      // (an upper storey stands on the storey below: what is under the building is under the lowest one)
+    // (an upper storey stands on the storey below: what is under the building is under the lowest one that stands on
+    //  the ground. A basement's floor lies on the ground itself: basementShell.)
+    const upper = storeyNow(scene) > groundStorey(scene) || isBasement(scene);
     const ceil = new Array(n).fill(ceilingRsi(env)), floor = new Array(n).fill(upper ? FLOORS.none : floorOf(env)), hasC = new Uint8Array(n), hasF = new Uint8Array(n);
     const high = new Array(n).fill(scene.depth), hasH = new Uint8Array(n);
     for (const t of scene.roomTags || []) {
@@ -576,6 +578,10 @@
       if (!hasC[r] && own(CEILINGS, t.ceiling)) { hasC[r] = 1; ceil[r] = ceilingRsi(t); }
       if (!hasF[r] && !upper && own(FLOORS, t.floor)) { hasF[r] = 1; floor[r] = floorOf(t); }
       if (!hasH[r] && scene.mode === 'plan' && t.height > 0) { hasH[r] = 1; high[r] = t.height; }
+    }
+    // over a basement: a room that stands mostly over it has the basement under its floor, and nothing else
+    if (!upper && hasBasement(scene) && sim.under && sim.under.length === sim.n) {
+      for (let r = 0; r < n; r++) { const cells = sim.rooms[r]; let u = 0; for (let k = 0; k < cells.length; k++) if (sim.under[cells[k]]) u++; if (2 * u > cells.length) { floor[r] = FLOORS.none; hasF[r] = 0; } }
     }
     return { ceil, floor, high, ownCeil: hasC.reduce((a, v) => a + v, 0), ownFloor: hasF.reduce((a, v) => a + v, 0), ownHigh: hasH.reduce((a, v) => a + v, 0) };
   }
@@ -646,10 +652,48 @@
   const betweenKey = (env) => (env && own(BETWEENS, env.between) ? env.between : 'framed');
   const betweenRsi = (env) => { const k = betweenKey(env); return k === 'set' ? typed('floorR', env.betweenR) || layersR(BETWEENS.framed.layers).r : layersR(BETWEENS[k].layers).r; };
   const betweenU = (env) => 1 / (betweenRsi(env) + 2 / FILM_STILL);      // W/m2.K, air to air
+  // --- a basement: the lowest storey, in the ground ------------------------------------
+  // scene.basement = { out, floorR }: the lowest storey of a building of several is a basement. out: how far its walls
+  // stand out of the ground, m; floorR: the insulation under its slab, m2.K/W (missing: a bare slab). Its walls and
+  // its floor lose their heat to the ground by the handbook's sums (ASHRAE Handbook of Fundamentals, heat loss below
+  // grade, after Latta and Boileau): heat leaves a point of the wall z under the ground along a quarter circle of
+  // soil up to the surface, pi z / 2 long, and a point of the floor x from the outside wall along an arc
+  // pi (x + zf / 2) long, zf being how deep the floor lies; each path is the soil's resistance in line with the
+  // wall's or the floor's own and the still air on its inside face. Every path ends at the ground near the surface
+  // (groundNear). The part of a wall that stands out of the ground, and a window or a door in it, lose to the
+  // outdoor air. A basement exists only under another storey: a layout of one storey has none.
+  const SOIL_K = 1.4;                                              // W/m.K, the handbook's soil
+  const BASEMENT = { out: 0.3048, slab: 0.1016, least: 0.3 };      // (slab: 4 in of concrete; least: its floor is at least this far under the ground)
+  const hasBasement = (s) => storeyCount(s) > 1 && !!s.basement && typeof s.basement === 'object';
+  const isBasement = (s) => hasBasement(s) && storeyNow(s) === 0;      // (this scene object's own plan is the basement)
+  const groundStorey = (s) => (hasBasement(s) ? 1 : 0);                // the lowest storey that stands on the ground
+  const storeysAbove = (s) => storeyCount(s) - groundStorey(s);        // how many storeys stand above the ground
+  // -> { depth: its ceiling height, out, zf: how deep its floor lies, floorR, rf: the slab, what is under it and the
+  //      still air on it, m2.K/W }, or null where there is no basement
+  function basementOf(s) {
+    if (!hasBasement(s)) return null;
+    const depth = storeyPlan(s, 0).depth, o = +s.basement.out, out = Math.max(0, Math.min(depth - BASEMENT.least, o >= 0 ? o : BASEMENT.out)), fr = typed('floorR', s.basement.floorR) || 0;
+    return { depth, out, zf: depth - out, floorR: fr, rf: BASEMENT.slab / MATERIALS.concrete.k + fr + 1 / FILM_STILL };
+  }
+  const cleanBasement = (b) => { const o = { out: r4(num(b && b.out, BASEMENT.out, 0, 3)) }, fr = typed('floorR', b && b.floorR); if (fr) o.floorR = fr; return o; };
+  // how high the ground lies above the floor of the lowest storey, m (nothing without a basement)
+  const groundLevel = (s) => { const b = basementOf(s); return b ? b.zf : 0; };
+  // W/m2.K of a wall between z1 and z2 under the ground (m), on the average; r: the wall's own R-value and the still
+  // air on its inside face. (At depth z it is 1 / (r + pi z / (2 k)); this is that, summed from z1 to z2.)
+  const wallBelowU = (r, z1, z2) => { const a = 2 * SOIL_K / Math.PI; return z2 > z1 + 1e-9 ? a / (z2 - z1) * Math.log((z2 + a * r) / (z1 + a * r)) : 1 / (r + z1 / a); };
+  const wallBelowOf = (w, zf) => wallBelowU(wallR(w) + 1 / FILM_STILL, 0, zf);      // (a wall of the layout, from the ground's surface down to zf)
+  // W/m2.K of a basement floor x from the outside wall; r: the slab, what is under it and the still air on it; zf: how deep it lies
+  const floorBelowU = (r, zf, x) => 1 / (r + Math.PI * (x + zf / 2) / SOIL_K);
+  // (the handbook's average for a floor wb wide, its shorter side: the same paths, summed across half the width)
+  const floorBelowAvg = (r, zf, wb) => { const c = zf / 2 + SOIL_K * r / Math.PI; return 2 * SOIL_K / (Math.PI * wb) * Math.log((wb / 2 + c) / c); };
+  // The ground near the surface, where those paths end. It follows the weather of the past weeks, not of the hour:
+  // it is taken halfway between the deep ground (env.tground, near the year's average) and the outdoor temperature
+  // of the day, which on a design day comes out near the coldest month's average, the handbook's design figure.
+  const groundNear = (env) => ((env && env.tground != null ? env.tground : 10) + (env ? env.tout : 10)) / 2;
   const STOREY_NAMES = ['First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor', 'Sixth floor', 'Seventh floor', 'Eighth floor'];
   const storeyCount = (s) => (s && s.mode === 'plan' && Array.isArray(s.storeys) && s.storeys.length > 1 ? s.storeys.length : 1);
   const storeyNow = (s) => (storeyCount(s) > 1 ? Math.max(0, Math.min(s.storeys.length - 1, s.storey | 0)) : 0);
-  const storeyName = (s, k) => { const p = storeyCount(s) > 1 ? s.storeys[k] : null; return (p && p.name) || STOREY_NAMES[k] || 'Floor ' + (k + 1); };
+  const storeyName = (s, k) => { const p = storeyCount(s) > 1 ? s.storeys[k] : null, g = groundStorey(s); return (p && p.name) || (g && k === 0 ? 'Basement' : STOREY_NAMES[k - g]) || 'Floor ' + (k - g + 1); };
   const planOf = (s) => { const p = {}; for (const k of PLAN_KEYS) p[k] = s[k]; return p; };
   // The plan of storey k: the scene's own lists for the one shown.
   const storeyPlan = (scene, k) => (storeyCount(scene) < 2 || k === storeyNow(scene) ? planOf(scene) : scene.storeys[k]);
@@ -692,6 +736,29 @@
     showStorey(scene, list.length - 1);
     return true;
   }
+  // Put a basement under the building and show it: a new lowest storey, in the ground. walls: walls to begin it with
+  // (copies are made, in poured concrete: the outside walls of the storey that was the lowest, as a rule).
+  // false when the building has one already, or STOREYS_MOST storeys.
+  function addBasement(scene, walls) {
+    if (scene.mode !== 'plan' || hasBasement(scene)) return false;
+    const many = storeyCount(scene) > 1, list = many ? scene.storeys : [{ name: '' }], now = many ? storeyNow(scene) : 0;
+    if (list.length >= STOREYS_MOST) return false;
+    const depth = now === 0 ? scene.depth : list[0].depth;
+    let seq = 1;
+    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; c.mat = 'concrete'; delete c.r; delete c.layers; return c; });
+    list.unshift({ name: '', depth, walls: copies, openings: [], devices: [], ducts: [], roomTags: [], seq });
+    scene.storeys = list; scene.storey = now + 1;
+    scene.basement = { out: BASEMENT.out };
+    showStorey(scene, 0);
+    return true;
+  }
+  // Say that the lowest storey is a basement (b: { out, floorR }, or true for the usual), or that it is not (null).
+  function setBasement(scene, b) {
+    if (!b) { const had = !!scene.basement; delete scene.basement; return had; }
+    if (storeyCount(scene) < 2) return false;
+    scene.basement = cleanBasement(b === true ? {} : Object.assign({}, scene.basement, b));
+    return true;
+  }
   // Take storey k away, with everything on it (another one is shown first if it was the one shown). With one storey
   // left the layout is a building of one storey again.
   function removeStorey(scene, k) {
@@ -701,7 +768,8 @@
     const now = storeyNow(scene);
     scene.storeys.splice(k, 1);
     scene.storey = now > k ? now - 1 : now;
-    if (scene.storeys.length < 2) { delete scene.storeys; delete scene.storey; }
+    if (k === 0) delete scene.basement;      // (the basement itself went)
+    if (scene.storeys.length < 2) { delete scene.storeys; delete scene.storey; delete scene.basement; }
     return true;
   }
   function nameStorey(scene, k, name) {
@@ -1085,7 +1153,7 @@
     const pooled = (i) => !!fan && fan.done.has(fan.col[i]) && members[i].k >= 0 && members.some((m, q) => fan.col[q] === fan.col[i] && Math.abs(forced[q]) > 1e-9);
     const fanN = members.map((m, i) => (pooled(i) ? fan.N[i] - rawN[i] : 0));
     // the leak model's total stays: no storey's one-way air is more than twice its natural trade
-    const natural = views.map((v, j) => leakFlow(v.o.leakEla || 0, meanT(v.o, v.o.indoorCells) - v.o.tout, v.o.windSpeed || 0, n));
+    const natural = views.map((v, j) => leakFlow(v.o.leakEla || 0, meanT(v.o, v.o.indoorCells) - v.o.tout, v.o.windSpeed || 0, storeysAbove(scene)));
     const oneWay = () => { const one = new Float64Array(n); members.forEach((m, i) => { if (m.k >= 0) one[m.j] += Math.abs(net.N[i]); }); return one; };
     {
       const one = oneWay(), fac = new Map(), opened = new Set();
@@ -1992,7 +2060,11 @@
     sim.mixing = section ? 0 : Math.min(0.04, 0.2 * sim.dx * sim.dx / SIM_DT);
     const w = weatherAt(scene, sim.time);
     weatherScalars(sim, w);
-    sim.bc = windBc(scene, w.wind, w.windFrom);
+    // (a basement: what lies outside its walls is ground, at the ground's temperature, and no wind blows there)
+    const below = isBasement(scene);
+    sim.tgnd = below ? groundNear(scene.env) : null;
+    sim.fieldWind = below ? 0 : w.wind;
+    sim.bc = windBc(scene, sim.fieldWind, w.windFrom);
     sim.windSpeed = w.wind; sim.windFrom = w.windFrom;
   }
 
@@ -2001,17 +2073,20 @@
   function applyWeather(scene, sim, force) {
     const w = weatherAt(scene, sim.time);
     weatherScalars(sim, w);
-    if (w.windFrom !== sim.windFrom || (w.wind > 0) !== (sim.windSpeed > 0)) {
-      sim.bc = windBc(scene, w.wind, w.windFrom); sim.rebuild();   // the wind turned, started or stopped
-    } else if (Math.abs(w.wind - sim.windSpeed) > 0.01) {
-      const b = windBc(scene, w.wind, w.windFrom);
+    const below = isBasement(scene), wind = below ? 0 : w.wind, was = sim.fieldWind == null ? sim.windSpeed : sim.fieldWind;      // (the wind over the field: none round a basement)
+    sim.tgnd = below ? groundNear(scene.env) : null;
+    if (w.windFrom !== sim.windFrom || (wind > 0) !== (was > 0)) {
+      sim.bc = windBc(scene, wind, w.windFrom); sim.rebuild();   // the wind turned, started or stopped
+    } else if (Math.abs(wind - was) > 0.01) {
+      const b = windBc(scene, wind, w.windFrom);
       sim.setInflow(b.ul, b.ur, b.vt, b.vb);
     }
+    sim.fieldWind = wind;
     sim.windSpeed = w.wind; sim.windFrom = w.windFrom;
     // the sun: again when it has moved or changed, when the layout has, and every two minutes (snow comes and goes)
     const key = Math.round(w.sunPlane / 5) + '|' + Math.round(Math.atan2(w.sunDy, w.sunDx) * 60) + '|' + w.skyLoss;
     if (force || key !== sim.sunKey || Math.abs(sim.time - (sim.sunAt || 0)) > 120) {
-      sim.sunPower = sim.castSun(w.sunDx, w.sunDy, w.sunPlane, { plan: scene.mode !== 'section', reach: w.reach });
+      sim.sunPower = sim.castSun(w.sunDx, w.sunDy, below ? 0 : w.sunPlane, { plan: scene.mode !== 'section', reach: w.reach });      // (no sun reaches a basement's walls)
       sim.sunKey = key; sim.sunAt = sim.time;
     }
     return w;
@@ -2103,12 +2178,18 @@
       }
     }
 
+    // a basement: a window or a door in one of its outside walls is in the part that stands out of the ground (or in
+    // a well dug for it). The grid leaves the wall whole there, and what the opening passes goes to the outdoor air
+    // (basementShell); it stays shut.
+    const belowB = isBasement(scene) ? basementOf(scene) : null, belowFoot = belowB ? planFoot(scene) : null, belowOpens = [];
+    const byGround = (c) => { const i = c % nx, j = (c / nx) | 0; return i === 0 || j === 0 || i === nx - 1 || j === ny - 1 || !belowFoot[c - 1] || !belowFoot[c + 1] || !belowFoot[c - nx] || !belowFoot[c + nx]; };
     for (const o of scene.openings.concat(throughOpenings(scene))) {
       const w0 = wallById(scene, o.wall);
       if (!w0) continue;
       const w = rasterLine(w0, dx), L = wallLen(w);
       if (L < 1e-9) continue;
       const half = rasterHalf(w.t, dx);
+      if (belowB && !o.through) { const cs = openingCells(sim, w, o, half).cells; if (cs.some(byGround)) { if (o.kind !== 'gap') belowOpens.push({ o, cells: cs, w0 }); continue; } }
       const isOpen = o.open && !opts.forceClosed;
       // a shut vent is a thin louvre: it stops air but hardly insulates
       const pass = shutOf(o), cond = pass.c;
@@ -2142,17 +2223,20 @@
     dropSlabs(sim);       // (and the heat through the floor between storeys: slabHeat sets it up again)
     setHeights(scene, sim, gap, owner, shut);
     // the ceiling over the rooms, and the roof and attic above it (floor plans)
-    { const st = storeyMasks(scene); sim.storeys = st.n; sim.storey = st.k; sim.over = st.over; sim.under = st.under; }      // (a building of several storeys: what is right above and below this one)
+    { const st = storeyMasks(scene); sim.storeys = st.n; sim.storey = st.k; sim.over = st.over; sim.under = st.under; sim.above = storeysAbove(scene); }      // (a building of several storeys: what is right above and below this one)
     if (scene.mode === 'plan') {
       let R = sim.planRoof;
       if (!R || R.nx !== nx || R.ny !== ny || R.dx !== dx) R = sim.planRoof = new Roof.Roof(nx, ny, dx);
-      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), roomCeil: roomShells(scene, sim).ceil, depth: scene.depth, roomHigh: sim.tall ? sim.roomHigh : null, covered: sim.over });
+      // (a basement has no roof: what sticks out past the storey above it is taken as under a terrace)
+      R.build(scene.roof, sim, { ceilRsi: ceilingRsi(scene.env), roomCeil: roomShells(scene, sim).ceil, depth: scene.depth, roomHigh: sim.tall ? sim.roomHigh : null, covered: belowB ? new Uint8Array(n).fill(1) : sim.over });
       const list = [];
       for (let c = 0; c < n; c++) { const u = R.ceilU[c]; sim.topH[c] = u > 0 ? u / sim.depth : 0; if (u > 0) list.push(c); }
       sim.topCells = Int32Array.from(list);
       R.publish(sim);
     } else { sim.planRoof = null; sim.topH.fill(0); sim.topCells = new Int32Array(0); }
     shellLosses(scene, sim);
+    sim.below = null;
+    if (belowB) basementShell(scene, sim, owner, belowB, belowOpens);
     const portals = [];
     const NU = nx + 1;
     const fu = [], fuv = [], fv = [], fvv = [];
@@ -2911,9 +2995,11 @@
     }
     const cellVol = dx * dx * sim.depth;
     sim.indoorCells = Int32Array.from(indoor);
-    if (leak.ach50 > 0 && total > 0) {
+    // (a basement leaks only through the part of its walls that stands out of the ground: that share of what a storey of its size would)
+    const bsm = plan && isBasement(scene) ? basementOf(scene) : null, tight = bsm ? bsm.out / bsm.depth : 1;
+    if (leak.ach50 > 0 && total > 0 && tight > 0) {
       sim.ventCells = Int32Array.from(edge); sim.ventW = Float32Array.from(lw, (f) => f / total / cellVol);
-      sim.leakEla = leakArea(leak.ach50, airVolume(sim, indoor));
+      sim.leakEla = leakArea(leak.ach50, airVolume(sim, indoor)) * tight;
     } else { sim.ventCells = new Int32Array(0); sim.ventW = new Float32Array(0); sim.leakEla = 0; sim.leakQ = 0; }
     updateLeak(sim);
     // the floor: the rooms over each kind of floor in turn (one kind, where no room has a floor of its own)
@@ -2946,13 +3032,98 @@
       }
     }
     sim.botCells = kinds.length > 1 ? Int32Array.from(list).sort() : Int32Array.from(list);
-    if (sim.under) {
+    if (sim.under && sim.storey > groundStorey(scene)) {
       // an upper storey: over the storey below its floor loses nothing; where it sticks out, it is a floor over outdoor air
       const u = floorU(FLOOR_OVER), over = [];
       sim.botH.fill(0);
       for (const c of indoor) if (!sim.under[c]) { sim.botH[c] = u / sim.depth; over.push(c); }
       sim.botCells = Int32Array.from(over);
+    } else if (sim.under) {
+      // the storey that stands on the ground, over a basement: over the basement its floor loses nothing downward
+      // (heat passes through that floor to the basement's air); the rest keeps what is under the building
+      const keep = [];
+      for (let k = 0; k < sim.botCells.length; k++) { const c = sim.botCells[k]; if (sim.under[c]) sim.botH[c] = 0; else keep.push(c); }
+      sim.botCells = Int32Array.from(keep);
     }
+  }
+  // A basement's shell (rasterize calls it after shellLosses). Its outside walls pass to the ground what the
+  // handbook's sum gives for the part under the ground (their cells get the conductivity that makes it so: the cells
+  // outside them are ground, held at sim.tgnd). The part that stands out of the ground, and the windows and doors in
+  // those walls, lose to the outdoor air (sim.sideH, on the room cells beside them). Its floor loses to the ground,
+  // less the further a cell is from the outside walls (sim.botH). owner: which wall each solid cell came from;
+  // opens: the openings in its outside walls ({ o, cells, w0 }), which the grid left as wall. What it found is kept
+  // in sim.below (floorU: W/m2.K for each cell of floor; mark: the cells of the outside walls; the sums in W/K).
+  function basementShell(scene, sim, owner, B, opens) {
+    const { nx, ny, n, dx, solid, roomOf, kCond, rhoCp, wz } = sim, H = sim.depth, high = sim.roomHigh || [];
+    const mark = new Uint8Array(n), thickOf = new Map();
+    const thick = (wi) => { let v = thickOf.get(wi); if (v == null) { v = 2 * rasterHalf(rasterLine(scene.walls[wi], dx).t, dx); thickOf.set(wi, v); } return v; };
+    // the cells of the outside walls: a wall's cells with ground within the wall's own thickness of them
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const c = i + j * nx;
+      if (!solid[c] || owner[c] < 0) continue;
+      const D = thick(owner[c]), r = Math.max(1, Math.round(D / dx));
+      let out = false;
+      for (let b = Math.max(0, j - r); b <= Math.min(ny - 1, j + r) && !out; b++) for (let a = Math.max(0, i - r); a <= Math.min(nx - 1, i + r); a++) if (roomOf[a + b * nx] === -2) { out = true; break; }
+      if (!out) continue;
+      mark[c] = 1;
+      if (B.zf > 0) {
+        // (the solver puts a film of still air on each face of the wall; the handbook's sum has the inside one in it and none outside)
+        const u = wallBelowU(wallR(scene.walls[owner[c]]) + 1 / FILM_STILL, 0, B.zf) * B.zf / ((wz[c] || 1) * H);
+        kCond[c] = Math.min(D / Math.max(0.02, 1 / u - 2 / FILM_STILL), 0.1 * rhoCp[c] * dx * dx / SIM_DT);
+      }
+    }
+    const ho = FILM_STILL + FILM_PER_SPEED * (sim.windSpeed || 0), add = new Map();      // (add: W/K to the outdoor air, by room cell)
+    const put = (c, g) => add.set(c, (add.get(c) || 0) + g);
+    const around = (c) => { const i = c % nx, j = (c / nx) | 0; return [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1]; };
+    const outOf = (r) => Math.max(0, (high[r] > 0 ? high[r] : H) - B.zf);      // how far room r's walls stand out of the ground
+    let wallUA = 0, aboveUA = 0, openUA = 0, floorUA = 0;
+    for (let c = 0; c < n; c++) {
+      if (!(roomOf[c] >= 0)) continue;
+      const up = outOf(roomOf[c]);
+      for (const q of around(c)) {
+        if (q < 0 || !mark[q]) continue;
+        const r = wallR(scene.walls[owner[q]]);
+        if (up > 0) { const g = up * dx / (1 / FILM_STILL + r + 1 / ho); put(c, g); aboveUA += g; }
+        if (B.zf > 0) wallUA += wallBelowU(r + 1 / FILM_STILL, 0, B.zf) * B.zf * dx;
+      }
+    }
+    for (const e of opens) {
+      const near = new Set();
+      for (const c of e.cells) for (const q of around(c)) if (q >= 0 && roomOf[q] >= 0) near.add(q);
+      if (!near.size) continue;
+      const span = openingSpan(e.o, H), hO = span[1] - span[0], up = outOf(roomOf[near.values().next().value]);
+      const gO = e.o.w * hO / (1 / shutOf(e.o).c + 1 / FILM_STILL + 1 / ho), gW = e.o.w * Math.min(hO, up) / (1 / FILM_STILL + wallR(e.w0) + 1 / ho);      // (what it passes, and the wall it takes the place of)
+      for (const c of near) put(c, (gO - gW) / near.size);
+      openUA += gO; aboveUA -= gW;
+    }
+    {
+      const cellVol = dx * dx * H, list = new Set(sim.sideCells);
+      for (const [c, g] of add) { const v = Math.max(0, g) / cellVol; if (v > 0) { sim.sideH[c] += v; list.add(c); } }
+      sim.sideCells = Int32Array.from(list).sort();
+    }
+    // the floor: every cell of it by how far it is from the outside walls (straight and diagonal steps over the grid)
+    const d = new Float32Array(n).fill(1e9), R2 = Math.SQRT2, fu = new Float32Array(n), bot = [];
+    for (let c = 0; c < n; c++) if (mark[c] || roomOf[c] === -2) d[c] = 0;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const c = i + j * nx; let v = d[c];
+      if (i > 0 && d[c - 1] + 1 < v) v = d[c - 1] + 1;
+      if (j > 0) { if (d[c - nx] + 1 < v) v = d[c - nx] + 1; if (i > 0 && d[c - nx - 1] + R2 < v) v = d[c - nx - 1] + R2; if (i < nx - 1 && d[c - nx + 1] + R2 < v) v = d[c - nx + 1] + R2; }
+      d[c] = v;
+    }
+    for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) {
+      const c = i + j * nx; let v = d[c];
+      if (i < nx - 1 && d[c + 1] + 1 < v) v = d[c + 1] + 1;
+      if (j < ny - 1) { if (d[c + nx] + 1 < v) v = d[c + nx] + 1; if (i < nx - 1 && d[c + nx + 1] + R2 < v) v = d[c + nx + 1] + R2; if (i > 0 && d[c + nx - 1] + R2 < v) v = d[c + nx - 1] + R2; }
+      d[c] = v;
+    }
+    sim.botH.fill(0);
+    for (let c = 0; c < n; c++) {
+      if (!(roomOf[c] >= 0)) continue;
+      const u = floorBelowU(B.rf, B.zf, Math.max(0.5, d[c] - 0.5) * dx);
+      fu[c] = u; sim.botH[c] = u / H; bot.push(c); floorUA += u * dx * dx;
+    }
+    sim.botCells = Int32Array.from(bot);
+    sim.below = { out: B.out, zf: B.zf, mark, floorU: fu, wallUA, aboveUA, openUA, floorUA };
   }
   // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
   // (works for the flat solver and for 3D air alike)
@@ -2996,7 +3167,7 @@
     // them one way. The two do not add: together they come to the root of the sum of their squares (the usual rule
     // for an unbalanced fan), so the two-way trade is what is left of that once the fan's own air is taken off.
     // (storeys joined by wells: half of the one-way air the column draws through this storey's cracks comes off the trade, see joinStoreys)
-    const natural = Math.max(0, leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0, sim.storeys) - (sim.stackOne || 0) / 2), fans = sim.mechLeak || 0;
+    const natural = Math.max(0, leakFlow(sim.leakEla, cells.length ? s / cells.length - sim.tout : 0, sim.windSpeed || 0, sim.above || sim.storeys) - (sim.stackOne || 0) / 2), fans = sim.mechLeak || 0;
     sim.setLeak(Math.max(0, Math.sqrt(natural * natural + fans * fans) - fans));
   }
 
@@ -3482,7 +3653,8 @@
     }
     const T = sim.T, env = scene.env;
     const tout0 = weatherAt(scene, 0).tout;
-    for (let c = 0; c < n; c++) T[c] = indoor[c] ? env.tinit : tout0;
+    const tfar = sim.tgnd == null ? tout0 : sim.tgnd;      // (round a basement: the ground)
+    for (let c = 0; c < n; c++) T[c] = indoor[c] ? env.tinit : tfar;
     const wIn = psy.wFromRh(env.tinit, (env.rhIn == null ? 40 : env.rhIn) / 100);
     for (let c = 0; c < n; c++) sim.hum[c] = sim.solid[c] ? 0 : indoor[c] ? wIn : sim.humOut;
     sim.wet.fill(0);
@@ -3590,6 +3762,7 @@
     if (scene.blueprint) { const b = scene.blueprint, f = to / from; b.cx *= f; b.cy *= f; b.mpp *= f; }
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
+    if (scene.basement) scene.basement.out = r4(scene.grid === 'ft' ? Math.round(scene.basement.out / IN) * IN : Math.round(scene.basement.out * 100) / 100);      // (to the nearest inch or centimetre)
     // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
     for (const p of everyPlan(scene)) p.depth = scene.grid === 'ft' ? Math.round(p.depth / FT * 2) / 2 * FT : Math.round(p.depth * 10) / 10;
     freshPlans(scene);
@@ -3766,6 +3939,7 @@
         return Object.assign({ name }, planOf(q));
       });
       out.storey = now;
+      if (s.basement && typeof s.basement === 'object') out.basement = cleanBasement(s.basement);      // (the lowest storey is a basement)
     }
     return out;
   }
@@ -4266,6 +4440,6 @@
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
-    STOREYS_MOST, FLOOR_T, FLOOR_OVER, BETWEENS, betweenKey, betweenRsi, betweenU, slabHeat, dropSlabs, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
+    STOREYS_MOST, FLOOR_T, FLOOR_OVER, BETWEENS, betweenKey, betweenRsi, betweenU, slabHeat, dropSlabs, SOIL_K, BASEMENT, hasBasement, isBasement, groundStorey, storeysAbove, basementOf, groundLevel, wallBelowU, wallBelowOf, floorBelowU, floorBelowAvg, groundNear, addBasement, setBasement, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
   };
 });

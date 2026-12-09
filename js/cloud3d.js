@@ -134,7 +134,7 @@
       // how big a difference makes the cloud thick: half the biggest one there is (a plume stands out
       // against a room that is only a little warmer at the top), but never less than a small fixed step
       const least = layer === 'temp' ? 1.5 : layer === 'co2' ? 250 : 8;
-      const outdoors = layer === 'temp' ? s3.tout : layer === 'co2' ? 0 : 100 * psy.rhOf(s3.tout, s3.humOut);
+      const outdoors = layer === 'temp' ? (s3.tgnd != null ? s3.tgnd : s3.tout) : layer === 'co2' ? 0 : 100 * psy.rhOf(s3.tout, s3.humOut);
       let mean = this.mean;
       if (differs) {
         const rooms = s3.rooms || [];

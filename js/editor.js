@@ -666,6 +666,7 @@
         const g = this.ghost; this.opDrag = null;
         if (g && g.type === 'opening' && g.valid) {
           const o = S.addOpening(scene, g.wall, g.pos, g.w, g.kind, g.kind === 'vent', opts.glazing, { u: opts.winU, shgc: opts.winShgc });      // a vent is there to let air through: a new one is open
+          if (g.kind === 'window' && S.isBasement(scene)) { o.z1 = Math.round((scene.depth - 0.15) * 100) / 100; o.z0 = Math.round((o.z1 - 0.45) * 100) / 100; }      // (a basement window: a low one, up under the ceiling)
           if (g.dock) o.dock = true;
           app.commit();
           app.select({ type: 'opening', id: o.id });

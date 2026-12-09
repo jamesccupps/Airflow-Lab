@@ -599,6 +599,25 @@
       const sts = S.storeySims(scene, sim), now = S.storeyNow(scene), base0 = sts[now].base, show = app.state.roofShow;
       this.base = base0;
       this.ground.position.y = -0.012 - base0;
+      const gl = S.groundLevel(scene);
+      if (gl > 0) {
+        // a basement: the ground lies round the building at its own height, with a pit where the basement stands
+        const foot = sts[0].foot, nx = sim.nx, ny = sim.ny, dx = sim.dx, W = S.sceneW(scene), H = S.sceneH(scene);
+        let i0 = nx, i1 = -1, j0 = ny, j1 = -1;
+        if (foot) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (foot[i + j * nx]) { if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j; }
+        const shape = new T.Shape();
+        shape.moveTo(-2.5 * W, 2.5 * H); shape.lineTo(3.5 * W, 2.5 * H); shape.lineTo(3.5 * W, -3.5 * H); shape.lineTo(-2.5 * W, -3.5 * H); shape.closePath();
+        if (i1 >= i0 && j1 >= j0) {
+          // (the plane is turned to lie flat: its y runs the other way from the plan's)
+          const x0 = i0 * dx, x1 = (i1 + 1) * dx, y0 = -j0 * dx, y1 = -(j1 + 1) * dx, hole = new T.Path();
+          hole.moveTo(x0, y0); hole.lineTo(x0, y1); hole.lineTo(x1, y1); hole.lineTo(x1, y0); hole.closePath();
+          shape.holes.push(hole);
+        }
+        this.ground.geometry.dispose();
+        this.ground.geometry = new T.ShapeGeometry(shape);
+        this.ground.position.set(0, -0.012 - base0 + gl, 0);
+        this.ground.material.color.setHex(0x1d1711);      // (earth)
+      }
       const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });
       const doorMat = this.lam(0xb07f4e), ventMat = this.lam(0x59636f), slabMat = this.lam(0x8d8478);
       const faint = new T.MeshLambertMaterial({ color: 0xcfd6de, transparent: true, opacity: 0.18, depthWrite: false });

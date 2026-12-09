@@ -344,6 +344,30 @@ known limit. This file is what to keep in mind when changing or publishing it.
   (`S3.view3`) gives `col` and `top`. A room reads it as `storeyUp` / `storeyDown` (`roomStats`, `roomStats3`), the
   page adds them to the room's ceiling and floor lines and to `rdStorey`. The loads report and the year know nothing
   of it (every storey at one temperature). Page: `betweenFields` (`data-k` `between`, `betweenr`). Checks: group L27.
+- A basement. `scene.basement = { out, floorR }` says the lowest storey is in the ground (only with more than one
+  storey; `normalize` keeps it, `removeStorey` drops it with its storey, `S.addBasement` and `S.setBasement` make it):
+  **ask `S.basementOf(scene)`** (`depth`, `out`, `zf`: how deep its floor lies, `rf`), `S.hasBasement`,
+  `S.isBasement(sc)` (this scene object's own plan is the basement), `S.groundStorey`, `S.storeysAbove` (what the
+  leak model counts: `sim.above`), `S.groundLevel` (the views). The sums are `S.wallBelowU(r, z1, z2)`,
+  `S.floorBelowU(r, zf, x)` and `S.groundNear(env)` (ASHRAE's below-grade sums; soil `S.SOIL_K`).
+  - In the basement's solver objects `tgnd` is the ground's temperature: **`tFar` (both solvers) is what the cells
+    outside the walls are held at and what the floor loses to** (`botH`, `tBelow`), while `tout` stays the outdoor
+    air (leaks, heat pumps, the foot of wall above the ground). `applyEnv` / `applyWeather` set `tgnd`, no wind over
+    the field (`sim.fieldWind`; `sim.windSpeed` stays the weather's, for the leaks) and no sun.
+  - `rasterize` leaves the openings in a basement's outside walls as wall and hands them to `S.basementShell`, which
+    gives the outside walls' cells the conductivity that makes them pass the handbook's sum (`sim.below.mark`), puts
+    the part above the ground and the openings on `sideH` (to the outdoor air), and the floor on `botH` cell by cell
+    (`sim.below.floorU`, by the distance from the outside walls). `rasterize3` does the walls level by level in
+    `addFaces` (the faces above the ground have `b = -1`: the outdoor air beyond them) and takes the floor from
+    `sim2.below.floorU`. `roomShells` gives a basement `FLOORS.none` (its floor is `basementShell`'s), and so a room
+    of the ground storey that stands mostly over the basement.
+  - Loads: a piece of a basement's wall has `below` and `buried` (m of it under the ground; its `wallArea` is the
+    part above), a room has `ground` (`ua`, `zf`); the report counts the ground in winter only. `Loads.shell` has
+    `earth` (W/K to the ground) and `tDeep`; `Loads.groundLoss(sh, tin, tout, tDeep)`; the year adds `earth` to the
+    hour's loss and the ground's temperature as a gain, with the year's own average for the deep ground.
+  - Page: `basementFields`, `addBasement` in `app.js` (`data-k` `basementadd`, `basementis`, `basementout`,
+    `basementfloor`, `tground`); the ground in the plan (`render.js`), the Side view (`cutview.js`) and 3D
+    (`buildStoreys` in `view3d.js`). A new window on a basement storey is a low one (`editor.js`). Checks: group L28.
 - The start state (`resetState`): rooms at the start temperature, outdoors at the outdoor temperature. The air in an
   open opening with indoor air on every side (a doorway between two rooms) is indoor air too; with every opening shut
   its cells are the shut door and in no room, so they are found again after the layout is put in with its openings as

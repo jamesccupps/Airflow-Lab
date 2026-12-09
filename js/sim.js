@@ -84,6 +84,7 @@
       this.aU = new Float64Array(nu).fill(1); this.aV = new Float64Array(nv).fill(1);
       this.gravity = false;    // true in section view
       this.tout = 0;           // outdoor temperature, also the buoyancy reference
+      this.tgnd = null;        // a basement: the temperature of the ground round it and under it (the cells outside its walls are ground, and its floor lies on it)
       this.mixing = 0;         // m2/s, extra scalar diffusivity in air (unresolved mixing)
       this.time = 0;
       this.steps = 0;
@@ -860,7 +861,7 @@
       // down through the floor, to what is under it (taken at the outdoor temperature; see FLOORS in scene.js)
       const bc = this.botCells;
       if (bc.length) {
-        const botH = this.botH, tb = this.tout;
+        const botH = this.botH, tb = this.tFar;
         for (let k = 0; k < bc.length; k++) { const c = bc[k]; T[c] -= dt * botH[c] * (T[c] - tb) / rhoCp[c] / wz[c]; }
       }
       // out through the part of a taller room's wall that stands above a lower room (see sideH)
@@ -908,10 +909,12 @@
       for (let k = 0; k < cells.length; k++) { const c = cells[k], vn = vent[c] + mk[c]; if (vn > 0) w += vn * (tl - T[c]); }
       return w * AIR.rhoCp * vol;
     }
+    // what lies beyond the walls and under the floor: the outdoor air, or round a basement the ground
+    get tFar() { return this.tgnd == null ? this.tout : this.tgnd; }
     floorHeat(cells) {
       const { botH, T } = this, vol = this.dx * this.dx * this.depth;
       let w = 0;
-      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (botH[c] > 0) w += botH[c] * (this.tout - T[c]); }
+      for (let k = 0; k < cells.length; k++) { const c = cells[k]; if (botH[c] > 0) w += botH[c] * (this.tFar - T[c]); }
       return w * vol;
     }
     // and through the part of a taller room's wall that stands above a lower room beside it
@@ -960,7 +963,7 @@
 
       this.updatePortals();
       this.updateDucts();
-      this.advectScalar(T, this.tout, nf ? tsum / nf : 0, this.srcT, dts, nsub);
+      this.advectScalar(T, this.tFar, nf ? tsum / nf : 0, this.srcT, dts, nsub);
       this.conduct(dt);
       this.relaxOutdoor(dt);
 
@@ -1269,7 +1272,7 @@
       this.updateDucts();
       const old = this.lin.old;
       old.set(T);
-      this.assemble('heat', T, Dt, U, V, nf ? tsum / nf : 0, this.tout, this.srcT, null);
+      this.assemble('heat', T, Dt, U, V, nf ? tsum / nf : 0, this.tFar, this.srcT, null);
       let sweeps = this.sweep(T, 2e-6, 200);
       if (this.ducts.length) {
         // Ducts take in the air as it is at the end of the step, not the start. Bring the supply
@@ -1428,7 +1431,7 @@
             const th = this.topH[c];
             if (th > 0 && !sc) { ap += dx * th; b += dx * th * this.topT[c]; }
             const bh = this.botH[c];
-            if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tout; }
+            if (bh > 0 && !sc) { ap += dx * bh; b += dx * bh * this.tFar; }
             const sh = this.sideH[c];
             if (sh > 0 && !sc) { ap += dx * sh; b += dx * sh * this.tout; }
             const uh = this.upH[c];
@@ -1551,7 +1554,7 @@
     relaxOutdoor(dt) {
       const ro = this.roomOf;
       if (!ro) return;
-      const { nf, fluid, T, hum } = this, k = 1 - Math.exp(-dt / 120), tout = this.tout, wout = this.humOut;
+      const { nf, fluid, T, hum } = this, k = 1 - Math.exp(-dt / 120), tout = this.tFar, wout = this.humOut;
       for (let q = 0; q < nf; q++) {
         const c = fluid[q];
         if (ro[c] !== -2) continue;

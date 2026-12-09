@@ -72,6 +72,7 @@
       this.roomOf = new Int32Array(n).fill(-2); this.rooms = []; this.comp = new Int32Array(n); this.comps = []; this.closedComps = [];
       this.bc = { xm: BC_OPEN, xp: BC_OPEN, ym: BC_OPEN, yp: BC_OPEN, uxm: 0, uxp: 0, vym: 0, vyp: 0 };
       this.tout = 10; this.tAbove = 10; this.tBelow = 10; this.humOut = 0.004;
+      this.tgnd = null;      // a basement: the temperature of the ground round it (the cells outside its walls are ground)
       this.gravity = true; this.time = 0; this.steps = 0;
       this.tolDiv = 2e-4; this.maxIter = 400;
       this.wallN = 0; this.wallA = new Int32Array(0); this.wallB = new Int32Array(0);
@@ -89,6 +90,8 @@
     }
     // the flat solver's names, so code written for it (thermostats, duct heat) works on this one
     get dx() { return this.h; }
+    // what the cells outside the walls are held at: the outdoor air, or round a basement the ground
+    get tFar() { return this.tgnd == null ? this.tout : this.tgnd; }
     get depth() { return this.h; }
 
     clearSources() {
@@ -486,7 +489,7 @@
       }
       // outdoor air is held near the weather's temperature and humidity
       const a = 1 - Math.exp(-dt / 120), hum = this.hum, wo = this.humOut;
-      for (let c = 0; c < n; c++) if (roomOf[c] === -2) { T[c] += (this.tout - T[c]) * a; hum[c] += (wo - hum[c]) * a; }
+      { const tf = this.tFar; for (let c = 0; c < n; c++) if (roomOf[c] === -2) { T[c] += (tf - T[c]) * a; hum[c] += (wo - hum[c]) * a; } }
       if (this.leakQ > 0) this.ventStep(dt);
     }
 
@@ -600,7 +603,7 @@
       this.updatePortals(); this.updateDucts(); this.spreadAtticHeat();
       let tsum = 0;
       for (let c = 0; c < n; c++) tsum += T[c];
-      this.advectScalar(T, this.tout, tsum / n, this.srcT, dts, nsub);
+      this.advectScalar(T, this.tFar, tsum / n, this.srcT, dts, nsub);
       this.heatStep(dt);
       if (this.smokeActive) { this.advectScalar(this.smoke, 0, 0, this.srcS, dts, nsub); const a = this.smoke, s = this.smokeSrc; for (let c = 0; c < n; c++) a[c] += dt * s[c]; }
       if (this.co2Active) { this.advectScalar(this.co2, 0, 0, this.srcC, dts, nsub); const a = this.co2, s = this.co2Src; for (let c = 0; c < n; c++) a[c] += dt * s[c]; }
@@ -673,7 +676,7 @@
       const L = this.lin, old = L.old;
       old.set(T);
       this.updatePortals(); this.updateDucts(); this.spreadAtticHeat();
-      this.assemble('heat', T, Dt, U, V, W, tsum / n, this.tout, this.srcT, null);
+      this.assemble('heat', T, Dt, U, V, W, tsum / n, this.tFar, this.srcT, null);
       let sweeps = this.sweep(T, 2e-6, 200);
       if (this.ducts.length) {
         // ducts take in the air as it is at the end of the step: bring the supply air in line with it and solve again
@@ -686,7 +689,7 @@
           if (!(worst > 1e-3)) break;
           const keep = Float64Array.from(T);
           T.set(old);
-          this.assemble('heat', T, Dt, U, V, W, tsum / n, this.tout, this.srcT, null);
+          this.assemble('heat', T, Dt, U, V, W, tsum / n, this.tFar, this.srcT, null);
           T.set(keep);
           sweeps += this.sweep(T, 2e-6, 120);
         }
@@ -741,7 +744,7 @@
       }
       this.stats.sweeps = sweeps;
       const k = 1 - Math.exp(-Dt / 120), hum = this.hum;
-      for (let c = 0; c < n; c++) if (roomOf[c] === -2) { T[c] += (this.tout - T[c]) * k; hum[c] += (this.humOut - hum[c]) * k; }
+      { const tf = this.tFar; for (let c = 0; c < n; c++) if (roomOf[c] === -2) { T[c] += (tf - T[c]) * k; hum[c] += (this.humOut - hum[c]) * k; } }
       this.time += Dt;
       if (this.planRoof) this.planRoof.advance(this, Dt);
     }

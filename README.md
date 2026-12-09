@@ -53,6 +53,9 @@ draw is sent anywhere.
   upper storey's cracks while the lower storey draws as much in. Heat passes
   through the floor between two storeys, by what that floor is built of: wood
   joists, joists filled with batts, a concrete slab, or an R-value you type.
+  The lowest storey can be a **basement**, in the ground: its walls and floor
+  lose heat to the ground by the handbook's sums for walls and floors below
+  grade, and the part of its walls above the ground to the outdoor air.
   In feet and
   inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
@@ -278,7 +281,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-773 checks run on every change (`npm test`), among them the energy books of a
+801 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -349,6 +352,11 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **A fan in flat air** is counted over the whole height of the room, so a
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.
+- **A basement is one storey with the same depth all round.** The ground
+  near the surface is taken halfway between the deep ground and the day's
+  outdoor temperature: a rule, not ground that stores heat through the
+  seasons. A basement's windows and doors stay shut and let in no sun, and
+  nothing damp comes through its walls or floor.
 - **Between storeys, air passes through stairs, open wells and duct
   risers only.** Heat passes through the floor between two storeys, which is
   one kind of floor for the whole building, with no heat capacity of its own

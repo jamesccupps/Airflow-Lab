@@ -43,6 +43,9 @@
     const b2 = sim2.bc;
     s3.bc = { xm: b2.l, xp: b2.r, ym: b2.t, yp: b2.b, uxm: b2.ul, uxp: b2.ur, vym: b2.vt, vyp: b2.vb };
     s3.tout = sim2.tout; s3.humOut = sim2.humOut;
+    s3.tgnd = sim2.tgnd == null ? null : sim2.tgnd;      // (a basement: the ground round it)
+    // a basement (S.basementShell has the flat picture's side of it): its outside walls level by level, see addFaces
+    const B3 = S.isBasement(scene) ? S.basementOf(scene) : null, belowOps = new Map();
     s3.clearFaces(); s3.clearSources();
     s3.join = null;      // (what S.joinStoreys added went with the sources)
     S.dropSlabs(s3);     // (and the heat through the floor between storeys: S.slabHeat sets it up again)
@@ -214,6 +217,31 @@
       // windows and doors go by its own height, which is the lower room's. A wall with no room beside it: every level.)
       const ka = colRoom[a2] >= 0 ? kc[a2] : 0, kb = colRoom[b2c] >= 0 ? kc[b2c] : 0, kTop = ka || kb ? Math.max(ka, kb) : nz;
       const wallH = stepped ? (ka && kb ? Math.min(ka, kb) : ka || kb || nz) * h : depth;
+      if (B3 && (ka > 0) !== (kb > 0)) {
+        // A basement's outside wall: a room on one side, the ground on the other. The levels under the ground lose
+        // to the ground, each what the handbook's sum gives for its share of the depth (the deepest the least); the
+        // levels above it lose to the outdoor air (nothing on their far side). The true heights count, not the
+        // levels': the wall stands `up` out of the ground and reaches B3.zf into it. A window or a door in it is in
+        // the part above the ground: its faces stay wall, and what it passes is added to them afterwards.
+        const kR = ka || kb, room = colRoom[ka ? a2 : b2c], up = Math.max(0, (room < high.length ? high[room] : depth) - B3.zf), wide = A / h, rO = rWall + 1 / FILM_STILL;
+        const ops = byWall[wi].filter((o) => !o.through && o.kind !== 'gap' && (pick ? (pick.get(wi + ':' + sKey(s)) || []).some((e) => e.o === o) : s >= o.pos - o.w / 2 - EPS && s < o.pos + o.w / 2 - EPS));
+        let nB = up > 0 ? Math.max(0, Math.min(kR, Math.round(B3.zf / h))) : kR;
+        if ((up > 0 || ops.length) && nB >= kR && kR > 1) nB = kR - 1;      // (at least one level of it stands out of the ground)
+        for (let k = 0; k < kR; k++) {
+          const inner = (ka ? a2 : b2c) + sz * k, outer = (ka ? b2c : a2) + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
+          if (isU) s3.fu[(idx2 % NU) + NU * (((idx2 / NU) | 0) + ny * k)] = BLOCKED;
+          else s3.fv[(idx2 % nx) + nx * (((idx2 / nx) | 0) + (ny + 1) * k)] = BLOCKED;
+          let G, far;
+          if (k < nB) { const d2 = B3.zf * (nB - k) / nB, d1 = B3.zf * (nB - 1 - k) / nB; G = S.wallBelowU(rO, d1, d2) * (d2 - d1) * wide; far = outer; }
+          else { G = wide * (up / (kR - nB)) / (2 / FILM_STILL + rWall); far = -1; }
+          const t = prevT.has(key) ? prevT.get(key) : null, wt = prevW.get(key);
+          // (a new face above the ground starts halfway between the room's air and the outdoor air, where it settles)
+          const e = { a: inner, b: far, ga: 2 * G, gb: 2 * G, c: Math.max(200, cWall * A), t: t == null && far < 0 ? 0.5 * (s3.T[inner] + s3.tout) : t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: rWall, absorb: 0, below: true };
+          list.push(e);
+          if (far < 0) for (const o of ops) { if (!belowOps.has(o)) belowOps.set(o, { faces: [], up, r: rWall }); belowOps.get(o).faces.push(e); }
+        }
+        return;
+      }
       for (let k = 0; k < kTop; k++) {
         const z = (k + 0.5) * h;
         let op = null, share = 1;
@@ -245,6 +273,12 @@
     for (let j = 0; j < ny; j++) for (let i = 1; i < nx; i++) { const q = i + NU * j; if (wu[q] >= 0) addFaces(true, q, wu[q], su[q], (i - 1) + nx * j, i + nx * j); }
     for (let j = 1; j < ny; j++) for (let i = 0; i < nx; i++) { const q = i + nx * j; if (wv[q] >= 0) addFaces(false, q, wv[q], sv[q], i + nx * (j - 1), i + nx * j); }
     if (stepped) for (let q = 0; q < nx * ny; q++) if (colRoom[q] >= 0 && kc[q] < nz) s3.fw[q + sz * kc[q]] = BLOCKED;      // the ceiling of a room lower than the tallest
+    // a basement's windows and doors: what each passes to the outdoor air, less the wall it takes the place of, shared over its faces above the ground
+    for (const [o, e] of belowOps) {
+      const span = S.openingSpan(o, depth), hO = span[1] - span[0], gO = o.w * hO / (1 / S.shutOf(o).c + 2 / FILM_STILL), gW = o.w * Math.min(hO, e.up) / (2 / FILM_STILL + e.r);
+      for (const fc of e.faces) { fc.ga += 2 * (gO - gW) / e.faces.length; fc.gb = fc.ga; }
+    }
+    for (const fc of list) if (fc.below && !(fc.ga > 1e-6)) { fc.ga = 1e-6; fc.gb = 1e-6; }
     if (airy) {
       const isAt = (i, j, k) => i >= 0 && j >= 0 && i < nx && j < ny && k >= ab[i + nx * j] && k - ab[i + nx * j] < nAt[i + nx * j];
       const foot = (i, j) => i >= 0 && j >= 0 && i < nx && j < ny && colFoot[i + nx * j] === 1;
@@ -319,12 +353,12 @@
     // ---- ceiling, floor, heat stores --------------------------------------------------------
     // the ceiling passes heat to what the roof model says is above it (attic, roof deck or outdoor air)
     const cls = S.MASS[scene.env.mass] || S.MASS.medium;
-    s3.tAbove = s3.tout; s3.tBelow = s3.tout;
+    s3.tAbove = s3.tout; s3.tBelow = s3.tFar;      // (a basement's floor lies on the ground)
     s3.planRoof = R;
     // a building of several storeys: the columns with a storey right above them, and right below (more than half of the column's flat cells)
     const mask3 = (m) => { if (!m) return null; const out = new Uint8Array(nx * ny); for (let q = 0; q < nx * ny; q++) { const i0 = (q % nx) * f, j0 = ((q / nx) | 0) * f; let k = 0; for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) if (m[i0 + a + sim2.nx * (j0 + b)]) k++; out[q] = 2 * k > f * f ? 1 : 0; } return out; };
     const over3 = mask3(sim2.over), under3 = mask3(sim2.under);
-    s3.storeys = sim2.storeys || 1;
+    s3.storeys = sim2.storeys || 1; s3.above = sim2.above || 0;
     const uRoom = rooms2.map((cells) => { let u = 0, k = 0; if (R) for (const c of cells) if (R.ceilU[c] > 0) { u += R.ceilU[c]; k++; } return k ? u / k : 0; });
     let any = false;
     for (let c = 0; c < nx * ny; c++) {
@@ -391,6 +425,7 @@
         const c = isIn(f.a) && isOut(f.b) ? f.a : isIn(f.b) && isOut(f.a) ? f.b : -1;
         if (c < 0) continue;
         if (stepped) { const o = c === f.a ? f.b : f.a; if (o >= 0 && colRoom[o % sz] >= 0) continue; }      // (outdoor air over a lower room's roof)
+        if (B3 && f.b >= 0) continue;      // (a basement leaks only through the part of its walls that stands out of the ground)
         area.set(c, (area.get(c) || 0) + f.area); total += f.area;
       }
       const indoor = [];
@@ -398,9 +433,10 @@
       s3.indoorCells = Int32Array.from(indoor);
       s3.vent.fill(0);
       s3.windSpeed = sim2.windSpeed != null ? sim2.windSpeed : scene.env.wind || 0;
-      if (leak.ach50 > 0 && total > 0) {
+      const tight = B3 ? B3.out / B3.depth : 1;
+      if (leak.ach50 > 0 && total > 0 && tight > 0) {
         s3.ventCells = Int32Array.from(area.keys()); s3.ventW = Float32Array.from(area.values(), (a) => a / total / cellVol);
-        s3.leakEla = S.leakArea(leak.ach50, indoor.length * cellVol);
+        s3.leakEla = S.leakArea(leak.ach50, indoor.length * cellVol) * tight;
       } else { s3.ventCells = new Int32Array(0); s3.ventW = new Float32Array(0); s3.leakEla = 0; s3.leakQ = 0; }
       S.updateLeak(s3);
       // the floor: W/K from the bottom cell of each column to what is under it
@@ -437,7 +473,18 @@
         }
       }
       // an upper storey: nothing through the floor over the storey below; where it sticks out, a floor over outdoor air
-      if (under3) { const u = S.floorU(S.FLOOR_OVER); for (const q of cols) s3.botG[q] = under3[q] ? 0 : u * h * h; }
+      if (under3 && (sim2.storey || 0) > S.groundStorey(scene)) { const u = S.floorU(S.FLOOR_OVER); for (const q of cols) s3.botG[q] = under3[q] ? 0 : u * h * h; }
+      else if (under3) { for (const q of cols) if (under3[q]) s3.botG[q] = 0; }      // (over a basement: nothing downward there; the rest keeps what is under the building)
+      // a basement's floor: each column by how far it is from the outside walls (the flat picture's cells under it: S.basementShell)
+      if (B3 && sim2.below) {
+        const fu = sim2.below.floorU, near = S.floorBelowU(B3.rf, B3.zf, sim2.dx / 2);
+        for (const q of cols) {
+          const i0 = (q % nx) * f, j0 = ((q / nx) | 0) * f;
+          let u = 0, k = 0;
+          for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) { const v = fu[i0 + a + sim2.nx * (j0 + b)]; if (v > 0) { u += v; k++; } }
+          s3.botG[q] = (k ? u / k : near) * h * h;
+        }
+      }
     }
     if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
     // what the roof model is told about each attic that is part of this air: its temperature, the air
@@ -809,7 +856,7 @@
     const w = s3.weather || {}, { nx, ny, nz, h, sz, roomOf } = s3, cellVol = h * h * h;
     s3.solar.fill(0); s3.wallSun.fill(0); s3.massS.fill(0);
     let total = 0;
-    const I = w.sun > 0 ? w.sun : 0, el = (w.sunHeight == null ? 35 : w.sunHeight) * Math.PI / 180;
+    const I = w.sun > 0 && s3.tgnd == null ? w.sun : 0, el = (w.sunHeight == null ? 35 : w.sunHeight) * Math.PI / 180;      // (no sun reaches a basement)
     if (I > 0 && el > 0 && s3.sunWalls) {
       const az = (w.sunAz == null ? 180 : w.sunAz) * Math.PI / 180, Sx = Math.sin(az) * Math.cos(el), Sy = -Math.cos(az) * Math.cos(el), Sz = Math.sin(el);
       const hOut = FILM_STILL + FILM_PER_SPEED * (w.wind || 0);
@@ -856,7 +903,7 @@
   // The weather of the moment, taken from the flat solver object (which the layout code keeps up to date).
   function weather3(sim2, s3) {
     const w = sim2.weather || {};
-    s3.tout = sim2.tout; s3.tAbove = sim2.tout; s3.tBelow = sim2.tout; s3.humOut = sim2.humOut; s3.weather = w;
+    s3.tout = sim2.tout; s3.tAbove = sim2.tout; s3.tgnd = sim2.tgnd == null ? null : sim2.tgnd; s3.tBelow = s3.tFar; s3.humOut = sim2.humOut; s3.weather = w;
     s3.windSpeed = w.wind != null ? w.wind : s3.windSpeed || 0;
     const key = Math.round((w.sun || 0) / 5) + '|' + Math.round(w.sunAz || 0) + '|' + Math.round(w.sunHeight || 0) + '|' + Math.round((w.wind || 0) * 2);
     if (key !== s3.sunKey) { s3.sunKey = key; sun3(s3); }
@@ -884,12 +931,13 @@
     s3.massH.fill(0);
     rasterize3(scene, sim2, s3);
     const env = scene.env, wIn = psy.wFromRh(env.tinit, (env.rhIn == null ? 40 : env.rhIn) / 100);
-    for (let c = 0; c < s3.n; c++) { const inside = s3.roomOf[c] >= 0; s3.T[c] = inside ? env.tinit : s3.tout; s3.hum[c] = inside ? wIn : s3.humOut; }
+    for (let c = 0; c < s3.n; c++) { const inside = s3.roomOf[c] >= 0; s3.T[c] = inside ? env.tinit : s3.tFar; s3.hum[c] = inside ? wIn : s3.humOut; }
     // an attic that is part of this air starts at the temperature the roof model settled it at, with outdoor air's moisture
     for (let z = 0; z < s3.atticCells.length; z++) { const t = sim2.planRoof && z < sim2.planRoof.zoneT.length ? sim2.planRoof.zoneT[z] : s3.tout; for (const c of s3.atticCells[z]) { s3.T[c] = t; s3.hum[c] = s3.humOut; } }
     s3.Tm.set(s3.T); s3.settleSoak(); s3.topJ.fill(0);
     // walls start at the steady temperature between the air on their two sides
-    for (let m = 0; m < s3.wallN; m++) { const a = s3.wallA[m], b = s3.wallB[m]; s3.wallT[m] = b >= 0 ? 0.5 * (s3.T[a] + s3.T[b]) : s3.T[a]; }
+    // (a basement's faces above the ground have the outdoor air beyond them)
+    for (let m = 0; m < s3.wallN; m++) { const a = s3.wallA[m], b = s3.wallB[m]; s3.wallT[m] = b >= 0 ? 0.5 * (s3.T[a] + s3.T[b]) : s3.tgnd != null ? 0.5 * (s3.T[a] + s3.tout) : s3.T[a]; }
     s3.u.fill(0); s3.v.fill(0); s3.w.fill(0); s3.p.fill(0); s3.smoke.fill(0); s3.co2.fill(0); s3.spd.fill(0);
     s3.smokeActive = !!s3.hasSmokeSrc; s3.co2Active = !!s3.hasCo2Src;
     s3.enforce();

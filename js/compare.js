@@ -146,6 +146,11 @@
         const one = (s, k) => { const p = Object.assign({}, s, k < 0 ? { walls: [], openings: [], devices: [], ducts: [], roomTags: [], depth: 2.5 } : S.storeyPlan(s, k)); delete p.storeys; delete p.storey; return p; };
         const all = differences(one(a, -1), one(b, -1), opts), seen = new Set(all.map((l) => l.text));
         if (na !== nb) all.unshift({ what: 'storeys', text: 'Storeys: ' + na + ARROW + nb });
+        {
+          // a basement: whether the lowest storey is one, how far its walls stand out of the ground, what is under its slab
+          const Ba = S.basementOf(a), Bb = S.basementOf(b), say = (B) => (B ? 'walls ' + (B.out > 0 ? fmt.len(B.out) : 'no way') + ' out of the ground, ' + (B.floorR > 0 ? fmt.rvalue(B.floorR) + ' under the slab' : 'a bare slab') : 'none');
+          if (say(Ba) !== say(Bb)) all.push({ what: 'basement', text: 'Basement: ' + say(Ba) + ARROW + say(Bb) });
+        }
         for (let k = 0; k < Math.min(na, nb); k++) for (const l of differences(one(a, k), one(b, k), opts)) if (!seen.has(l.text)) all.push({ what: l.what, text: S.storeyName(b, k) + ': ' + l.text.charAt(0).toLowerCase() + l.text.slice(1) });
         return all;
       }

@@ -247,13 +247,22 @@
     // building's, and `own` says which the room has of its own. A side view has neither.)
     // (height: the room's ceiling height, its own or the building's; outsideArea: its outside wall, floor to its ceiling, openings and all)
     const shells = plan ? S.roomShells(scene, sim) : null, HH = (r) => (shells ? shells.high[r] : H);
+    // (a basement: its walls reach B.zf into the ground and its floor lies on it. A piece of its outside wall has
+    // `buried`, the length that is under the ground, and its wallArea is only the part that stands out of the ground;
+    // a room has `ground`: { ua: W/K through its floor to the ground, zf }. S.basementShell has the model's side of it.)
+    const B = plan && st && S.isBasement(scene) ? S.basementOf(scene) : null, ground = st ? S.groundStorey(scene) : 0;
     const rooms = sim.rooms.map((cells, r) => ({ index: r, storey: st ? st.k : 0, name: roomName(scene, sim, r), area: cells.length * dx * dx, ceilArea: cells.length * dx * dx, floorArea: cells.length * dx * dx, volume: cells.length * dx * dx * HH(r), height: HH(r), outside: 0, outsideArea: 0, pieces: [], openOut: 0, use: S.roomUse(scene, sim, r),
       ceilR: shells ? shells.ceil[r] : Infinity, floor: shells ? shells.floor[r] : S.FLOORS.none, own: plan ? S.roomShell(scene, sim, r) : null }));
     if (st) rooms.forEach((rm, r) => {
       const cells = sim.rooms[r];
       rm.storeyName = st.name;
       if (st.above) { let k = 0; for (let q = 0; q < cells.length; q++) if (!st.above[cells[q]]) k++; rm.ceilArea = k * dx * dx; }
-      if (st.below) { let k = 0; for (let q = 0; q < cells.length; q++) if (!st.below[cells[q]]) k++; rm.floor = S.FLOOR_OVER; rm.floorArea = k * dx * dx; }
+      if (st.below) { let k = 0; for (let q = 0; q < cells.length; q++) if (!st.below[cells[q]]) k++; if (st.k > ground) rm.floor = S.FLOOR_OVER; rm.floorArea = k * dx * dx; }      // (over a basement: only the part that is not over it loses downward, to what is under the building)
+      if (B) {
+        let ua = 0;
+        if (sim.below) for (let q = 0; q < cells.length; q++) ua += sim.below.floorU[cells[q]] * dx * dx;
+        rm.ground = { ua, zf: B.zf, out: B.out }; rm.ceilArea = 0;      // (no roof over a basement)
+      }
     });
     const side = (x, y) => { const c = sim.cellAt(x, y); return c < 0 ? -2 : roomOf[c]; };
     const claim = new Map();      // (two rooms drawn side by side each bring a wall on the same line: the part above the lower room is counted once)
@@ -283,12 +292,15 @@
         let p = found.get(r);
         // (r: the wall's R-value: its layers', typed, or its material's; windows: m2 of glass by kind, a kind with typed figures apart; glass: what each
         // kind passes; doors: by kind of door, { area, c: what it passes shut without the films, sun: the share of the sun a glass door lets in })
-        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, doors: {} }; found.set(r, p); rooms[r].pieces.push(p); }
+        if (!p) { p = { wall: w.id, mat: w.mat, t: w.t, r: S.wallR(w), ox, oy, length: 0, wallArea: 0, windows: {}, glass: {}, doorArea: 0, doorC: 0, doors: {} }; if (B) { p.below = true; p.buried = 0; } found.set(r, p); rooms[r].pieces.push(p); }
         p.length += ds; rooms[r].outside += ds; rooms[r].outsideArea += ds * Hr;
+        // (up: how much of the wall's height meets the outdoor air: all of it, or in a basement the part out of the ground)
+        const up = B ? Math.max(0, Hr - B.zf) : Hr;
+        if (B) p.buried += ds;
         const o = ops.find((q) => Math.abs(s - q.pos) < q.w / 2);
-        if (!o || (o.kind === 'vent' && !o.open)) { p.wallArea += ds * Hr; continue; }
+        if (!o || (o.kind === 'vent' && !o.open) || (B && o.kind === 'gap')) { p.wallArea += ds * up; continue; }
         const z = S.openingSpan(o, Hr), tall = Math.max(0, Math.min(Hr, z[1]) - Math.max(0, z[0]));
-        p.wallArea += ds * (Hr - tall);
+        p.wallArea += ds * (up - (B ? Math.min(tall, up) : tall));
         if (o.kind === 'window') { const g = (S.GLAZING[o.glazing] ? o.glazing : 'double') + (o.u > 0 || o.shgc > 0 ? '|' + (o.u || '') + '|' + (o.shgc || '') : ''); p.windows[g] = (p.windows[g] || 0) + ds * tall; p.glass[g] = p.glass[g] || S.glassOf(o); if (o.open) rooms[r].openOut += ds * tall; }
         else if (o.kind === 'door') {
           const dk = S.doorOf(o), key = (o.dock ? 'over:' : 'door:') + dk.label, e = p.doors[key] || (p.doors[key] = { area: 0, c: dk.c, sun: dk.sun || 0, label: dk.label, over: !!o.dock });
@@ -333,11 +345,13 @@
   // lowest) the air that comes up through its floor. One entry for a building of one storey.
   function levelsOf(rooms, scene, sim, leak) {
     // (what the fans and ducts push through the cracks: storeys joined by stairs share it, S.fanLeak)
-    const fanQ = rooms.levels && rooms.levels.length > 1 ? S.fanLeak(scene, sim) : null;
+    const fanQ = rooms.levels && rooms.levels.length > 1 ? S.fanLeak(scene, sim) : null, B = S.basementOf(scene);
     return (rooms.levels || [{ k: 0, sim, depth: scene.depth }]).map((e) => {
       const mine = rooms.filter((r) => (r.storey || 0) === e.k);
       const volume = mine.reduce((a, r) => a + r.volume, 0), outside = mine.reduce((a, r) => a + r.outside, 0);
-      const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) : 0, fans = ela > 0 ? (fanQ ? fanQ[e.k] : e.sim.mechLeak || 0) : 0;
+      // (a basement leaks only through the part of its walls that stands out of the ground: that share of what a storey of its size would)
+      const tight = B && e.k === 0 ? B.out / B.depth : 1;
+      const ela = leak.ach50 > 0 && outside > 0 ? S.leakArea(leak.ach50, volume) * tight : 0, fans = ela > 0 ? (fanQ ? fanQ[e.k] : e.sim.mechLeak || 0) : 0;
       // with a crawl space or basement, part of the leak air comes up through the floor, warmer than outdoors
       // (one figure for the storey, as in the moving air: where the rooms stand over different things, each by its floor area)
       const under = S.floorAir(mine.map((r) => r.floor), mine.map((r) => r.area));
@@ -366,7 +380,9 @@
       // m3/s of outdoor air through the cracks of each storey
       // (storeys joined by stairs or an open well stand as one column: it moves the leak air between them, see S.joinStoreys.
       // A storey the column gives N of net air in takes in its natural flow + N/2; the building's total stays.)
-      const naturals = lv.map((e) => S.leakFlow(e.ela, dT, d.wind, lv.length));
+      const naturals = lv.map((e) => S.leakFlow(e.ela, dT, d.wind, S.storeysAbove(scene)));
+      // the ground round a basement: taken at S.groundNear on the winter day; in summer nothing is counted through the ground, as the handbooks have it
+      const dTg = heating ? Math.max(0, d.tin - S.groundNear({ tground: env.tground, tout: d.tout })) : 0;
       const shift = lv.length > 1 ? S.stackShift(scene, sim, d.tin, d.tout, lv.map((e, j) => naturals[lv.findIndex((x) => x.k === j)] || 0)) : null;
       const flows = lv.map((e, j) => { const natural = Math.max(0, naturals[j] + (shift ? shift[e.k] / 2 : 0)); return Math.sqrt(natural * natural + e.fans * e.fans); });
       if (shift && shift.some((x) => Math.abs(x) > 1e-9)) stack[season] = lv.map((e) => shift[e.k]);
@@ -379,14 +395,15 @@
         const lev = lv[levelOf[i]], q = flows[levelOf[i]], ground = grounds[levelOf[i]], viaFloor = lev.viaFloor;      // (the room's storey)
         const L = { walls: 0, windows: 0, doors: 0, ceiling: uCeilOf(rm) * rm.ceilArea * dT, floor: 0, leaks: 0, vent: 0, sunGlass: 0, sunWalls: 0, people: 0, lights: 0, equipment: 0, latent: 0 };
         for (const p of rm.pieces) {
-          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = sunOn(p.ox, p.oy);
+          const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated, uw = U(p.r), sun = p.below ? 0 : sunOn(p.ox, p.oy);      // (no sun on a basement's walls)
           L.walls += uw * p.wallArea * dT;
+          if (p.buried > 0) L.walls += S.wallBelowU(p.r + 1 / hi, 0, rm.ground.zf) * rm.ground.zf * p.buried * dTg;      // (the part under the ground, to the ground)
           let dark = 0;      // W/K through the doors that are not glass: the sun warms their faces
           for (const k of Object.keys(p.doors)) { const e = p.doors[k], ud = U(1 / e.c); L.doors += ud * e.area * dT; if (e.sun > 0) L.sunGlass += e.sun * e.area * sun; else dark += ud * e.area; }
           L.sunWalls += (uw * p.wallArea * (m.sun == null ? 0.6 : m.sun) + dark * 0.6) * sun / ho;      // what the sun-warmed face passes on indoors
           for (const g of Object.keys(p.windows)) { L.windows += U(1 / p.glass[g].c) * p.windows[g] * dT; L.sunGlass += p.glass[g].sun * p.windows[g] * sun; }
         }
-        L.floor = floorOf(rm) * dT;
+        L.floor = rm.ground ? rm.ground.ua * dTg : floorOf(rm) * dT;
         const share = lev.byArea ? (lev.outsideArea > 0 ? rm.outsideArea / lev.outsideArea : 0) : lev.outside > 0 ? rm.outside / lev.outside : 0;
         L.leaks = AIR.rhoCp * q * share * dT * viaFloor;
         L.leakFlow = q * share;
@@ -416,6 +433,9 @@
     if (lv.length > 1) notes.push('The building has ' + lv.length + ' storeys, and every one is in these sums. The storeys are taken to be at the same temperature, and nothing passes through the floors between them.'
       + (stack.heat || stack.cool ? ' Stairs or an open well join storeys into one tall column of air: in winter the cold outside draws the leak air in on the lower storeys and lets it out on the upper ones, and in summer the other way round. The building leaks as much as before; the storey where the air comes in carries more of that load.'
         : ' No stairs or open well join them, so each storey trades its own leak air with outdoors.'));
+    if (rooms.some((rm) => rm.ground)) {
+      notes.push('The basement loses heat to the ground through the part of its walls that is under the ground and through its floor (the handbook\'s sums for walls and floors below the ground), and to the outdoor air through the part of its walls that stands out of the ground. The ground near the surface is taken halfway between the deep ground (the ground temperature under Conditions) and the winter day\'s outdoor temperature. In summer nothing is counted through the ground.');
+    }
     if (out.some((r) => r.openOut > 0)) notes.push('A window, door, vent or opening to outdoors stands open. The sums take every one as shut.');
     if (leak.ach50 === 0) notes.push(vent.flow > 0 ? 'Air leaks are set to airtight (Conditions), so the only outdoor air counted is the ventilation air. A real building leaks as well.' : 'Air leaks are set to airtight (Conditions), so no outdoor air is counted. A real building leaks.');
     if (vent.flow > 0 && fans > 0) notes.push('A fan in the layout sends air outdoors. That air is already counted with the air leaks, and the ventilation air is added on top of it: if that fan is the ventilation, set the ventilation air to None.');
@@ -424,6 +444,8 @@
     return {
       design: D, rooms: out, heat: sum(heat), cool: sum(cool), area: rooms.reduce((a, r) => a + r.area, 0), volume, outside,
       canHeat: out.reduce((a, r) => a + r.canHeat, 0), canCool: out.reduce((a, r) => a + r.canCool, 0), notes, vent, inside: ins, stack,
+      // (a basement: the ground's temperature on the winter day, and how far its walls reach into the ground)
+      ground: rooms.some((rm) => rm.ground) ? { t: S.groundNear({ tground: env.tground, tout: D.heat.tout }), zf: rooms.find((rm) => rm.ground).ground.zf, out: rooms.find((rm) => rm.ground).ground.out } : null,
       // (storeys: each storey's name, floor area and loads, from the bottom up; one entry for a building of one storey)
       storeys: lv.map((e) => { const mine = out.filter((r) => r.storey === e.k); return { k: e.k, name: e.name, area: e.area, rooms: mine.length, heat: mine.reduce((a, r) => a + r.heat.total, 0), cool: mine.reduce((a, r) => a + r.cool.total, 0), latent: mine.reduce((a, r) => a + r.cool.latent, 0) }; }),
       supplyHeat: DEFAULTS.supplyHeat, supplyCool: DEFAULTS.supplyCool,
@@ -448,25 +470,29 @@
     // storey; shellLoss carries it to another temperature difference by the cracks' own law
     const stackRef = one ? null : S.stackShift(scene, sim, D.heat.tin, D.heat.tout, lv.map(() => Infinity));
     const faces = [], units = [];
+    let earth = 0;      // W/K to the ground: a basement's walls under the ground and its floor
     // by the floor area: kept apart from what is drawn, since the year's sum runs them by the hours the building is occupied
     const ins = inside(rooms, D);
     for (const rm of rooms) {
       for (const p of rm.pieces) {
         const m = S.MATERIALS[p.mat] || S.MATERIALS.insulated;
-        if (p.wallArea > 0) faces.push({ r: p.r, area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: m.sun == null ? 0.6 : m.sun });
-        for (const k of Object.keys(p.doors)) { const e = p.doors[k]; faces.push({ r: 1 / e.c, area: e.area, ox: p.ox, oy: p.oy, glass: e.sun, takes: e.sun > 0 ? 0 : 0.6 }); }
-        for (const g of Object.keys(p.windows)) faces.push({ r: 1 / p.glass[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: p.glass[g].sun, takes: 0 });
+        // (a basement's walls, windows and doors get no sun)
+        if (p.wallArea > 0) faces.push({ r: p.r, area: p.wallArea, ox: p.ox, oy: p.oy, glass: 0, takes: p.below ? 0 : m.sun == null ? 0.6 : m.sun });
+        for (const k of Object.keys(p.doors)) { const e = p.doors[k]; faces.push({ r: 1 / e.c, area: e.area, ox: p.ox, oy: p.oy, glass: p.below ? 0 : e.sun, takes: p.below || e.sun > 0 ? 0 : 0.6 }); }
+        for (const g of Object.keys(p.windows)) faces.push({ r: 1 / p.glass[g].c, area: p.windows[g], ox: p.ox, oy: p.oy, glass: p.below ? 0 : p.glass[g].sun, takes: 0 });
+        if (p.buried > 0) earth += S.wallBelowU(p.r + 1 / FILM_STILL, 0, rm.ground.zf) * rm.ground.zf * p.buried;
       }
+      if (rm.ground) earth += rm.ground.ua;
       for (const d of rm.units) units.push(d);
     }
     const people = ins.kept.people, peopleWater = ins.kept.water, equipment = ins.kept.equipment;      // (what is drawn, less what is set to be left out)
     let store = AIR.rhoCp * volume;
     for (const e of lv) { const sm = e.sim; if (sm.massC && sm.roomOf) { const cell = sm.dx * sm.dx * e.depth; for (let c = 0; c < sm.massC.length; c++) if (sm.roomOf[c] >= 0 && sm.massC[c] > 0) store += sm.massC[c] * cell; } }
     return {
-      design: D, faces, still: rooms.reduce((a, rm) => a + uCeilOf(rm) * rm.ceilArea + floorOf(rm), 0), ela, fans: one ? lv[0].fans : Math.sqrt(lv.reduce((a, e) => a + e.fans * e.fans, 0)),
+      design: D, faces, still: rooms.reduce((a, rm) => a + uCeilOf(rm) * rm.ceilArea + (rm.ground ? 0 : floorOf(rm)), 0), earth, tDeep: env.tground == null ? 10 : env.tground, ela, fans: one ? lv[0].fans : Math.sqrt(lv.reduce((a, e) => a + e.fans * e.fans, 0)),
       // (the damp ground's air is the lowest storey's: its share of all the leak air goes by that storey's part of the cracks)
       viaFloor: lv[0].viaFloor, ground: under && env.ground === 'damp' ? { share: under.air * (one || !(ela > 0) ? 1 : lv[0].ela / ela), t: env.tground == null ? 10 : env.tground } : null,
-      levels: lv.map((e, j) => ({ ela: e.ela, fans: e.fans, viaFloor: e.viaFloor, stack: stackRef ? stackRef[e.k] : 0 })), storeys: lv.length, stackAt: Math.abs(D.heat.tin - D.heat.tout),
+      levels: lv.map((e, j) => ({ ela: e.ela, fans: e.fans, viaFloor: e.viaFloor, stack: stackRef ? stackRef[e.k] : 0 })), storeys: S.storeysAbove(scene), stackAt: Math.abs(D.heat.tin - D.heat.tout),
       vent: ventilation(rooms, D, sim, ins), people, peopleWater, equipment, units, area, volume, outside, store, rooms: rooms.length,
       byArea: { people: ins.people, water: ins.water, lights: ins.lights, plugs: ins.plugs }, inside: ins,
     };
@@ -491,6 +517,12 @@
     levels.forEach((e, j) => { const natural = Math.max(0, naturals[j] + (stack ? stack[j] / 2 : 0)), f = Math.sqrt(natural * natural + e.fans * e.fans); q += f; leaks += AIR.rhoCp * f * e.viaFloor; });
     const vent = AIR.rhoCp * sh.vent.flow * (1 - sh.vent.keepHeat) * (ventShare == null ? 1 : ventShare);
     return { ua, leakFlow: q, leaks, vent, total: ua + leaks + vent };
+  }
+  // What a basement loses to the ground, W (sh.earth: W/K through its walls under the ground and its floor): the
+  // ground near the surface is S.groundNear for this outdoor temperature and the deep ground's (sh.tDeep: the
+  // layout's setting; the year's sum hands in the year's own average).
+  function groundLoss(sh, tin, tout, tDeep) {
+    return sh.earth > 0 ? sh.earth * (tin - S.groundNear({ tground: tDeep == null ? sh.tDeep : tDeep, tout })) : 0;
   }
   // The sun's heat that reaches indoors, W. direct: its strength on a face square to it, coming from `from`
   // (degrees round from north) at `height` degrees up; spread: light from the sky and the ground on an upright
@@ -521,5 +553,5 @@
     return [head].concat(rep.rooms.map((r) => row(r.label || r.name, r.area, r.heat, r.cool)), [row('Whole building', rep.area, rep.heat, rep.cool)]).map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
   }
 
-  return { DEFAULTS, VENT, VENT_VIA, USE, HOURS, LEAD, cleanDesign, ventilation, inside, occupied, settings, roomName, takeoff, report, csv, unitMost, shell, shellLoss, shellSun };
+  return { DEFAULTS, VENT, VENT_VIA, USE, HOURS, LEAD, cleanDesign, ventilation, inside, occupied, settings, roomName, takeoff, report, csv, unitMost, shell, shellLoss, shellSun, groundLoss };
 });
