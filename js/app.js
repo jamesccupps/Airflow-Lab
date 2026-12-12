@@ -496,7 +496,51 @@
     body.append(el('p', 'hintline', 'The lowest storey is in the ground: its floor lies ' + fmt.len(B.zf) + ' under it. Its walls and its floor lose heat to the ground, less the deeper and the further in (the handbook\'s sums for walls and floors below the ground)'
       + (uw > 0 ? ': the part of its walls under the ground passes ' + per(uw) + ' on the average' : '') + '. The ground near the surface follows the weather of the past weeks, not of the hour: it is taken as ' + fmt.temp(tg, 0)
       + ', halfway between the deep ground and outdoors. The part of the walls that stands out of the ground loses to the outdoor air, and so does a window or a door in them, which stays shut. No sun reaches a basement.'));
+    {
+      // walls with their own height out of the ground
+      const walls = S.storeyPlan(sc, 0).walls || [], walk = walls.filter((w) => w.out >= 0 && S.isWalkout(B, w)).length, own = walls.filter((w) => w.out >= 0 && !S.isWalkout(B, w)).length;
+      const p = el('p', 'hintline', (walk || own ? [walk ? (walk === 1 ? 'One wall is a walk-out side' : walk + ' walls are walk-out sides') + ', all above the ground' : '', own ? (own === 1 ? 'one wall has' : own + ' walls have') + ' a height out of the ground of ' + (own === 1 ? 'its' : 'their') + ' own' : ''].filter(Boolean).join('; ').replace(/^o/, 'O')
+        + '. The loads report and the year count the sun on a walk-out side; the moving air does not.' : 'A wall can have its own height out of the ground, or be a walk-out side with the ground level with the floor: click an outside wall of the basement.'));
+      p.dataset.k = 'basementwalls'; body.append(p);
+    }
     checkField(body, 'The lowest storey is a basement (in the ground)', true, () => { S.setBasement(sc, null); commit(); renderEnv(); }).querySelector('input').dataset.k = 'basementis';
+  }
+  // The solver object that holds the crawl space of its own (the storey that stands on the ground), or null
+  function crawlSim() {
+    const sc = state.scene;
+    if (sc.mode !== 'plan' || !S.hasCrawl(sc)) return null;
+    const g = S.groundStorey(sc);
+    if (S.storeyNow(sc) === g) return state.sim3 && state.sim3.crawl ? state.sim3 : state.sim.crawl ? state.sim : null;
+    const st = S.storeySims(sc, state.sim)[g];
+    return st && st.sim.crawl ? st.sim : null;
+  }
+  // A crawl space under the building (Conditions): worked out as a space of its own, with its height, how far the
+  // floor over it stands above the ground, the insulation on its walls and its vents; or by the simple rule.
+  function crawlFields(body) {
+    const sc = state.scene, env = sc.env, K = S.crawlOf(sc), kr = CONV.rvalue();
+    checkField(body, 'Work the crawl space out as a space of its own', !!K, (v) => { S.setCrawl(sc, v ? (sc.grid === 'ft' ? true : { height: 0.9, out: 0.45 }) : null); commit(); renderEnv(); }).querySelector('input').dataset.k = 'crawlown';
+    if (!K) { body.append(el('p', 'hintline', 'Ticked, the crawl space has its own temperature and humidity, from its walls, its earth floor, its vents and the weather, in place of the rule above.')); return; }
+    body.append(el('div', 'live-title', 'Crawl space'));
+    const hgt = lenField(body, 'Its height', K.height, (v) => { const h = Math.max(0.3, Math.min(2.4, v || S.CRAWL.height)); S.setCrawl(sc, { height: h, out: Math.min(sc.crawl.out, h) }); commit(); renderEnv(); });
+    hgt.querySelector('input').dataset.k = 'crawlheight'; hgt.title = 'From its earth floor to the underside of the floor over it.';
+    if (!S.hasBasement(sc)) {
+      const o = lenField(body, 'The floor over it stands above the ground', K.out, (v) => { S.setCrawl(sc, { out: Math.max(0, Math.min(K.height, v || 0)) }); commit(); renderEnv(); }, 'level with it');
+      o.querySelector('input').dataset.k = 'crawlout'; o.title = 'That much of the crawl space\'s walls meets the outdoor air; the rest is in the ground.';
+    }
+    const w = numField(body, { label: 'Insulation on its walls', conv: kr, value: K.wallR, min: 0, max: S.TYPED.floorR[1], onChange: (v) => { const r = S.typed('floorR', v); S.setCrawl(sc, { wallR: r || undefined }); commit(); renderEnv(); } });
+    w.querySelector('input').dataset.k = 'crawlwall'; w.title = 'On its walls of concrete block. None: bare block.';
+    selectField(body, { label: 'Its vents', wide: true, value: K.vents, options: Object.entries(S.CRAWL_VENTS).map(([k, m]) => [k, m.label]), onChange: (v) => { S.setCrawl(sc, { vents: v }); commit(); renderEnv(); } }).querySelector('select').dataset.k = 'crawlvents';
+    if (!S.hasBasement(sc)) {
+      const g = numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); renderEnv(); } });
+      g.querySelector('input').dataset.k = 'tground'; g.title = 'The deep ground, which sits near the average outdoor temperature of the whole year.';
+    }
+    // (its vents' area: by the floor over it. Right after a change the layout has not been put in again: then from the rooms as they are)
+    let area = 0;
+    { const cs = crawlSim(); if (cs) area = cs.crawl.area; else if (S.storeyNow(sc) === S.groundStorey(sc) && state.sim.rooms) { const fl = S.roomShells(sc, state.sim).floor; state.sim.rooms.forEach((cells, r) => { if (fl[r] && fl[r].crawl) area += cells.length * state.sim.dx * state.sim.dx; }); } }
+    const av = K.per * area;
+    body.append(el('p', 'hintline', 'One body of air under the rooms that stand over a crawl space. Its walls are ' + fmt.thick(0.2032) + ' of concrete block' + (K.wallR > 0 ? ' with ' + fmt.rvalue(K.wallR) + ' on them' : '') + ', ' + (K.out > 0 ? fmt.len(K.out) : 'none')
+      + ' of them above the ground and ' + (K.zb > 0 ? fmt.len(K.zb) : 'none') + ' under it; its floor is earth. Heat comes down through the floor over it and leaves through those walls, into the ground (taken as ' + fmt.temp(S.groundNear(env), 0) + ' near the surface, halfway between the deep ground and outdoors) and with the outdoor air through its vents'
+      + (K.per > 0 ? ' (' + (av > 0 ? fmt.area(av) + ' of them: ' : '') + 'more air with more wind, and a little by the difference in temperature)' : ' (it has none)') + '. The half of the leak air that comes up through the floor is its air. Its temperature and humidity are in the readings on the right, and in the Side view.'));
   }
   function removeStorey(k) {
     const sc = state.scene, name = S.storeyName(sc, k);
@@ -1562,6 +1606,22 @@
       body.append(el('p', 'hintline', 'Stops air. ' + (lay ? 'Built up from the layers above: its R-value is theirs whatever thickness is drawn, and it stores the heat they hold. Pick something else under "Built from" to go back to a wall from the list.' : obj.r > 0 ? 'Its R-value is typed: it stays that whatever thickness is drawn. Built this way a wall is usually ' + fmt.rvalue(usual) + ': type that to go back to it.'
         : (m.rsi != null ? 'A built-up wall: its R-value is for the whole wall, framing and all, and does not change with the thickness drawn.' : 'A solid material: the thicker it is, the better it insulates and the more heat it stores.') + ' Another R-value can be typed over it, from the drawings or for a wall with more insulation.')
         + (drawn > obj.t + 1e-6 ? ' Drawn ' + fmt.thick(drawn) + ' thick on this grid; its insulation value is kept.' : '')));
+      if (S.isBasement(sc) && outsideWalls().has(obj.id)) {
+        // a basement's outside wall: how far this one stands out of the ground, or all of it (a walk-out side)
+        const B = S.basementOf(sc), walk = S.isWalkout(B, obj);
+        body.append(el('div', 'live-title', 'In the ground'));
+        checkField(body, 'A walk-out side (this wall is all above the ground)', walk, (v) => { if (v) obj.out = S.BASEMENT.all; else delete obj.out; commit(); renderSel(); renderEnv(); }).querySelector('input').dataset.k = 'wallwalkout';
+        if (!walk) {
+          const f = lenField(body, 'Stands out of the ground', obj.out > 0 ? S.wallOut(B, obj) : 0, (v) => {
+            if (v > 0) obj.out = v >= B.depth - 1e-6 ? S.BASEMENT.all : Math.round(v * 1e4) / 1e4; else delete obj.out;
+            commit(); renderSel(); renderEnv();
+          }, 'as the basement: ' + fmt.len(B.out));
+          f.querySelector('input').dataset.k = 'wallout'; f.title = 'How far the top of this wall is above the ground. Empty: what the basement has (Conditions). Where the ground slopes along the wall, its average.';
+        }
+        body.append(el('p', 'hintline', walk ? 'The ground on this side is level with the basement\'s floor: the whole wall loses heat to the outdoor air, a window or a door in it is a full-size one, and the floor beside it loses heat like the edge of a slab on the ground.'
+          : obj.out > 0 ? 'This wall stands ' + fmt.len(S.wallOut(B, obj)) + ' out of the ground and reaches ' + fmt.len(S.wallZf(B, obj)) + ' into it; the others go by the basement\'s own figure. Empty the box to go back to that.'
+            : 'It stands ' + fmt.len(B.out) + ' out of the ground, as the basement does. Type another height for this wall alone (where the ground slopes along it, the average), or tick the box where the ground is level with the floor.'));
+      }
       actionRow(body, [['Duplicate', duplicateSelected, '', 'Duplicate|Ctrl+D'], ['Delete', removeSelected, 'danger', 'Delete|Delete key']]);
       return;
     }
@@ -1990,12 +2050,13 @@
       basementFields(body);
       if (ownFl.ownFloor) body.append(el('p', 'hintline', (ownFl.ownFloor === 1 ? 'One room has' : ownFl.ownFloor + ' rooms have') + ' a floor of ' + (ownFl.ownFloor === 1 ? 'its' : 'their') + ' own: click a room to see it or change it.'));
       if (fl.edge) body.append(el('p', 'hintline', 'A slab loses its heat around the edge: the floor within ' + fmt.len(S.FLOOR_STRIP) + ' of the outside walls is the cold part.'));
-      else if (fl.rsi != null) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
+      else if (fl.rsi != null && !(fl.crawl && S.hasCrawl(sc))) body.append(el('p', 'hintline', 'The space under the floor is not drawn. It is taken to sit ' + (fl.share >= 0.85 ? 'close to' : fl.share >= 0.7 ? 'most of the way to' : 'halfway to') + ' the outdoor temperature.'));
+      if (fl.crawl || ownFl.floor.some((x) => x.crawl)) crawlFields(body);
       if (fl.air || ownFl.floor.some((x) => x.air)) {
         // damp earth under the floor wets the air that leaks in through it (a room of its own over a crawl space counts)
         selectField(body, { label: 'Ground under it', wide: true, value: env.ground || 'dry', options: Object.entries(S.GROUNDS).map(([k, m]) => [k, m.label]), onChange: (v) => { env.ground = v; commit(); renderEnv(); } });
         if (env.ground === 'damp') {
-          if (!S.hasBasement(sc)) numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });      // (with a basement it is among the basement's settings)
+          if (!S.hasBasement(sc) && !(S.hasCrawl(sc) && (fl.crawl || ownFl.floor.some((x) => x.crawl)))) numField(body, { label: 'Ground temperature', conv: CONV.temp(), value: env.tground == null ? 10 : env.tground, min: -5, max: 30, onChange: (v) => { env.tground = v; commit(); } });      // (with a basement or a crawl space of its own it is among that one's settings)
           body.append(el('p', 'hintline', (S.LEAKS[env.leak] || S.LEAKS.none).ach50 ? 'About half of the air that leaks in comes up through the floor, carrying the moisture of the damp ground: the rooms stay damp through a dry winter. The deep ground sits near the average outdoor temperature of the whole year.' : 'This matters once the building leaks: pick how leaky it is under Air leaks.'));
         }
       }
@@ -2416,7 +2477,7 @@
 
   // "Whole layout" numbers on the right
   const READ_ROWS = [
-    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['To the other storeys', 'rdStorey'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'],
+    ['Rooms', 'rdRooms'], ['Room air, average', 'rdAvg'], ['Heat from devices', 'rdPower'], ['Through walls and glass', 'rdSurf'], ['Through the ceiling', 'rdCeil'], ['Through the floor', 'rdFloor'], ['To the other storeys', 'rdStorey'], ['Air leaks', 'rdLeak'], ['Attic', 'rdAttic'], ['Crawl space', 'rdCrawl'],
     ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Water held by furnishings', 'rdHeld'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
@@ -2442,6 +2503,12 @@
     if (showFloor) setRead('rdFloor', Math.abs(floorW) < 1 ? 'none' : (floorW < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(floorW)));
     readEl.rdLeak.hidden = readEl.rdLeakL.hidden = !showLeak;
     if (showLeak) setRead('rdLeak', !(leakQ > 2e-5) || !(vol > 0) ? 'none right now' : fmt.flow(leakQ) + ' · ' + (leakQ * 3600 / vol).toFixed(2) + ' changes/h · ' + (leakW < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(leakW)));
+    {
+      // a crawl space of its own: its air right now
+      const cs = crawlSim(), cn = cs ? S.crawlNow(cs) : null;
+      readEl.rdCrawl.hidden = readEl.rdCrawlL.hidden = !cn;
+      if (cn) setRead('rdCrawl', fmt.temp(cn.T) + ' · ' + Math.round(cn.rh * 100) + ' % humidity' + (cn.ach > 0.05 ? ' · its air changed ' + (cn.ach < 10 ? cn.ach.toFixed(1) : Math.round(cn.ach)) + ' times an hour' : ''));
+    }
     const planR = roofOf(), showCeil = sc.mode === 'plan' && n > 0 && Math.abs(ceil) >= 1;
     readEl.rdCeil.hidden = readEl.rdCeilL.hidden = !showCeil;
     if (showCeil) setRead('rdCeil', (ceil < 0 ? 'losing ' : 'gaining ') + fmt.heat(Math.abs(ceil)));
@@ -2542,8 +2609,9 @@
       }
     }
     const where = sim.roomOf ? sim.roomOf[cell] : -1, sp = sim.spd[cell];
-    const rows = [['tip-title', where >= 0 ? 'Room air' : where === -2 ? (sim.tgnd != null ? 'The ground round the basement' : 'Outdoor air') : 'Air in the opening'],
-      ['tip-line', fmt.temp(sim.T[cell]) + ' · ' + (sp < 0.03 ? 'still' : 'moving at ' + fmt.speed(sp))]];
+    const lawn = where === -2 && sim.tgnd != null && sim.below && sim.below.gz && sim.below.gz[cell] <= 1e-9;      // (beyond a basement's walk-out side: outdoors, level with the floor)
+    const rows = [['tip-title', where >= 0 ? 'Room air' : where === -2 ? (lawn ? 'Outdoors, beyond the walk-out side' : sim.tgnd != null ? 'The ground round the basement' : 'Outdoor air') : 'Air in the opening'],
+      ['tip-line', lawn ? fmt.temp(sim.tout) + ' outdoors' : fmt.temp(sim.T[cell]) + ' · ' + (sp < 0.03 ? 'still' : 'moving at ' + fmt.speed(sp))]];
     rows.push(['tip-line', 'Humidity ' + Math.round(100 * psy.rhOf(sim.T[cell], sim.hum[cell])) + ' % · dew point ' + fmt.temp(psy.dewPoint(sim.hum[cell]), 0)]);
     if (sim.co2Active) rows.push(['tip-line', 'CO₂ ' + commas(420 + sim.co2[cell]) + ' ppm']);
     if (sim.smokeActive && sim.smoke[cell] > 0.005) rows.push(['tip-line', 'Smoke ' + sim.smoke[cell].toFixed(2) + ' g/m³']);
@@ -2671,6 +2739,8 @@
     if (P.pumps > P.sheets) notes.push((P.pumps === 1 ? 'The heat pump has' : P.pumps - P.sheets + ' of the ' + P.pumps + ' heat pumps ' + plural(P.pumps - P.sheets, 'has', 'have')) + ' no data sheet, so its electricity goes by a rough rule for a typical unit. Click the unit and fill in its data sheet for its own figures.');
     if (P.wood) notes.push('A wood stove is in the layout. Its heat is not counted here: these sums are for electricity.');
     if (r.equipment > 0.5) notes.push('The equipment switched on in the layout would use ' + commas(r.equipment) + ' kWh a year if it ran all the time (' + money(r.cost.equipment) + '). That is not in the sums above, but its heat is: it helps in winter and adds to the cooling in summer.');
+    if (r.crawl) notes.push('The crawl space runs from ' + fmt.temp(r.crawl.low, 0) + ' to ' + fmt.temp(r.crawl.high, 0) + ' through the year (' + fmt.temp(r.crawl.mean, 0) + ' on the average)'
+      + (r.crawl.damp >= 0.5 ? ', and its air is at 80% humidity or more for ' + commas(r.crawl.damp) + ' ' + plural(Math.round(r.crawl.damp), 'hour', 'hours') + ': long spells of that grow mould on wood.' : ', and its air stays under 80% humidity.') + ' It is taken to come to rest with each hour\'s weather.');
     for (const n of notes) body.append(el('p', 'small', '• ' + n));
     // month by month
     body.append(el('h2', null, 'The year, month by month'));
@@ -3103,6 +3173,12 @@
       body.append(p);
     }
     for (const n of rep.notes) body.append(el('p', 'small', '• ' + n));
+    if (rep.crawl) {
+      // a crawl space of its own on the two design days
+      const h = rep.crawl.heat, c = rep.crawl.cool, one = (b) => fmt.temp(b.T, 0) + ' and ' + Math.round(b.rh * 100) + '% humidity' + (b.ach > 0.05 ? ', its air changed ' + b.ach.toFixed(1) + ' times an hour through the vents' : '');
+      const p = el('p', 'small', '• The crawl space on the winter day: ' + one(h) + '.' + (c ? ' On the summer day: ' + one(c) + (c.rh >= 0.8 ? '. That is damp enough for mould on wood: outdoor air that warm and humid, cooled by the ground, cannot hold its water.' : '.') : ''));
+      p.dataset.k = 'crawlday'; body.append(p);
+    }
     body.append(el('p', 'small', '"Air to carry it" is the supply air that brings that much heat at ' + (us() ? '30 °F' : '17 °C') + ' above the room (heating) or takes it away at ' + (us() ? '20 °F' : '11 °C') + ' below it (cooling). '
       + 'A heat pump set from its data sheet is counted at what its sheet says it gives at the design temperature; an air handler is counted in the room it stands in. '
       + 'Ventilation air is taken as coming to every room, with as much going out again, so it adds to the air leaks rather than taking their place. '

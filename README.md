@@ -55,7 +55,9 @@ draw is sent anywhere.
   joists, joists filled with batts, a concrete slab, or an R-value you type.
   The lowest storey can be a **basement**, in the ground: its walls and floor
   lose heat to the ground by the handbook's sums for walls and floors below
-  grade, and the part of its walls above the ground to the outdoor air.
+  grade, and the part of its walls above the ground to the outdoor air. One
+  side can be a **walk-out**, all above the ground, or a wall can stand out
+  of the ground by its own amount.
   In feet and
   inches or in metres. Select, move, turn,
   duplicate, undo; pick several things at once, move them together, and copy
@@ -130,7 +132,11 @@ reading; the **Guide** button explains the rest.
   along the outside walls, taking heat, moisture and CO₂ with it.
 - **The floor.** Over a heated room, a crawl space (floor insulated or not),
   an unheated basement, or a slab on the ground, which loses its heat around
-  its edge. Over damp bare earth, about half of the air that leaks in comes
+  its edge. A **crawl space can be worked out as a space of its own**: its
+  height, how far the floor stands above the ground, its walls, its vents
+  (open, shut or none) and the ground give it a temperature and a humidity
+  that follow the weather, the floor over it loses to that, and the Side
+  view draws it. Over damp bare earth, about half of the air that leaks in comes
   up through the floor carrying the ground's moisture, so the rooms stay damp
   through a dry winter.
 - **Moisture.** Humidity carried by the air, relative humidity and dew point,
@@ -281,7 +287,7 @@ commercial buildings, is in the [roadmap](ROADMAP.md).
 ## How far to trust it
 
 Every piece is checked against a known answer before it counts as done:
-801 checks run on every change (`npm test`), among them the energy books of a
+848 checks run on every change (`npm test`), among them the energy books of a
 sealed box, heat through a wall against the hand sum, the textbook two-way flow
 through an open doorway, an attic's temperature against a hand balance, and the
 roof's books of heat and water.
@@ -341,9 +347,13 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
   a start costs an on-and-off unit is the rating standards' figure, not a
   measurement of that unit, and Fast-forward works with the average, not with
   each start.
-- **What is under the floor is not drawn.** A crawl space or basement is taken
-  to sit part of the way to the outdoor temperature, and a slab loses a
-  handbook amount per foot of outside wall; the ground does not store heat.
+- **What is under the floor is simple unless you say otherwise.** A crawl
+  space or an unheated basement is taken to sit part of the way to the
+  outdoor temperature, and a slab loses a handbook amount per foot of
+  outside wall; the ground does not store heat. A crawl space worked out as
+  a space of its own is one body of air at one temperature: its vents are
+  one figure for the wind whichever way they face, ducts that run through
+  it lose nothing to it, and its wood holds no water.
 - **Electricity is an estimate** of watts and kWh per device. There are no
   circuits yet.
 - **Hot-water heating has no boiler or pipes**: a radiator or a hot-water
@@ -352,11 +362,14 @@ It is still a model on a coarse grid, and best for seeing *why* and comparing
 - **A fan in flat air** is counted over the whole height of the room, so a
   pedestal fan reads far more CFM than a real one. With 3D air it is its own
   size.
-- **A basement is one storey with the same depth all round.** The ground
+- **A basement is one storey.** Each of its walls has one height out of the
+  ground along its whole length (a walk-out side: all of it). The ground
   near the surface is taken halfway between the deep ground and the day's
   outdoor temperature: a rule, not ground that stores heat through the
-  seasons. A basement's windows and doors stay shut and let in no sun, and
-  nothing damp comes through its walls or floor.
+  seasons. In the moving air a basement's windows and doors stay shut and
+  let in no sun, a walk-out side's too (the loads report and the year count
+  the sun on a walk-out side), and nothing damp comes through its walls or
+  floor.
 - **Between storeys, air passes through stairs, open wells and duct
   risers only.** Heat passes through the floor between two storeys, which is
   one kind of floor for the whole building, with no heat capacity of its own

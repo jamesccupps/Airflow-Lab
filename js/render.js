@@ -558,8 +558,11 @@
       }
       else { arr = sim.p; lo = this.range.pressure.lo; hi = this.range.pressure.hi; }
       const k = 255 / (hi - lo), showSolids = layer === 'temp';
+      // (a basement with a walk-out side: the ground beyond it is level with the floor, and is shown as grass, here and on the floor of the 3D view)
+      const gz = sim.tgnd != null && sim.below ? sim.below.gz : null, ro = sim.roomOf, LAWN = layer === 'smoke' ? 0xff547860 : 0xff243422;
       for (let c = 0; c < n; c++) {
         let val;
+        if (gz && ro[c] === -2 && gz[c] <= 1e-9) { px[c] = LAWN; continue; }
         if (solid[c] && !showSolids) {
           // air values only: borrow from the air next door so walls do not smear
           let s = 0, m = 0;
@@ -724,13 +727,16 @@
       // a basement: what lies outside its walls is the ground
       if (this.sim.tgnd != null && this.sim.roomOf) {
         const ro = this.sim.roomOf, nx = this.sim.nx, ny = this.sim.ny, dx = this.sim.dx, vw = state.view, s = vw.scale;
-        ctx.fillStyle = state.layer === 'smoke' ? 'rgba(92,70,48,0.9)' : 'rgba(46,33,22,0.92)';
+        // (beyond a walk-out side the ground is level with the floor: grass there, not earth up the wall)
+        const gz = this.sim.below && this.sim.below.gz, earth = state.layer === 'smoke' ? 'rgba(92,70,48,0.9)' : 'rgba(46,33,22,0.92)', lawn = state.layer === 'smoke' ? 'rgba(96,120,84,0.9)' : 'rgba(34,52,36,0.94)';
         for (let j = 0; j < ny; j++) {
-          let i0 = -1;
+          let i0 = -1, kind = 0;
           for (let i = 0; i <= nx; i++) {
-            const out = i < nx && ro[i + j * nx] === -2;
-            if (out && i0 < 0) i0 = i;
-            else if (!out && i0 >= 0) { ctx.fillRect((i0 * dx - vw.x) * s, (j * dx - vw.y) * s, (i - i0) * dx * s + 0.6, dx * s + 0.6); i0 = -1; }
+            const c = i + j * nx, k = i < nx && ro[c] === -2 ? (gz && gz[c] <= 1e-9 ? 2 : 1) : 0;
+            if (k !== kind) {
+              if (kind) { ctx.fillStyle = kind === 2 ? lawn : earth; ctx.fillRect((i0 * dx - vw.x) * s, (j * dx - vw.y) * s, (i - i0) * dx * s + 0.6, dx * s + 0.6); }
+              kind = k; i0 = i;
+            }
           }
         }
       }
@@ -1336,7 +1342,8 @@
       // the weather right now (it may be changing through the day)
       const wx = this.sim.weather || app.state.scene.env, below = this.sim.tgnd != null, env = { wind: wx.wind, windFrom: wx.windFrom }, windy = env.wind > 0 && !below;
       // (round a basement: the ground and its temperature, with the outdoor air's after it; no wind blows there)
-      const text = (below ? 'In the ground: ' + app.fmt.temp(this.sim.tgnd, 0) + ' round it · outdoors ' + app.fmt.temp(this.sim.tout, 0) : 'Outdoors ' + app.fmt.temp(this.sim.tout, 0) + ' · ' + (windy ? 'wind ' + app.fmt.wind(env.wind) : 'no wind')) + (wx.mode && wx.mode !== 'steady' ? ' · ' + app.fmt.clock(wx.hour, wx.day) : '');
+      const crw = S.crawlNow ? S.crawlNow(this.sim) : null;      // (a crawl space of its own under this storey)
+      const text = (crw ? 'Crawl space ' + app.fmt.temp(crw.T, 0) + ', ' + Math.round(crw.rh * 100) + '% · ' : '') + (below ? 'In the ground: ' + app.fmt.temp(this.sim.tgnd, 0) + ' round it · outdoors ' + app.fmt.temp(this.sim.tout, 0) : 'Outdoors ' + app.fmt.temp(this.sim.tout, 0) + ' · ' + (windy ? 'wind ' + app.fmt.wind(env.wind) : 'no wind')) + (wx.mode && wx.mode !== 'steady' ? ' · ' + app.fmt.clock(wx.hour, wx.day) : '');
       if (!windy) { this.label(ctx, text, x + 4, y + 12, 'left'); return; }
       const section = app.state.scene.mode === 'section';
       let ang = 0;

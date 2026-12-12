@@ -663,7 +663,7 @@
   // (groundNear). The part of a wall that stands out of the ground, and a window or a door in it, lose to the
   // outdoor air. A basement exists only under another storey: a layout of one storey has none.
   const SOIL_K = 1.4;                                              // W/m.K, the handbook's soil
-  const BASEMENT = { out: 0.3048, slab: 0.1016, least: 0.3 };      // (slab: 4 in of concrete; least: its floor is at least this far under the ground)
+  const BASEMENT = { out: 0.3048, slab: 0.1016, least: 0.3, all: 99 };      // (slab: 4 in of concrete; least: its floor is at least this far under the ground; all: a wall's `out` that means all of it)
   const hasBasement = (s) => storeyCount(s) > 1 && !!s.basement && typeof s.basement === 'object';
   const isBasement = (s) => hasBasement(s) && storeyNow(s) === 0;      // (this scene object's own plan is the basement)
   const groundStorey = (s) => (hasBasement(s) ? 1 : 0);                // the lowest storey that stands on the ground
@@ -676,20 +676,103 @@
     return { depth, out, zf: depth - out, floorR: fr, rf: BASEMENT.slab / MATERIALS.concrete.k + fr + 1 / FILM_STILL };
   }
   const cleanBasement = (b) => { const o = { out: r4(num(b && b.out, BASEMENT.out, 0, 3)) }, fr = typed('floorR', b && b.floorR); if (fr) o.floorR = fr; return o; };
-  // how high the ground lies above the floor of the lowest storey, m (nothing without a basement)
-  const groundLevel = (s) => { const b = basementOf(s); return b ? b.zf : 0; };
+  // A wall of the basement can stand out of the ground by its own amount: w.out, m, typed (where the ground slopes
+  // along the wall, the average along it); BASEMENT.all means all of it, a walk-out side, with the ground at the
+  // level of the basement's floor there. B: what basementOf gives. wallOut: how far wall w stands out of the ground;
+  // wallZf: how deep the floor lies under the ground at that wall; isWalkout: the whole wall is above the ground.
+  const wallOut = (B, w) => (w && w.out >= 0 ? Math.min(B.depth, +w.out) : B.out);
+  const wallZf = (B, w) => (w && w.out >= 0 ? Math.max(0, B.depth - w.out) : B.zf);
+  const isWalkout = (B, w) => wallZf(B, w) <= 1e-9;
+  const ownOuts = (walls) => (walls || []).some((w) => w.out >= 0);      // (some wall of this plan has its own)
   // W/m2.K of a wall between z1 and z2 under the ground (m), on the average; r: the wall's own R-value and the still
   // air on its inside face. (At depth z it is 1 / (r + pi z / (2 k)); this is that, summed from z1 to z2.)
   const wallBelowU = (r, z1, z2) => { const a = 2 * SOIL_K / Math.PI; return z2 > z1 + 1e-9 ? a / (z2 - z1) * Math.log((z2 + a * r) / (z1 + a * r)) : 1 / (r + z1 / a); };
   const wallBelowOf = (w, zf) => wallBelowU(wallR(w) + 1 / FILM_STILL, 0, zf);      // (a wall of the layout, from the ground's surface down to zf)
   // W/m2.K of a basement floor x from the outside wall; r: the slab, what is under it and the still air on it; zf: how deep it lies
   const floorBelowU = (r, zf, x) => 1 / (r + Math.PI * (x + zf / 2) / SOIL_K);
+  // (the same over a cell of floor w wide whose middle has e = x + zf / 2: the sum across the cell, which next to a
+  // walk-out side, where the figure falls steeply, is a good deal more than the middle's own)
+  const floorBelowCell = (r, e, w) => SOIL_K / (Math.PI * w) * Math.log((r + Math.PI * (e + w / 2) / SOIL_K) / (r + Math.PI * Math.max(0, e - w / 2) / SOIL_K));
   // (the handbook's average for a floor wb wide, its shorter side: the same paths, summed across half the width)
   const floorBelowAvg = (r, zf, wb) => { const c = zf / 2 + SOIL_K * r / Math.PI; return 2 * SOIL_K / (Math.PI * wb) * Math.log((wb / 2 + c) / c); };
   // The ground near the surface, where those paths end. It follows the weather of the past weeks, not of the hour:
   // it is taken halfway between the deep ground (env.tground, near the year's average) and the outdoor temperature
   // of the day, which on a design day comes out near the coldest month's average, the handbook's design figure.
   const groundNear = (env) => ((env && env.tground != null ? env.tground : 10) + (env ? env.tout : 10)) / 2;
+  // --- a crawl space as a space of its own -------------------------------------------------
+  // scene.crawl = { height, out, wallR, vents }: the crawl space under the rooms whose floor is a crawl space's (the
+  // FLOORS marked `crawl`, the building's or a room's own) is worked out as a body of air of its own, in place of the
+  // rule that puts it part of the way from the rooms to outdoors. One body of air under all those rooms:
+  //   - heat comes down through the floor from the rooms over it (the floor's own R-value, still air on both faces);
+  //   - it leaves through the part of its walls that stands out of the ground (8 in of concrete block, with what
+  //     insulation is typed, to the outdoor air), through the part under the ground and through its earth floor (the
+  //     handbook's sums for walls and floors below the ground, to the ground near the surface: wallBelowU,
+  //     floorBelowCell, groundNear), and with the outdoor air that passes through its vents (crawlVentFlow);
+  //   - the part of the building's leak air that comes up through the floor (FLOORS' `air`) is the crawl space's own
+  //     air: it leaves the crawl space at its temperature and with its moisture, and outdoor air takes its place;
+  //   - moisture: the outdoor air brings its own, and damp bare earth (env.ground) gives off water, or takes it up,
+  //     by how far the air is from what air at the earth's surface temperature can hold; over dry or covered ground
+  //     water only comes out of the air, where the ground is colder than the air's dew point.
+  // height: floor of the crawl space to the underside of the floor over it, m; out: how far the floor over it
+  // stands above the ground outdoors, m (under a building with a basement: as the basement has it); wallR: the
+  // insulation on its walls, m2.K/W; vents: a key of CRAWL_VENTS. Only the storey that stands on the ground has one.
+  const CRAWL = { height: 0.9144, out: 0.4572, wall: 0.2, store: 1.0e5, film: 2.0, ventHigh: 0.2 };
+  //   (wall: the R-value of 8 in of hollow concrete block; store: J/K held by each m2 of its earth and framing as its
+  //    air swings through a day; film: W/m2.K, the moving part of a still film, which is what carries water vapour
+  //    between the earth and the air; ventHigh: how tall a vent is, m)
+  const CRAWL_VENTS = {
+    open: { label: 'Open vents (1 sq ft for each 150 sq ft of floor)', short: 'open vents', per: 1 / 150 },
+    shut: { label: 'Vents shut (they leak a tenth of that)', short: 'vents shut', per: 1 / 1500 },
+    none: { label: 'No vents: a sealed crawl space', short: 'no vents', per: 0 },
+  };
+  const hasCrawl = (s) => !!s && s.mode === 'plan' && !!s.crawl && typeof s.crawl === 'object';
+  // -> { height, out, zb: how deep its earth floor lies under the ground outdoors, wallR, rw: its wall, vents, per:
+  //      m2 of vent for each m2 of floor }, or null where the crawl space goes by the simple rule
+  function crawlOf(s) {
+    if (!hasCrawl(s)) return null;
+    const c = s.crawl, B = basementOf(s), height = num(c.height, CRAWL.height, 0.3, 2.4);
+    const out = Math.max(0, Math.min(height, B ? B.out + FLOOR_T : num(c.out, CRAWL.out, 0, 2.4))), wallR = typed('floorR', c.wallR) || 0, vents = own(CRAWL_VENTS, c.vents) ? c.vents : 'open';
+    return { height, out, zb: height - out, wallR, rw: CRAWL.wall + wallR, vents, per: CRAWL_VENTS[vents].per };
+  }
+  const cleanCrawl = (c) => { const o = { height: r4(num(c && c.height, CRAWL.height, 0.3, 2.4)), out: r4(num(c && c.out, CRAWL.out, 0, 2.4)), vents: own(CRAWL_VENTS, c && c.vents) ? c.vents : 'open' }, r = typed('floorR', c && c.wallR); if (o.out > o.height) o.out = o.height; if (r) o.wallR = r; return o; };
+  // Say that the crawl space is a space of its own (c: { height, out, wallR, vents }, or true for the usual), or that it goes by the simple rule (null).
+  function setCrawl(scene, c) {
+    if (!c) { const had = !!scene.crawl; delete scene.crawl; return had; }
+    if (scene.mode !== 'plan') return false;
+    scene.crawl = cleanCrawl(c === true ? {} : Object.assign({}, scene.crawl, c));
+    return true;
+  }
+  // Outdoor air through a crawl space's vents, m3/s. av: their net free area, m2; wind: the weather's, m/s; dT: K
+  // between the crawl space's air and outdoors. Wind: the handbook's Q = Cv A U for wind on openings in a wall, with
+  // Cv 0.3 (between its 0.25 for a wind at a slant and 0.35), half the vents letting air in, and the wind at the
+  // vents' height: the weather's (10 m up over open country) brought down to 0.3 m among houses by the handbook's
+  // power law, a third of it. Still air: the two-way trade through an opening between air at two temperatures,
+  // Cd A / 3 x sqrt(g h dT / T), h being the height of a vent. Together: the root of the sum of their squares.
+  const CRAWL_WIND = Math.pow(270 / 10, 0.14) * Math.pow(0.3 / 370, 0.22);
+  const crawlVentFlow = (av, wind, dT) => { const qw = 0.3 * (av / 2) * CRAWL_WIND * Math.max(0, wind || 0), qs = 0.6 * av / 3 * Math.sqrt(9.81 * CRAWL.ventHigh * Math.abs(dT || 0) / 283); return Math.sqrt(qw * qw + qs * qs); };
+  // The crawl space at rest. cr: its parts (crawlShell: uaFloor, per, out, rw, uaBuried, uaGround, vent, area);
+  // o: { tin: the air over its floor, tout, tnear: the ground near the surface, wind, qUp: m3/s of its air that goes
+  // up into the building, wOut: what the outdoor air holds, kg/kg, damp: bare damp earth }.
+  // -> { T, w, rh, ts: its earth's surface, flow: m3/s through the vents, ach, gA, gV, gE: W/K to the outdoor air
+  //      through its walls, with its air, and to the ground; floor: W coming down from the rooms }
+  function crawlBalance(cr, o) {
+    const ho = FILM_STILL + FILM_PER_SPEED * (o.wind || 0), gA = cr.per * cr.out / (1 / FILM_STILL + cr.rw + 1 / ho), gE = cr.uaBuried + cr.uaGround, qUp = Math.max(0, o.qUp || 0);
+    let T = o.tin, flow = 0, gV = 0;
+    for (let k = 0; k < 60; k++) {
+      flow = crawlVentFlow(cr.vent, o.wind, T - o.tout); gV = AIR.rhoCp * (flow + qUp);
+      const sum = cr.uaFloor + gA + gV + gE, t = sum > 0 ? (cr.uaFloor * o.tin + (gA + gV) * o.tout + gE * o.tnear) / sum : o.tin;
+      if (Math.abs(t - T) < 1e-9) { T = t; break; }
+      T = 0.5 * (T + t);
+    }
+    const ts = crawlEarthT(cr, T, o.tnear), wOut = o.wOut == null ? 0 : o.wOut, m = AIR.rho * (flow + qUp), kg = CRAWL.film / AIR.cp * cr.area, ws = psy.wSat(ts);
+    const w = o.damp || wOut > ws ? (m + kg > 0 ? (m * wOut + kg * ws) / (m + kg) : ws) : wOut;
+    return { T, w, rh: Math.min(1, psy.rhOf(T, w)), ts, flow, ach: cr.volume > 0 ? flow * 3600 / cr.volume : 0, gA, gV, gE, floor: cr.uaFloor * (o.tin - T) };
+  }
+  // the surface of its earth floor: between the crawl space's air and the ground, by the film of still air on it
+  const crawlEarthT = (cr, T, tnear) => (cr.area > 0 ? T - Math.min(1, cr.uaGround / (FILM_STILL * cr.area)) * (T - tnear) : T);
+  // How high the ground lies above the floor of the lowest storey, m: round a basement, up its walls; with a crawl
+  // space of its own and no basement, below the floor (a negative height); else level with the floor.
+  const groundLevel = (s) => { const b = basementOf(s); if (b) return b.zf; const c = crawlOf(s); return c ? -c.out : 0; };
   const STOREY_NAMES = ['First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor', 'Sixth floor', 'Seventh floor', 'Eighth floor'];
   const storeyCount = (s) => (s && s.mode === 'plan' && Array.isArray(s.storeys) && s.storeys.length > 1 ? s.storeys.length : 1);
   const storeyNow = (s) => (storeyCount(s) > 1 ? Math.max(0, Math.min(s.storeys.length - 1, s.storey | 0)) : 0);
@@ -730,7 +813,7 @@
     if (list.length >= STOREYS_MOST) return false;
     const top = list.length - 1, depth = top === now ? scene.depth : list[top].depth;
     let seq = 1;
-    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; return c; });
+    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; delete c.out; return c; });
     list.push({ name: '', depth, walls: copies, openings: [], devices: [], ducts: [], roomTags: [], seq });
     scene.storeys = list; scene.storey = now;
     showStorey(scene, list.length - 1);
@@ -745,7 +828,7 @@
     if (list.length >= STOREYS_MOST) return false;
     const depth = now === 0 ? scene.depth : list[0].depth;
     let seq = 1;
-    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; c.mat = 'concrete'; delete c.r; delete c.layers; return c; });
+    const copies = (walls || []).map((w) => { const c = JSON.parse(JSON.stringify(w)); c.id = seq++; c.mat = 'concrete'; delete c.r; delete c.layers; delete c.out; return c; });
     list.unshift({ name: '', depth, walls: copies, openings: [], devices: [], ducts: [], roomTags: [], seq });
     scene.storeys = list; scene.storey = now + 1;
     scene.basement = { out: BASEMENT.out };
@@ -1872,8 +1955,8 @@
   // heat-loss handbooks), taken from the strip of floor along those walls.
   const FLOORS = {
     none: { label: 'A heated room below (loses nothing)' },
-    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9, air: 0.5, bare: 'crawl', short: 'Crawl space' },
-    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75, air: 0.5, short: 'Crawl space' },
+    crawl19: { label: 'Crawl space, floor insulated (R-19)', rsi: 3.3, share: 0.9, air: 0.5, bare: 'crawl', short: 'Crawl space', crawl: true },
+    crawl: { label: 'Crawl space, floor not insulated', rsi: 0.35, share: 0.75, air: 0.5, short: 'Crawl space', crawl: true },
     basement: { label: 'Unheated basement, floor not insulated', rsi: 0.35, share: 0.5, air: 0.5, short: 'Unheated basement' },
     slabIns: { label: 'Slab on the ground, edge insulated', edge: 0.85 },
     slab: { label: 'Slab on the ground, not insulated', edge: 1.26 },
@@ -1902,7 +1985,7 @@
     let got = floorsTyped.get(id);
     if (!got) {
       const b = FLOORS[f.bare || key], u0 = 1 / (b.rsi + 2 / FILM_STILL), u = 1 / (r + 2 / FILM_STILL);
-      got = { label: f.short + ', floor of a typed R-value', short: f.short, rsi: r, share: Math.min(0.98, 1 - (1 - b.share) * Math.sqrt(u / u0)), air: f.air, typed: true, kind: key };
+      got = { label: f.short + ', floor of a typed R-value', short: f.short, rsi: r, share: Math.min(0.98, 1 - (1 - b.share) * Math.sqrt(u / u0)), air: f.air, typed: true, kind: key, crawl: !!f.crawl };
       floorsTyped.set(id, got);
     }
     return got;
@@ -2972,7 +3055,12 @@
     // what is under each room's floor (its own, or the building's); a side view has no floor to lose through
     const floors = plan ? roomShells(scene, sim).floor : (sim.rooms || []).map(() => FLOORS.none), kinds = floors.length ? [...new Set(floors)] : [FLOORS.none];
     sim.vent.fill(0); sim.botH.fill(0);
-    sim.leakAir = floorAir(floors, (sim.rooms || []).map((cells) => cells.length));      // (the air that comes up through the floor, and how cold the space under it is)
+    // (a crawl space of its own: under the storey that stands on the ground. Its floors lose to its air (crawlShell), and the leak air that comes up through them is its air)
+    const crawlK = plan && !isBasement(scene) && (sim.storey || 0) === groundStorey(scene) && floors.some((f) => f.crawl) ? crawlOf(scene) : null, areas = (sim.rooms || []).map((cells) => cells.length);
+    const ruled = crawlK ? floors.map((f) => (f.crawl ? FLOORS.none : f)) : floors;
+    sim.crawlAir = 0;
+    if (crawlK) { let all = 0, air = 0; floors.forEach((f, r) => { all += areas[r]; if (f.crawl) air += areas[r] * f.air; }); sim.crawlAir = all > 0 ? air / all : 0; }
+    sim.leakAir = floorAir(ruled, areas);      // (the air that comes up through the floor, and how cold the space under it is)
     sim.leakGround = sim.leakAir && scene.env.ground === 'damp' ? { share: sim.leakAir.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
     // is the wall on this side of cell (i, j) an outside wall: solid, with outdoor air beyond it?
     const outside = (i, j, di, dj) => {
@@ -3027,11 +3115,12 @@
         const u = strip.length ? floor.edge * (sides * dx) / (strip.length * dx * dx) : 0;
         for (const c of strip) { sim.botH[c] = u / sim.depth; list.push(c); }
       } else {
-        const u = floorU(floor);
+        const u = crawlK && floor.crawl ? 0 : floorU(floor);
         if (u > 0) for (const c of indoor) if (mine(c)) { sim.botH[c] = u / sim.depth; list.push(c); }
       }
     }
     sim.botCells = kinds.length > 1 ? Int32Array.from(list).sort() : Int32Array.from(list);
+    if (crawlK) crawlShell(scene, sim, crawlK, floors, edge, faces); else sim.crawl = null;
     if (sim.under && sim.storey > groundStorey(scene)) {
       // an upper storey: over the storey below its floor loses nothing; where it sticks out, it is a floor over outdoor air
       const u = floorU(FLOOR_OVER), over = [];
@@ -3046,6 +3135,146 @@
       sim.botCells = Int32Array.from(keep);
     }
   }
+  // The way over the grid from the cells that begin with a figure (d: 1e9 where nothing is known): after it each
+  // cell has the least of a beginning plus the way to it, in cells, by straight and diagonal steps.
+  // from: for each cell the cell its figure came from, where that is asked for.
+  function gridSpread(nx, ny, d, from) {
+    const R2 = Math.SQRT2, take = (c, q, step, v) => { if (d[q] + step < v) { if (from) from[c] = from[q]; return d[q] + step; } return v; };
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const c = i + j * nx; let v = d[c];
+      if (i > 0) v = take(c, c - 1, 1, v);
+      if (j > 0) { v = take(c, c - nx, 1, v); if (i > 0) v = take(c, c - nx - 1, R2, v); if (i < nx - 1) v = take(c, c - nx + 1, R2, v); }
+      d[c] = v;
+    }
+    for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) {
+      const c = i + j * nx; let v = d[c];
+      if (i < nx - 1) v = take(c, c + 1, 1, v);
+      if (j < ny - 1) { v = take(c, c + nx, 1, v); if (i < nx - 1) v = take(c, c + nx + 1, R2, v); if (i > 0) v = take(c, c + nx - 1, R2, v); }
+      d[c] = v;
+    }
+    return d;
+  }
+  // A crawl space of its own under this storey (shellLosses calls it): the cells of floor over it and what each
+  // passes (uf, W/m2.K), its walls under the outside walls of those rooms, its earth floor by how far each cell is
+  // from those walls, its vents and its volume. Kept in sim.crawl; its air's temperature and moisture are
+  // sim.crawl.state ({ T, w, last }), which goes on from one layout to the next and is shared with 3D air.
+  // K: crawlOf's answer; floors: each room's floor; edge, faces: the cells along the outside walls and how many sides of each are such a wall.
+  function crawlShell(scene, sim, K, floors, edge, faces) {
+    const { nx, ny, n, dx, roomOf } = sim, old = sim.crawl, cells = [], uf = new Float32Array(n);
+    let uaFloor = 0;
+    for (let c = 0; c < n; c++) {
+      const r = roomOf[c];
+      if (!(r >= 0) || !floors[r] || !floors[r].crawl || (sim.under && sim.under[c])) continue;
+      const u = 1 / (floors[r].rsi + 2 / FILM_STILL);
+      uf[c] = u; uaFloor += u * dx * dx; cells.push(c);
+    }
+    if (!cells.length) { sim.crawl = null; return; }
+    const d = new Float32Array(n).fill(1e9), area = cells.length * dx * dx;
+    let per = 0;
+    for (let k = 0; k < edge.length; k++) if (uf[edge[k]] > 0) { per += faces[k] * dx; d[edge[k]] = 1; }
+    gridSpread(nx, ny, d, null);
+    let uaGround = 0;
+    for (const c of cells) if (d[c] < 1e8) uaGround += floorBelowCell(1 / FILM_STILL, Math.max(0.5, d[c] - 0.5) * dx + K.zb / 2, dx) * dx * dx;
+    const env = scene.env, volume = area * K.height;
+    // where its vents are, for the views: in its walls, one about every 8 ft (the place on the wall's outer face, and which way is out)
+    const rim = [];
+    if (K.per > 0) {
+      const every = Math.max(2, Math.round(2.4 / dx));
+      for (let k = 0; k < edge.length; k++) {
+        const c = edge[k], i = c % nx, j = (c / nx) | 0;
+        if (!(uf[c] > 0)) continue;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          if ((di ? j : i) % every !== (every >> 1)) continue;
+          let s = 1;
+          while (s <= 12) { const a = i + di * s, b = j + dj * s; if (a < 0 || b < 0 || a >= nx || b >= ny || !sim.solid[a + b * nx]) break; s++; }
+          const a = i + di * s, b = j + dj * s, off = a < 0 || b < 0 || a >= nx || b >= ny;
+          if (s === 1 || s > 12 || (!off && roomOf[a + b * nx] !== -2)) continue;
+          rim.push({ x: (i + 0.5 + di * (s - 0.5)) * dx, y: (j + 0.5 + dj * (s - 0.5)) * dx, nx: di, ny: dj });
+        }
+      }
+    }
+    sim.crawl = {
+      rim,
+      K, cells: Int32Array.from(cells), cols: null, uf, uaFloor, area, per, out: K.out, zb: K.zb, rw: K.rw, height: K.height,
+      uaBuried: K.zb > 0 ? per * K.zb * wallBelowU(K.rw + 1 / FILM_STILL, 0, K.zb) : 0, uaGround, vent: area * K.per, volume,
+      cap: AIR.rhoCp * volume + (env.mass === 'none' ? 0 : CRAWL.store * area), damp: env.ground === 'damp', tground: env.tground == null ? 10 : env.tground,
+      air: sim.crawlAir || 0, state: old && old.state ? old.state : { T: null, w: null, last: sim.time || 0 }, wired: null, flow: 0, qUp: 0, parts: null,
+    };
+    if (sim.crawl.state.T == null) crawlSettle(sim);
+    crawlWire(sim);
+  }
+  // m3/s of outdoor air that comes in through the cracks right now: the two-way trade and what the fans draw in
+  const leakInflow = (sim) => { const mc = sim.makeupCells, mk = sim.mk; let q = 0; if (mc && mk) for (let i = 0; i < mc.length; i++) q += mk[mc[i]]; return (sim.leakQ || 0) + q * (sim.h ? sim.h * sim.h * sim.h : sim.dx * sim.dx * sim.depth); };
+  // the air over the crawl space's floor right now: the rooms' air, each cell (or column of 3D air) by what its floor passes
+  function crawlAbove(sim) {
+    const cr = sim.crawl, T = sim.T;
+    let tw = 0, g = 0;
+    if (cr.cols) for (let k = 0; k < cr.cols.length; k++) { tw += cr.g[k] * T[cr.cols[k]]; g += cr.g[k]; }
+    else for (let k = 0; k < cr.cells.length; k++) { const c = cr.cells[k]; tw += cr.uf[c] * T[c]; g += cr.uf[c]; }
+    return g > 0 ? tw / g : sim.tout;
+  }
+  // Put the crawl space where it would come to rest with the rooms and the weather as they are now.
+  function crawlSettle(sim) {
+    const cr = sim.crawl;
+    if (!cr) return;
+    const b = crawlBalance(cr, { tin: crawlAbove(sim), tout: sim.tout, tnear: (cr.tground + sim.tout) / 2, wind: sim.windSpeed || 0, qUp: cr.air * leakInflow(sim), wOut: sim.humOut, damp: cr.damp });
+    cr.state.T = b.T; cr.state.w = b.w; cr.state.last = sim.time || 0; cr.flow = b.flow;
+    crawlWire(sim, true);
+  }
+  // The solver's side of it: the cells (or columns) over the crawl space lose heat down through their floor to the
+  // crawl space's air, by the term the solvers have for the floor between two storeys (dnH / dnG, dnT, dnJ: see
+  // slabHeat, which uses it for the cells over a basement; the two lists are kept together here).
+  function crawlWire(sim, again) {
+    const cr = sim.crawl, st = cr.state;
+    if (cr.cols) {
+      if (sim.dnCols !== cr.wired) {
+        const set = new Set(sim.dnCols);
+        for (let k = 0; k < cr.cols.length; k++) { const q = cr.cols[k]; sim.dnG[q] = cr.g[k]; sim.dnJ[q] = 0; set.add(q); }
+        cr.wired = sim.dnCols = Int32Array.from(set).sort();
+        again = true;
+      }
+      if (again) for (let k = 0; k < cr.cols.length; k++) sim.dnT[cr.cols[k]] = st.T;
+    } else {
+      if (sim.dnCells !== cr.wired) {
+        const set = new Set(sim.dnCells);
+        for (let k = 0; k < cr.cells.length; k++) { const c = cr.cells[k]; sim.dnH[c] = cr.uf[c] / sim.depth; sim.dnJ[c] = 0; set.add(c); }
+        cr.wired = sim.dnCells = Int32Array.from(set).sort();
+        again = true;
+      }
+      if (again) for (let k = 0; k < cr.cells.length; k++) sim.dnT[cr.cells[k]] = st.T;
+    }
+  }
+  // Move the crawl space's air on to the solver's time (control calls it before every step): the joules that came
+  // down through the floor since the last call, what its walls, its earth and its vents trade over that time, and
+  // its moisture. Then the rooms are handed its new temperature. (The joules are the ones the solver counted, so
+  // the books balance; only where a long step is too long for the heat the crawl space holds, which is a layout set
+  // to store no heat, is the floor's share worked out from the rooms' air instead.)
+  function crawlStep(sim) {
+    const cr = sim.crawl;
+    if (!cr) return;
+    const st = cr.state, dt = (sim.time || 0) - st.last;
+    crawlWire(sim);
+    let J = 0;
+    if (cr.cols) for (let k = 0; k < cr.cols.length; k++) { const q = cr.cols[k]; J += sim.dnJ[q]; sim.dnJ[q] = 0; }
+    else { const vol = sim.dx * sim.dx * sim.depth; for (let k = 0; k < cr.cells.length; k++) { const c = cr.cells[k]; J += sim.dnJ[c] * vol; sim.dnJ[c] = 0; } }
+    if (!(dt > 0)) { st.last = sim.time || 0; return; }
+    st.last = sim.time;
+    const tout = sim.tout, tnear = (cr.tground + tout) / 2, wind = sim.windSpeed || 0, ho = FILM_STILL + FILM_PER_SPEED * wind, tin = crawlAbove(sim);
+    const qUp = cr.air * leakInflow(sim), flow = crawlVentFlow(cr.vent, wind, st.T - tout);
+    const gA = cr.per * cr.out / (1 / FILM_STILL + cr.rw + 1 / ho), gV = AIR.rhoCp * (flow + qUp), gE = cr.uaBuried + cr.uaGround, T0 = st.T;
+    const counted = dt * cr.uaFloor <= 0.5 * cr.cap;
+    st.T = counted ? (cr.cap * T0 + J + dt * ((gA + gV) * tout + gE * tnear)) / (cr.cap + dt * (gA + gV + gE))
+      : (cr.cap * T0 + dt * (cr.uaFloor * tin + (gA + gV) * tout + gE * tnear)) / (cr.cap + dt * (cr.uaFloor + gA + gV + gE));
+    // moisture: the outdoor air through the vents and in place of what went up into the building, and the earth
+    const ts = crawlEarthT(cr, st.T, tnear), ws = psy.wSat(ts), mAir = AIR.rho * cr.volume, m = AIR.rho * (flow + qUp), kg = cr.damp || st.w > ws ? CRAWL.film / AIR.cp * cr.area : 0, w0 = st.w;
+    st.w = (mAir * w0 + dt * (m * sim.humOut + kg * ws)) / (mAir + dt * (m + kg));
+    cr.flow = flow; cr.qUp = qUp;
+    // (W into the crawl space's air, as they were over this stretch, and the water its earth gave off, kg/s)
+    cr.parts = { floor: counted ? J / dt : cr.uaFloor * (tin - st.T), air: gA * (tout - st.T), vents: AIR.rhoCp * flow * (tout - st.T), up: AIR.rhoCp * qUp * (tout - st.T), ground: gE * (tnear - st.T), stored: cr.cap * (st.T - T0) / dt, earthWater: kg * (ws - st.w), ts };
+    crawlWire(sim, true);
+  }
+  // A crawl space's readings for the page: { T, w, rh, ach, flow, ts, parts }, or null
+  const crawlNow = (sim) => { const cr = sim && sim.crawl, st = cr && cr.state; return st && st.T != null ? { T: st.T, w: st.w, rh: Math.min(1, psy.rhOf(st.T, st.w)), flow: cr.flow, ach: cr.volume > 0 ? cr.flow * 3600 / cr.volume : 0, ts: crawlEarthT(cr, st.T, (cr.tground + sim.tout) / 2), parts: cr.parts } : null; };
   // A basement's shell (rasterize calls it after shellLosses). Its outside walls pass to the ground what the
   // handbook's sum gives for the part under the ground (their cells get the conductivity that makes it so: the cells
   // outside them are ground, held at sim.tgnd). The part that stands out of the ground, and the windows and doors in
@@ -3053,9 +3282,15 @@
   // less the further a cell is from the outside walls (sim.botH). owner: which wall each solid cell came from;
   // opens: the openings in its outside walls ({ o, cells, w0 }), which the grid left as wall. What it found is kept
   // in sim.below (floorU: W/m2.K for each cell of floor; mark: the cells of the outside walls; the sums in W/K).
+  // A wall with its own `out` (wallOut, wallZf) goes by its own depth in the ground: a walk-out side is all above the
+  // ground and loses to the outdoor air over its whole height, the floor beside it is the edge of a slab on the
+  // ground, and the leaks go by how much of each wall stands out (sim.below.tight: that share of all the outside
+  // wall; sim.below.gz: for each cell, how high the ground lies above the basement's floor by the nearest outside
+  // wall, which is how the views draw the ground; null where every wall has the basement's own).
   function basementShell(scene, sim, owner, B, opens) {
     const { nx, ny, n, dx, solid, roomOf, kCond, rhoCp, wz } = sim, H = sim.depth, high = sim.roomHigh || [];
     const mark = new Uint8Array(n), thickOf = new Map();
+    const varied = ownOuts(scene.walls), zfOf = (wi) => wallZf(B, scene.walls[wi]);
     const thick = (wi) => { let v = thickOf.get(wi); if (v == null) { v = 2 * rasterHalf(rasterLine(scene.walls[wi], dx).t, dx); thickOf.set(wi, v); } return v; };
     // the cells of the outside walls: a wall's cells with ground within the wall's own thickness of them
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
@@ -3066,32 +3301,34 @@
       for (let b = Math.max(0, j - r); b <= Math.min(ny - 1, j + r) && !out; b++) for (let a = Math.max(0, i - r); a <= Math.min(nx - 1, i + r); a++) if (roomOf[a + b * nx] === -2) { out = true; break; }
       if (!out) continue;
       mark[c] = 1;
-      if (B.zf > 0) {
+      const zf = zfOf(owner[c]);
+      if (zf > 0) {
         // (the solver puts a film of still air on each face of the wall; the handbook's sum has the inside one in it and none outside)
-        const u = wallBelowU(wallR(scene.walls[owner[c]]) + 1 / FILM_STILL, 0, B.zf) * B.zf / ((wz[c] || 1) * H);
+        const u = wallBelowU(wallR(scene.walls[owner[c]]) + 1 / FILM_STILL, 0, zf) * zf / ((wz[c] || 1) * H);
         kCond[c] = Math.min(D / Math.max(0.02, 1 / u - 2 / FILM_STILL), 0.1 * rhoCp[c] * dx * dx / SIM_DT);
-      }
+      } else kCond[c] = Math.min(kCond[c], D / 1000);      // (a walk-out side: nothing of it is in the ground; all it loses goes to the outdoor air, below)
     }
     const ho = FILM_STILL + FILM_PER_SPEED * (sim.windSpeed || 0), add = new Map();      // (add: W/K to the outdoor air, by room cell)
     const put = (c, g) => add.set(c, (add.get(c) || 0) + g);
     const around = (c) => { const i = c % nx, j = (c / nx) | 0; return [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1]; };
-    const outOf = (r) => Math.max(0, (high[r] > 0 ? high[r] : H) - B.zf);      // how far room r's walls stand out of the ground
-    let wallUA = 0, aboveUA = 0, openUA = 0, floorUA = 0;
+    const outOf = (r, zf) => Math.max(0, (high[r] > 0 ? high[r] : H) - zf);      // how far room r's wall stands out of the ground, where the floor lies zf under it
+    let wallUA = 0, aboveUA = 0, openUA = 0, floorUA = 0, sides = 0, outSum = 0;
+    const lk = new Map();      // (what each room cell's leaks go by: the height of wall above the ground beside it)
     for (let c = 0; c < n; c++) {
       if (!(roomOf[c] >= 0)) continue;
-      const up = outOf(roomOf[c]);
       for (const q of around(c)) {
         if (q < 0 || !mark[q]) continue;
-        const r = wallR(scene.walls[owner[q]]);
+        const r = wallR(scene.walls[owner[q]]), zf = zfOf(owner[q]), up = outOf(roomOf[c], zf);
         if (up > 0) { const g = up * dx / (1 / FILM_STILL + r + 1 / ho); put(c, g); aboveUA += g; }
-        if (B.zf > 0) wallUA += wallBelowU(r + 1 / FILM_STILL, 0, B.zf) * B.zf * dx;
+        if (zf > 0) wallUA += wallBelowU(r + 1 / FILM_STILL, 0, zf) * zf * dx;
+        sides++; outSum += B.depth - zf; lk.set(c, (lk.get(c) || 0) + B.depth - zf);
       }
     }
     for (const e of opens) {
       const near = new Set();
       for (const c of e.cells) for (const q of around(c)) if (q >= 0 && roomOf[q] >= 0) near.add(q);
       if (!near.size) continue;
-      const span = openingSpan(e.o, H), hO = span[1] - span[0], up = outOf(roomOf[near.values().next().value]);
+      const span = openingSpan(e.o, H), hO = span[1] - span[0], up = outOf(roomOf[near.values().next().value], wallZf(B, e.w0));
       const gO = e.o.w * hO / (1 / shutOf(e.o).c + 1 / FILM_STILL + 1 / ho), gW = e.o.w * Math.min(hO, up) / (1 / FILM_STILL + wallR(e.w0) + 1 / ho);      // (what it passes, and the wall it takes the place of)
       for (const c of near) put(c, (gO - gW) / near.size);
       openUA += gO; aboveUA -= gW;
@@ -3102,33 +3339,62 @@
       sim.sideCells = Int32Array.from(list).sort();
     }
     // the floor: every cell of it by how far it is from the outside walls (straight and diagonal steps over the grid)
-    const d = new Float32Array(n).fill(1e9), R2 = Math.SQRT2, fu = new Float32Array(n), bot = [];
-    for (let c = 0; c < n; c++) if (mark[c] || roomOf[c] === -2) d[c] = 0;
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-      const c = i + j * nx; let v = d[c];
-      if (i > 0 && d[c - 1] + 1 < v) v = d[c - 1] + 1;
-      if (j > 0) { if (d[c - nx] + 1 < v) v = d[c - nx] + 1; if (i > 0 && d[c - nx - 1] + R2 < v) v = d[c - nx - 1] + R2; if (i < nx - 1 && d[c - nx + 1] + R2 < v) v = d[c - nx + 1] + R2; }
-      d[c] = v;
-    }
-    for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) {
-      const c = i + j * nx; let v = d[c];
-      if (i < nx - 1 && d[c + 1] + 1 < v) v = d[c + 1] + 1;
-      if (j < ny - 1) { if (d[c + nx] + 1 < v) v = d[c + nx] + 1; if (i < nx - 1 && d[c + nx + 1] + R2 < v) v = d[c + nx + 1] + R2; if (i > 0 && d[c + nx - 1] + R2 < v) v = d[c + nx - 1] + R2; }
-      d[c] = v;
-    }
+    const fu = new Float32Array(n), bot = [], spread = (d, from) => gridSpread(nx, ny, d, from);
+    const d = new Float32Array(n).fill(1e9);
+    let gz = null, tight = B.out / B.depth;
     sim.botH.fill(0);
-    for (let c = 0; c < n; c++) {
-      if (!(roomOf[c] >= 0)) continue;
-      const u = floorBelowU(B.rf, B.zf, Math.max(0.5, d[c] - 0.5) * dx);
-      fu[c] = u; sim.botH[c] = u / H; bot.push(c); floorUA += u * dx * dx;
+    if (!varied) {
+      for (let c = 0; c < n; c++) if (mark[c] || roomOf[c] === -2) d[c] = 0;
+      spread(d, null);
+      for (let c = 0; c < n; c++) {
+        if (!(roomOf[c] >= 0)) continue;
+        const u = floorBelowU(B.rf, B.zf, Math.max(0.5, d[c] - 0.5) * dx);
+        fu[c] = u; sim.botH[c] = u / H; bot.push(c); floorUA += u * dx * dx;
+      }
+    } else {
+      // Walls at different depths: heat from a point of the floor takes the easiest way out, the arc to the wall for
+      // which x + zf / 2 is least (x: how far the wall is, zf: how deep the floor lies under the ground there). Each
+      // wall's cells begin at their own zf / 2, in cells, and the way over the grid is added to it.
+      for (let c = 0; c < n; c++) if (mark[c]) d[c] = zfOf(owner[c]) / (2 * dx);
+      spread(d, null);
+      for (let c = 0; c < n; c++) {
+        if (!(roomOf[c] >= 0)) continue;
+        const u = floorBelowCell(B.rf, Math.max(0.5, d[c] - 0.5) * dx, dx);
+        fu[c] = u; sim.botH[c] = u / H; bot.push(c); floorUA += u * dx * dx;
+      }
+      // how high the ground lies round the basement, for the views: at each cell of ground, what the nearest outside wall says
+      const d2 = new Float32Array(n).fill(1e9), from = new Int32Array(n).fill(-1);
+      for (let c = 0; c < n; c++) if (mark[c]) { d2[c] = 0; from[c] = c; }
+      spread(d2, from);
+      // (where two walls meet, their cells say the mean of the two, so the ground beyond a corner lies between the two sides)
+      const meet = new Float32Array(n);
+      for (let c = 0; c < n; c++) if (mark[c]) {
+        const i = c % nx, j = (c / nx) | 0, z0 = zfOf(owner[c]), r = Math.max(1, Math.round(thick(owner[c]) / dx));
+        let other = 0, k = 0;
+        for (let b = Math.max(0, j - r); b <= Math.min(ny - 1, j + r); b++) for (let a = Math.max(0, i - r); a <= Math.min(nx - 1, i + r); a++) { const q = a + b * nx; if (mark[q] && owner[q] !== owner[c]) { other += zfOf(owner[q]); k++; } }
+        meet[c] = k ? (z0 + other / k) / 2 : z0;
+      }
+      gz = new Float32Array(n).fill(B.zf);
+      for (let c = 0; c < n; c++) if (from[c] >= 0) gz[c] = meet[from[c]];
+      // the leaks: a basement leaks through what stands out of the ground, each stretch of wall by its own height above it
+      const leak = LEAKS[scene.env.leak] || LEAKS.none, cellVol = dx * dx * H, cells = [...lk.keys()].filter((c) => lk.get(c) > 0);
+      tight = sides ? outSum / (sides * B.depth) : 0;
+      if (leak.ach50 > 0 && cells.length && tight > 0) {
+        sim.ventCells = Int32Array.from(cells); sim.ventW = Float32Array.from(cells, (c) => lk.get(c) / outSum / cellVol);
+        sim.leakEla = leakArea(leak.ach50, airVolume(sim, sim.indoorCells)) * tight;
+      } else { sim.ventCells = new Int32Array(0); sim.ventW = new Float32Array(0); sim.leakEla = 0; sim.leakQ = 0; }
+      sim.vent.fill(0);
+      updateLeak(sim);
     }
     sim.botCells = Int32Array.from(bot);
-    sim.below = { out: B.out, zf: B.zf, mark, floorU: fu, wallUA, aboveUA, openUA, floorUA };
+    sim.below = { out: B.out, zf: B.zf, mark, floorU: fu, wallUA, aboveUA, openUA, floorUA, tight, gz, varied };
   }
   // The outdoor air the leaks pass right now: by how much warmer or colder the rooms are than outdoors, and the wind.
   // (works for the flat solver and for 3D air alike)
   function updateLeak(sim) {
+    const crawlSt = sim.crawl && sim.crawlAir > 0 && sim.crawl.state.T != null ? sim.crawl.state : null;
     sim.humLeak = leakHumidity(sim.humOut, sim.leakGround);
+    if (crawlSt) sim.humLeak += sim.crawlAir * (crawlSt.w - sim.humOut);      // (a crawl space of its own: that share of the leak air is its air, with its moisture)
     {
       // Half of the air that leaks into a building over a crawl space or basement comes up through the floor (leakAir),
       // and that half arrives at the temperature of the space under the floor, which sits part of the way between
@@ -3137,6 +3403,7 @@
       let tin = sim.tout;
       if (la && ic && ic.length) { let s = 0; for (let k = 0; k < ic.length; k++) s += sim.T[ic[k]]; tin = s / ic.length; }
       sim.tLeak = la ? sim.tout + la.air * (1 - la.share) * (tin - sim.tout) : sim.tout;
+      if (crawlSt) sim.tLeak += sim.crawlAir * (crawlSt.T - sim.tout);      // (and at its temperature)
     }
     // the air the fans draw in through the cracks comes in as outdoor air is right now
     const mc = sim.makeupCells;
@@ -3172,6 +3439,7 @@
   }
 
   function control(sim, dt, long) {
+    crawlStep(sim);
     updateLeak(sim);
     humidityControl(sim, dt, long);
     const units = sim.units;
@@ -3548,6 +3816,9 @@
       const sv = src[c] - sim.crk[c]; if (sv > 0) sup += sv; else exh -= sv;      // (what fans and vents give and take; the air through the cracks has its own line)
     }
     const volume = airVolume(sim, cells), ceil = sim.ceilingHeat(cells), side = sim.sideHeat(cells), other = sim.storeyHeat(cells);
+    // (down to a crawl space of its own: the solver has it with the floors between storeys; here it is the room's floor)
+    let crawlW = 0;
+    if (sim.crawl && sim.crawl.cells && sim.crawl.state.T != null) { const uf = sim.crawl.uf, { dnH, dnT } = sim; for (let k = 0; k < n; k++) { const c = cells[k]; if (uf[c] > 0 && dnH[c] > 0) crawlW += dnH[c] * (dnT[c] - T[c]); } crawlW *= cellVol; }
     let lf = 0;
     for (let k = 0; k < n; k++) lf += sim.vent[cells[k]] + sim.mk[cells[k]];
     return {
@@ -3560,9 +3831,9 @@
       temp: t / n, hum: hw / n, co2: 420 + c2 / n, supply: sup * cellVol, exhaust: exh * cellVol, heat: q * cellVol,
       surface: sim.surfaceHeat((c) => roomOf[c] === r) + ceil + side, ceilingLoss: ceil, ach: sup * cellVol * 3600 / volume,
       // down through the floor and out with the air that leaks (W, negative: losing), and the outdoor air the leaks bring in (m3/s)
-      floorLoss: sim.floorHeat(cells), leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
+      floorLoss: sim.floorHeat(cells) + crawlW, crawlLoss: crawlW, leakLoss: sim.leakHeat(cells), leakFlow: lf * cellVol,
       // through the floor between two storeys, W into the room: from the storey above and from the storey below
-      storeyUp: other.up, storeyDown: other.down,
+      storeyUp: other.up, storeyDown: other.down - crawlW,
       // how far the room's air sits above (or below) the outdoor air's pressure, Pa: what its fans and its cracks settle at
       pressure: pressureAt(sim, cells[0]), crack: (() => { let s = 0; for (let k = 0; k < n; k++) s += sim.crk[cells[k]]; return s * cellVol; })(),
     };
@@ -3659,6 +3930,7 @@
     for (let c = 0; c < n; c++) sim.hum[c] = sim.solid[c] ? 0 : indoor[c] ? wIn : sim.humOut;
     sim.wet.fill(0);
     sim.Tm.set(T);   // floors and furnishings start at the room's temperature
+    if (sim.crawl) { sim.crawl.state.T = null; crawlSettle(sim); updateLeak(sim); }      // (a crawl space of its own starts where it would rest)
     sim.settleSoak();   // and holding the water that goes with the room's humidity
     sim.relaxSolids(200);
     sim.u.fill(0); sim.v.fill(0); sim.p.fill(0); sim.smoke.fill(0); sim.co2.fill(0); sim.spd.fill(0);
@@ -3753,7 +4025,7 @@
     const k = (v) => r4(Math.round(v / from * 1e4) / 1e4 * to);
     scene.dx = k(scene.dx);
     for (const p of everyPlan(scene)) {      // (every storey)
-      for (const w of p.walls) { w.x1 = k(w.x1); w.y1 = k(w.y1); w.x2 = k(w.x2); w.y2 = k(w.y2); w.t = k(w.t); }
+      for (const w of p.walls) { w.x1 = k(w.x1); w.y1 = k(w.y1); w.x2 = k(w.x2); w.y2 = k(w.y2); w.t = k(w.t); if (w.out >= 0 && w.out < BASEMENT.all) w.out = r4(scene.grid === 'ft' ? Math.round(w.out / IN) * IN : Math.round(w.out * 100) / 100); }
       for (const o of p.openings) { o.pos = k(o.pos); o.w = k(o.w); }
       for (const d of p.devices) { d.x = k(d.x); d.y = k(d.y); d.w = k(d.w); d.h = k(d.h); }
       for (const d of p.ducts || []) { d.x1 = k(d.x1); d.y1 = k(d.y1); d.x2 = k(d.x2); d.y2 = k(d.y2); }
@@ -3763,6 +4035,7 @@
     if (scene.cut) scene.cut.at = k(scene.cut.at);
     if (scene.roof) scene.roof.over = k(scene.roof.over);
     if (scene.basement) scene.basement.out = r4(scene.grid === 'ft' ? Math.round(scene.basement.out / IN) * IN : Math.round(scene.basement.out * 100) / 100);      // (to the nearest inch or centimetre)
+    if (scene.crawl) for (const k of ['height', 'out']) scene.crawl[k] = r4(scene.grid === 'ft' ? Math.round(scene.crawl[k] / IN) * IN : Math.round(scene.crawl[k] * 100) / 100);
     // ceiling height / room depth: to the nearest half foot, or the nearest 10 cm
     for (const p of everyPlan(scene)) p.depth = scene.grid === 'ft' ? Math.round(p.depth / FT * 2) / 2 * FT : Math.round(p.depth * 10) / 10;
     freshPlans(scene);
@@ -3823,6 +4096,7 @@
       };
       const lay = cleanLayers(w.layers);
       if (lay) nw.layers = lay; else if (typed('r', w.r)) nw.r = typed('r', w.r);
+      if (w.out >= 0 && isFinite(+w.out)) nw.out = r4(Math.min(BASEMENT.all, +w.out));      // (a basement wall's own height out of the ground)
       ids.set(w.id, nw.id); out.walls.push(nw);
     }
     for (const o of Array.isArray(s.openings) ? s.openings : []) {
@@ -3941,6 +4215,7 @@
       out.storey = now;
       if (s.basement && typeof s.basement === 'object') out.basement = cleanBasement(s.basement);      // (the lowest storey is a basement)
     }
+    if (out.mode === 'plan' && s.crawl && typeof s.crawl === 'object') out.crawl = cleanCrawl(s.crawl);      // (the crawl space is a space of its own)
     return out;
   }
   function num(v, dflt, lo, hi) {
@@ -4440,6 +4715,6 @@
     control, ffBegin, ffEnd, fastForward, FF_SPIN, FF_MIN, FF_MAX, heatPumpCop, heatPumpPower, heatPumpCycling, HP_TURNDOWN, HP_CYCLING, HP_CPH, HP_REST, HP_START, HP_IDLE, cycleShare, heatPumpSpec, heatPumpMost, heatPumpOn, heatPumpSteady, heatPumpDraw, heatPumpRunShare, sheetSide, sheetMost, sheetLeast, sheetCop, cleanSheet, blankSheet, SHEET_EXAMPLE,roomStats, openingFlow, wallRsi, MAX_SENSORS, MOUNT, mountAt, ductHeight, lookOf, defOf, baseOf, ON_CEILING, throughOpenings, psy,
     gridOf, unitOf, isFine, isLarge, setField, FIELD, FIELDS, fieldOf, fieldSize, isCoarse, COARSE, editStep, rasterLine, openingCells, snapSteps, wallThicknesses, deviceSize, openingDefault, FT, IN,
     parseLen, setWallLength, fitOpenings, BLUEPRINT_LOOKS, placeBlueprint, scaleBlueprint, blueprintCorners, inBlueprint,
-    STOREYS_MOST, FLOOR_T, FLOOR_OVER, BETWEENS, betweenKey, betweenRsi, betweenU, slabHeat, dropSlabs, SOIL_K, BASEMENT, hasBasement, isBasement, groundStorey, storeysAbove, basementOf, groundLevel, wallBelowU, wallBelowOf, floorBelowU, floorBelowAvg, groundNear, addBasement, setBasement, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
+    STOREYS_MOST, FLOOR_T, FLOOR_OVER, BETWEENS, betweenKey, betweenRsi, betweenU, slabHeat, dropSlabs, SOIL_K, BASEMENT, hasBasement, isBasement, groundStorey, storeysAbove, basementOf, groundLevel, CRAWL, CRAWL_VENTS, hasCrawl, crawlOf, setCrawl, crawlVentFlow, crawlBalance, crawlEarthT, crawlStep, crawlSettle, crawlNow, leakInflow, gridSpread, wallOut, wallZf, isWalkout, wallBelowU, wallBelowOf, floorBelowU, floorBelowCell, floorBelowAvg, groundNear, addBasement, setBasement, PLAN_KEYS, storeyCount, storeyNow, storeyName, storeyPlan, storeyScene, showStorey, addStorey, removeStorey, nameStorey, storeyBase, planFoot, storeyMasks, storeySims, switchStorey, adoptScene, stepStoreys, ffStoreys, resetStoreys, stackNetwork, wellTrade, joinStoreys, unjoin, stackShift, fanLeak, leakCoef, hasRiser, risersHere, ductsOf, tallFar, tallTell, tallPart, tallSize, tallFarAir, farShare,
   };
 });

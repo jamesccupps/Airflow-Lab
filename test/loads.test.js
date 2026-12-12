@@ -3289,5 +3289,428 @@ console.log('L28. a basement as a storey of its own');
       `${gA.toFixed(3)} W/K to the air with the window, ${(OUT * P3 * uA).toFixed(3)} without; level with the ground ${fA.toFixed(3)} W/K through the window alone`);
   }
 }
+console.log('L29. a walk-out side for a basement, and a wall with its own height out of the ground');
+{
+  const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js')), Report = require(path.join(__dirname, '..', 'js', 'report.js')), Compare = require(path.join(__dirname, '..', 'js', 'compare.js'));
+  // The room of group L28: 4.8 by 3.8 m inside and 2.5 m high, on the ground, and the same room under it as a
+  // basement with walls of 20 cm of poured concrete that stand 1 ft out of the ground. 20 C indoors, -10 C outdoors,
+  // the deep ground at 10 C. Its walls in order: the top of the plan, the right, the bottom, the left. Here the
+  // bottom wall (4.8 m of the room) is a walk-out side, unless o.more says otherwise.
+  const cellar = (env, o) => {
+    o = o || {};
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'none', tground: 10 }, env || {});
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2);
+    const sc = S.normalize(s), heat = (k) => { if (!o.heat || o.heat[k]) S.addDevice(sc, 'heater', 5.5, 4, 0, { power: 4000, tstat: true, setpoint: 20 }); };
+    heat(1);
+    S.addBasement(sc, sc.walls.slice(0, 4));
+    heat(0);
+    if (o.light) for (const w of sc.walls) w.mat = 'stud2x4';
+    if (o.more) o.more(sc); else if (!o.plain) sc.walls[2].out = S.BASEMENT.all;
+    return sc;
+  };
+  const DT = S.SIM_DT, P = 2 * (4.8 + 3.8), LW = 4.8, K = 1.4, hi = FILM_STILL, rConc = 0.2 / 1.4, OUT = 0.3048, H = 2.5, ZF = H - OUT, rSlab = 0.1016 / 1.4 + 1 / hi;
+  const meanT = (o) => { let t = 0; for (const c of o.indoorCells) t += o.T[c]; return t / o.indoorCells.length; };
+  const wallU = (r, z1, z2) => 2 * K / (Math.PI * (z2 - z1)) * (Math.log(z2 + 2 * K * r / Math.PI) - Math.log(z1 + 2 * K * r / Math.PI));
+  // a floor a by b by hand, on a fine grid: from each point the easiest way out is the wall for which (how far it is +
+  // half the depth the floor lies under the ground there) is least. zs: that depth at the top, right, bottom and left wall
+  const floorBy = (a, b, zs, r) => {
+    const n = 480; let s = 0;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const x = (i + 0.5) * a / n, y = (j + 0.5) * b / n; s += 1 / ((r || rSlab) + Math.PI * Math.min(y + zs[0] / 2, a - x + zs[1] / 2, b - y + zs[2] / 2, x + zs[3] / 2) / K); }
+    return s * a * b / n / n;
+  };
+  const uBelow = wallU(rConc + 1 / hi, 0, ZF), uAbove = 1 / (2 / hi + rConc);
+  const wallsHand = uBelow * ZF * (P - LW), aboveHand = uAbove * (OUT * (P - LW) + H * LW), floorHand = floorBy(4.8, 3.8, [ZF, ZF, 0, ZF]);
+  const rest = (scene, sim, hours) => {
+    let dt = 5;
+    S.joinStoreys(scene, sim);
+    while (sim.time < hours * 3600) {
+      S.ffBegin(sim, dt, scene); S.ffStoreys.begin(scene, sim, dt);
+      for (let k = 0; k < S.FF_SPIN; k++) { sim.step(DT); sim.addMean(); S.ffStoreys.spin(scene, sim); }
+      const used = dt; dt = Math.min(S.ffEnd(sim, used), S.ffStoreys.end(scene, sim, used));
+    }
+  };
+
+  // --- (a) what a wall says, and what is kept of it
+  {
+    const scene = cellar(), B = S.basementOf(scene), w = scene.walls;
+    w[1].out = 1.2;
+    check('a wall of the basement can stand out of the ground by its own amount: one that says nothing goes by the basement\'s 1 ft, one that says 1.2 m reaches 1.3 m into the ground, and a walk-out side is all above it',
+      near(S.wallOut(B, w[0]), OUT, 1e-9) && near(S.wallZf(B, w[0]), ZF, 1e-9) && !S.isWalkout(B, w[0]) && S.wallOut(B, w[1]) === 1.2 && near(S.wallZf(B, w[1]), 1.3, 1e-9) && !S.isWalkout(B, w[1])
+      && S.wallOut(B, w[2]) === 2.5 && S.wallZf(B, w[2]) === 0 && S.isWalkout(B, w[2]) && S.isWalkout(B, { out: 2.5 }) && !S.isWalkout(B, { out: 2.4 }) && S.wallZf(B, { out: 0 }) === 2.5,
+      `${S.wallOut(B, w[0]).toFixed(3)} m, ${S.wallOut(B, w[1])} m and ${S.wallOut(B, w[2])} m out of the ground`);
+    const again = S.normalize(JSON.parse(JSON.stringify(scene))), junk = JSON.parse(JSON.stringify(scene));
+    junk.walls[0].out = 'high'; junk.walls[3].out = -1;
+    const cleaned = S.normalize(junk);
+    const ft = S.normalize(JSON.parse(JSON.stringify(scene))); S.convertGrid(ft, 'ft');
+    const up = S.normalize(JSON.parse(JSON.stringify(scene))); S.showStorey(up, 1); S.addStorey(up, S.storeyPlan(up, 0).walls.slice(0, 4));
+    check('a saved file keeps it and drops junk; in feet it goes to the nearest inch and a walk-out side stays one; a storey begun from the basement\'s walls does not take it along',
+      again.walls[1].out === 1.2 && again.walls[2].out === S.BASEMENT.all && again.walls[0].out == null && cleaned.walls[0].out == null && cleaned.walls[3].out == null && cleaned.walls[2].out === S.BASEMENT.all
+      && near(ft.walls[1].out, 47 * 0.0254, 1e-6) && ft.walls[2].out === S.BASEMENT.all && S.storeyPlan(up, 2).walls.every((x) => x.out == null) && S.storeyPlan(up, 0).walls[2].out === S.BASEMENT.all,
+      `1.2 m is ${(ft.walls[1].out / 0.0254).toFixed(1)} in on the foot grid`);
+  }
+
+  // --- (b) what the model is given
+  {
+    const scene = cellar(), sim = S.createSim(scene), bl = sim.below;
+    let side = 0; for (const c of sim.sideCells) side += sim.sideH[c]; side *= sim.dx * sim.dx * sim.depth;
+    check('three walls in the ground and one out of it: the three by the handbook\'s sum over their 12.4 m, and to the outdoor air the foot of wall above the ground on those three and the whole height of the fourth',
+      near(bl.wallUA, wallsHand, 1e-9) && near(bl.aboveUA, aboveHand, 1e-9) && near(side, aboveHand, 1e-6) && bl.varied === true, `${bl.wallUA.toFixed(2)} W/K to the ground, ${bl.aboveUA.toFixed(2)} W/K to the air; by hand ${wallsHand.toFixed(2)} and ${aboveHand.toFixed(2)}`);
+    const plainHand = floorBy(4.8, 3.8, [ZF, ZF, ZF, ZF]);
+    check('the floor: each point by the wall that is the easiest way out, how far it is and half the depth the floor lies under the ground there. Beside the walk-out side that depth is nothing, and the floor loses about twice what it does in a basement that is in the ground all round',
+      near(bl.floorUA, floorHand, 0.003) && bl.floorUA > 1.8 * plainHand && bl.floorUA < 2.2 * plainHand, `${bl.floorUA.toFixed(3)} W/K; by hand ${floorHand.toFixed(3)}; in the ground all round ${plainHand.toFixed(3)}`);
+    // the strip of floor along the walk-out side, for each metre of that wall, against the handbooks' figure for the edge of a slab on the ground
+    const i = Math.round(4.5 / sim.dx), jw = Math.round(5.9 / sim.dx);
+    let edge = 0; for (let j = jw - 1; j > jw - 1 - Math.round(2.4 / sim.dx); j--) edge += bl.floorU[i + j * sim.nx] * sim.dx;
+    const perK = edge * (20 - 0) / (20 + 10);      // (the ground near the surface is at 0 C; the handbooks' figure is for each kelvin between indoors and outdoors)
+    check('along the walk-out side the floor is the edge of a slab on the ground: for each metre of wall it loses within the range the handbooks give for a bare slab\'s edge (0.84 to 1.26 W/m.K of the difference between indoors and outdoors)',
+      perK > 0.84 && perK < 1.26 && S.FLOORS.slab.edge === 1.26, `${edge.toFixed(3)} W/m.K to the ground at 0 C, which is ${perK.toFixed(2)} W/m.K of the 30 K between indoors and outdoors`);
+    const plain = cellar({}, { plain: true }), sp = S.createSim(plain);
+    check('a basement whose walls all say nothing is as it was: the same sums, and nothing kept for the views', sp.below.varied === false && sp.below.gz === null && sp.below.tight === OUT / 2.5
+      && near(sp.below.wallUA, uBelow * ZF * P, 1e-9) && near(sp.below.aboveUA, uAbove * OUT * P, 1e-9) && near(sp.below.floorUA, plainHand, 0.003), `${sp.below.wallUA.toFixed(2)}, ${sp.below.aboveUA.toFixed(2)} and ${sp.below.floorUA.toFixed(3)} W/K`);
+    // the ground for the views
+    const gz = bl.gz, at = (x, y) => gz[sim.cellAt(x, y)];
+    check('for the views, the ground lies at the floor beyond the walk-out side, 2.2 m up the other walls, and between the two beyond the corners', at(4.5, 7) === 0 && near(at(4.5, 1), ZF, 1e-6) && near(at(1, 4), ZF, 1e-6) && near(at(8, 4), ZF, 1e-6) && at(1, 7.5) > 0.3 && at(1, 7.5) < ZF - 0.3 && at(8, 7.5) > 0.3 && at(8, 7.5) < ZF - 0.3,
+      `${at(4.5, 7)} m beyond it, ${at(4.5, 1).toFixed(2)} m on the far side, ${at(1, 7.5).toFixed(2)} and ${at(8, 7.5).toFixed(2)} m beyond its two corners`);
+    // a wall half out of the ground, and R-10 under the slab
+    const half = cellar({}, { more: (sc) => { sc.walls[1].out = 1.2; sc.basement.floorR = 1.76; } }), sh = S.createSim(half), z1 = 1.3;
+    check('a wall 1.2 m out of the ground and 1.3 m in it, with R 1.76 under the slab: that wall by its own depth, the others by the basement\'s, and the floor by both',
+      near(sh.below.wallUA, uBelow * ZF * (P - 3.8) + wallU(rConc + 1 / hi, 0, z1) * z1 * 3.8, 1e-9) && near(sh.below.aboveUA, uAbove * (OUT * (P - 3.8) + 1.2 * 3.8), 1e-9) && near(sh.below.floorUA, floorBy(4.8, 3.8, [ZF, z1, ZF, ZF], rSlab + 1.76), 0.003),
+      `${sh.below.wallUA.toFixed(2)} W/K to the ground, ${sh.below.aboveUA.toFixed(2)} to the air, floor ${sh.below.floorUA.toFixed(3)}`);
+  }
+
+  // --- (c) a door in the walk-out side, and the leaks
+  {
+    const scene = cellar({}, { more: (sc) => { sc.walls[2].out = S.BASEMENT.all; S.addOpening(sc, sc.walls[2], 2.5, 0.9, 'door', true); } }), sim = S.createSim(scene);
+    const span = S.openingSpan(scene.openings[0], 2.5), hO = span[1] - span[0], gO = 0.9 * hO / (1 / S.shutOf(scene.openings[0]).c + 2 / hi), gW = 0.9 * hO * uAbove;
+    check('a door in the walk-out side is a full-size door: it loses to the outdoor air what a door of its size passes, in place of that much wall (it stays shut in the moving air, even when it is set open)',
+      near(hO, 2.03, 0.01) && near(sim.below.openUA, gO, 1e-9) && near(sim.below.aboveUA, aboveHand - gW, 1e-9) && near(sim.below.wallUA, wallsHand, 1e-9), `${sim.below.openUA.toFixed(2)} W/K through the door, ${(aboveHand - sim.below.aboveUA).toFixed(2)} W/K less through the wall`);
+    const leaky = cellar({ leak: 'leaky' }), sl = S.createSim(leaky), ach = S.LEAKS.leaky.ach50, share = (OUT * (P - LW) + H * LW) / (H * P);
+    let by = 0, far = 0; for (let k = 0; k < sl.ventCells.length; k++) { const c = sl.ventCells[k], j = (c / sl.nx) | 0; if (j === Math.round(5.9 / sl.dx) - 1 && c % sl.nx > 30 && c % sl.nx < 60) by = sl.ventW[k]; if (j === Math.round(2.1 / sl.dx) && c % sl.nx > 30 && c % sl.nx < 60) far = sl.ventW[k]; }
+    check('the leaks go by what stands out of the ground: the basement leaks as that share of all its outside wall says (0.37 here, against 0.12 with 1 ft all round), and a cell beside the walk-out side takes 2.5 m / 1 ft times what a cell on the far side does',
+      near(sl.below.tight, share, 1e-9) && near(sl.leakEla, S.leakArea(ach, 4.8 * 3.8 * 2.5) * share, 1e-9) && near(by / far, 2.5 / OUT, 1e-6), `${sl.leakEla.toFixed(1)} cm2, the share ${sl.below.tight.toFixed(3)}; ${(by / far).toFixed(2)} times`);
+    const design = { heat: { tout: -10, tin: 20, wind: 0 } }, rl = Loads.report(leaky, sl, design), bl = rl.rooms.find((x) => x.storey === 0);
+    check('and the report has the basement\'s leak air by the same share', near(bl.heat.leakFlow, S.leakFlow(S.leakArea(ach, 4.8 * 3.8 * 2.5) * share, 30, 0, 1), 1e-6), `${(bl.heat.leakFlow * 1000).toFixed(2)} L/s`);
+  }
+
+  // --- (d) at rest, and the loads report
+  {
+    const scene = cellar(), sim = S.createSim(scene), up = S.storeySims(scene, sim)[1].sim;
+    rest(scene, sim, 30);
+    const r = S.roomStats(scene, sim, 0), tin = meanT(sim), heat = sim.units[0].out, toGround = -(r.surface - r.sideLoss), hand = wallsHand * tin + aboveHand * (tin + 10) + floorHand * tin;
+    check('at rest, both storeys held at 20 C: the basement\'s heater gives what goes out, and that is near the hand sum for 20 C everywhere: three walls and the floor to the ground at 0 C, the walk-out side and the foot of the other walls to the air at -10 C (a little under it: the air along the cold walk-out wall is cooler than the room\'s average)',
+      near(tin, 20, 3e-3) && near(meanT(up), 20, 3e-3) && near(heat, -(r.surface + r.floorLoss) - (r.storeyUp || 0), 0.01) && near(heat, hand, 0.07) && heat < hand && near(-r.floorLoss, floorHand * tin, 0.06) && near(-r.sideLoss, aboveHand * (tin + 10), 0.08) && near(toGround, wallsHand * tin, 0.08),
+      `heater ${heat.toFixed(0)} W; by hand ${hand.toFixed(0)} W (to the ground through the walls ${toGround.toFixed(0)} against ${(wallsHand * tin).toFixed(0)}, to the air ${(-r.sideLoss).toFixed(0)} against ${(aboveHand * (tin + 10)).toFixed(0)}, floor ${(-r.floorLoss).toFixed(0)} against ${(floorHand * tin).toFixed(0)})`);
+    const design = { heat: { tout: -10, tin: 20, wind: 0 }, cool: { tout: 33, tin: 24, wind: 0, sun: 600, sunFrom: 'S', sunHeight: 40 } }, rep = Loads.report(scene, sim, design), b = rep.rooms.find((x) => x.storey === 0);
+    check('the loads report has the hand sums, and the running model\'s figure is within 7% of it', near(b.heat.walls, wallsHand * 20 + aboveHand * 30, 1e-3) && near(b.heat.floor, floorHand * 20, 0.005) && near(b.heat.total, heat, 0.07),
+      `${b.heat.total.toFixed(0)} W: walls ${b.heat.walls.toFixed(0)}, floor ${b.heat.floor.toFixed(0)}; the model ${heat.toFixed(0)} W`);
+    // summer: the sun on the walk-out side, and on a window in it; none on the walls in the ground
+    const glassy = cellar({}, { more: (sc) => { sc.walls[2].out = S.BASEMENT.all; S.addOpening(sc, sc.walls[2], 2.5, 1.2, 'window', false, 'double'); S.addOpening(sc, sc.walls[0], 2.5, 0.8, 'window', false, 'double').z0 = 1.9; } }), sg = S.createSim(glassy);
+    const rg = Loads.report(glassy, sg, design), bg = rg.rooms.find((x) => x.storey === 0), fg = rg.rooms.find((x) => x.storey === 1), pieces = Loads.takeoff(glassy, sg).find((x) => x.storey === 0).pieces;
+    const walk = pieces.find((p) => p.walkout), dark = pieces.filter((p) => !p.walkout), facing = walk.ox * 0 + walk.oy;      // (the plan's lower side: which way that is, the report says)
+    const firstSun = fg.cool.sunWalls, shGlass = Loads.shell(glassy, sg, design).faces.filter((f) => f.glass > 0).length, shPlain = Loads.shell(cellar({}, { plain: true }), S.createSim(cellar({}, { plain: true })), design).faces.filter((f) => f.takes > 0).length;
+    check('in the report the sun counts on a walk-out side, its wall and its glass, as on any wall that faces that way, and not on the walls in the ground or a window in them; the year\'s shell has it the same way',
+      !!walk && walk.buried === 0 && walk.zf === 0 && dark.length === 3 && dark.every((p) => p.buried > 0 && near(p.zf, ZF, 1e-9)) && bg.cool.sunGlass > 0 && bg.cool.sunWalls > 0 && b.cool.sunWalls > 0 && firstSun > 0
+      && near(bg.cool.sunGlass, S.glassOf(glassy.openings[0]).sun * 1.2 * (S.openingSpan(glassy.openings[0], 2.5)[1] - S.openingSpan(glassy.openings[0], 2.5)[0]) * (bg.cool.sunWalls / (uAbove * (H * LW - 1.2 * (S.openingSpan(glassy.openings[0], 2.5)[1] - S.openingSpan(glassy.openings[0], 2.5)[0])) * 0.6 / (hi + 0))), 0.35)
+      && shGlass >= 1 && shPlain === 4, `${bg.cool.sunGlass.toFixed(0)} W through the glass of the walk-out side, ${bg.cool.sunWalls.toFixed(0)} W through its sun-warmed wall; ${shGlass} sunlit pane in the year's shell`);
+    void facing; void up;
+  }
+
+  // --- (e) 3D air
+  {
+    const scene = cellar({ leak: 'leaky' }, { light: true }); scene.air3d = true;
+    const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {});
+    const rW = 2.0, P3 = 18, L3 = 5;
+    let gB = 0, gA = 0, nWalk = 0, levels = new Set();
+    for (let m = 0; m < s3.wallN; m++) {
+      const a = s3.wallA[m], b = s3.wallB[m], G = s3.wallGa[m] / 2;
+      if (!(s3.roomOf[a] >= 0)) continue;
+      if (b < 0) { gA += G; const q = a % s3.sz, j = (q / s3.nx) | 0; if (j === Math.round(6 / s3.h) - 1) { nWalk++; levels.add((a / s3.sz) | 0); } } else gB += G;
+    }
+    let gF = 0; for (let q = 0; q < s3.nx * s3.ny; q++) gF += s3.botG[q];
+    const floor3 = floorBy(5, 4, [ZF, ZF, 0, ZF]);
+    check('3D air: the walk-out side loses to the outdoor air at every level, the three other walls level by level to the ground and their top to the air; the floor column by column, by the same sum over the 3D room\'s 5 by 4 m',
+      near(gB, wallU(rW + 1 / hi, 0, ZF) * ZF * (P3 - L3), 1e-6) && near(gA, (OUT * (P3 - L3) + 2.5 * L3) / (2 / hi + rW), 1e-6) && levels.size === s3.nz && nWalk >= 25 * s3.nz && near(gF, floor3, 0.01),
+      `${gB.toFixed(2)} W/K to the ground, ${gA.toFixed(2)} W/K to the air (${levels.size} levels on the walk-out side); floor ${gF.toFixed(3)} W/K, by hand ${floor3.toFixed(3)}`);
+    check('3D air: the leaks by the same share of wall out of the ground', near(s3.leakEla / S.leakArea(S.LEAKS.leaky.ach50, s3.indoorCells.length * s3.h * s3.h * s3.h), sim.below.tight, 1e-6) && s3.ventCells.length > 0, `${s3.leakEla.toFixed(1)} cm2`);
+    // a basement in the ground all round: the 3D floor by the hand sum now
+    const plain = cellar({}, { plain: true, light: true }); plain.air3d = true;
+    const sp = S.createSim(plain), p3 = S3.create3(plain, sp, {});
+    let gP = 0; for (let q = 0; q < p3.nx * p3.ny; q++) gP += p3.botG[q];
+    check('3D air: a basement in the ground all round has its floor by the hand sum over its own 5 by 4 m too', near(gP, floorBy(5, 4, [ZF, ZF, ZF, ZF]), 0.01), `${gP.toFixed(3)} W/K; by hand ${floorBy(5, 4, [ZF, ZF, ZF, ZF]).toFixed(3)}`);
+  }
+  {
+    // 3D air at rest
+    const scene = cellar({}, { light: true }); scene.air3d = true;
+    const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {}), air3 = { view: (st) => (st.live ? S3.view3(s3) : null) };
+    let gB = 0, gA = 0; for (let m = 0; m < s3.wallN; m++) { const a = s3.wallA[m], b = s3.wallB[m], G = s3.wallGa[m] / 2; if (!(s3.roomOf[a] >= 0)) continue; if (b < 0) gA += G; else gB += G; }
+    let gF = 0; for (let q = 0; q < s3.nx * s3.ny; q++) gF += s3.botG[q];
+    let dt = 20;
+    S.joinStoreys(scene, sim, air3);
+    while (s3.time < 8 * 3600) {
+      S3.ffBegin3(scene, sim, s3, dt); S.ffStoreys.begin(scene, sim, dt, air3);
+      for (let k = 0; k < S3.FF_SPIN3; k++) { s3.step(S3.DT3); s3.addMean(); sim.time = s3.time; S.ffStoreys.spin(scene, sim); }
+      const used = dt; dt = S3.ffEnd3(s3, used); sim.time = s3.time; dt = Math.min(dt, S.ffStoreys.end(scene, sim, used));
+    }
+    const st = S3.roomStats3(scene, sim, s3, 0), tin = meanT(s3), heat = s3.units[0].out, hand = gB * tin + gA * (tin + 10) + gF * tin;
+    check('3D air at rest: the heater gives what goes out through the walls, the floor and up to the storey above, near the hand sum for the room\'s average temperature',
+      near(tin, 20, 0.03) && near(heat, -(st.surface + st.floorLoss) - (st.storeyUp || 0), 0.03) && near(heat, hand, 0.15) && isFinite(heat), `heater ${heat.toFixed(0)} W; walls ${(-st.surface).toFixed(0)} W, floor ${(-st.floorLoss).toFixed(0)} W; by hand for ${tin.toFixed(1)} C everywhere ${hand.toFixed(0)} W`);
+  }
+
+  // --- (f) two versions, the report to print
+  {
+    const scene = cellar({}, { plain: true }), sim = S.createSim(scene), other = JSON.parse(JSON.stringify(scene)); other.walls[2].out = S.BASEMENT.all; other.walls[1].out = 1.2;
+    const diffs = Compare.differences(scene, other, {}).map((l) => l.text), none = Compare.differences(other, JSON.parse(JSON.stringify(other)), {});
+    const so = S.createSim(other), facts = Report.constructions(other, so, { heat: { tout: -10, tin: 20, wind: 0 } }, false), fact = (facts.facts || facts).find((x) => x[0] === 'Basement');
+    check('two versions that differ in a walk-out side say so, and the report to print names it', diffs.some((t) => /^Basement: /.test(t) && /walk-out side/.test(t) && /a wall 1\.2/.test(t)) && none.length === 0 && !!fact && /one side is a walk-out/.test(fact[1]) && /one wall has a height out of the ground of its own/.test(fact[1]),
+      (diffs.find((t) => /^Basement/.test(t)) || 'nothing') + ' | ' + (fact ? fact[1] : 'no fact'));
+    void sim;
+  }
+}
+console.log('L30. a crawl space as a space of its own');
+{
+  const S3 = require(path.join(__dirname, '..', 'js', 'scene3.js')), Report = require(path.join(__dirname, '..', 'js', 'report.js')), Season = require(path.join(__dirname, '..', 'js', 'season.js'));
+  const Sizing = require(path.join(__dirname, '..', 'js', 'sizing.js')), Compare = require(path.join(__dirname, '..', 'js', 'compare.js'));
+  // One room, 4.8 by 3.8 m inside and 2.5 m high, over a crawl space with a bare floor (R 0.35). Nothing leaks,
+  // R-19 over the ceiling with no roof drawn, no heat stored but in the air and the walls, a heater on a thermostat
+  // at 20 C. It is -10 C outdoors with no wind, and the deep ground is at 10 C, so the ground near the surface is at
+  // 0 C. The crawl space: 3 ft high, the floor over it 18 in above the ground, walls of bare block, open vents.
+  const house = (env, crawl, more) => {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, rhOut: 50, rhIn: 40, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'crawl', tground: 10 }, env || {});
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2);
+    const sc = S.normalize(s);
+    S.addDevice(sc, 'heater', 5.5, 4, 0, { power: 4000, tstat: true, setpoint: 20 });
+    if (crawl !== null) S.setCrawl(sc, crawl || true);
+    if (more) more(sc);
+    return sc;
+  };
+  const DT = S.SIM_DT, K = 1.4, hi = FILM_STILL, A = 4.8 * 3.8, P = 2 * (4.8 + 3.8), HC = 0.9144, OUT = 0.4572, ZB = HC - OUT, RW = 0.2, uF = 1 / (0.35 + 2 / hi);
+  const meanT = (o) => { let t = 0; for (const c of o.indoorCells) t += o.T[c]; return t / o.indoorCells.length; };
+  const wallU = (r, z1, z2) => 2 * K / (Math.PI * (z2 - z1)) * (Math.log(z2 + 2 * K * r / Math.PI) - Math.log(z1 + 2 * K * r / Math.PI));
+  // its earth floor a by b by hand, on a fine grid: from each point to the nearest wall, with half the depth it lies under the ground
+  const earth = (a, b, zb) => { const n = 480; let s = 0; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const x = (i + 0.5) * a / n, y = (j + 0.5) * b / n; s += 1 / (1 / hi + Math.PI * (Math.min(x, a - x, y, b - y) + zb / 2) / K); } return s * a * b / n / n; };
+  const gA0 = P * OUT / (2 / hi + RW), gB0 = P * ZB * wallU(RW + 1 / hi, 0, ZB), gG0 = earth(4.8, 3.8, ZB), AV = A / 150;
+  const windK = Math.pow(27, 0.14) * Math.pow(0.3 / 370, 0.22);
+  const ventBy = (av, wind, dT) => Math.hypot(0.3 * av / 2 * windK * wind, 0.6 * av / 3 * Math.sqrt(9.81 * 0.2 * Math.abs(dT) / 283));
+  // where it rests, by hand: the heat down through the floor is what its walls, the ground and its air carry off
+  const restBy = (o) => {
+    let T = o.tin, q = 0;
+    for (let k = 0; k < 200; k++) { q = ventBy(o.av == null ? AV : o.av, o.wind || 0, T - o.tout); const gV = AIR.rhoCp * (q + (o.qUp || 0)), gA = (o.gA == null ? gA0 : o.gA); T = 0.5 * T + 0.5 * ((o.uaF == null ? uF * A : o.uaF) * o.tin + (gA + gV) * o.tout + (o.gE == null ? gB0 + gG0 : o.gE) * o.tnear) / ((o.uaF == null ? uF * A : o.uaF) + gA + gV + (o.gE == null ? gB0 + gG0 : o.gE)); }
+    return { T, q };
+  };
+  const rest = (scene, sim, hours) => { let dt = 5; while (sim.time < hours * 3600) { S.ffBegin(sim, dt, scene); for (let k = 0; k < S.FF_SPIN; k++) { sim.step(DT); sim.addMean(); } dt = S.ffEnd(sim, dt); } };
+
+  // --- (a) the setting, and what is kept of it
+  {
+    const scene = house(), Kc = S.crawlOf(scene), plain = house({}, null);
+    check('a crawl space of its own: 3 ft high, the floor over it 18 in above the ground and its earth floor 18 in under it, walls of bare block, open vents, 1 sq ft of them for each 150 sq ft of floor; without the setting there is none, and the ground is level with the floor',
+      S.hasCrawl(scene) && near(Kc.height, HC, 1e-9) && near(Kc.out, OUT, 1e-9) && near(Kc.zb, ZB, 1e-9) && Kc.wallR === 0 && Kc.rw === RW && Kc.vents === 'open' && near(Kc.per, 1 / 150, 1e-12) && near(S.groundLevel(scene), -OUT, 1e-9)
+      && !S.hasCrawl(plain) && S.crawlOf(plain) === null && S.groundLevel(plain) === 0 && S.FLOORS.crawl.crawl && S.FLOORS.crawl19.crawl && !S.FLOORS.basement.crawl && !S.FLOORS.slab.crawl && S.floorOf({ floor: 'crawl', floorR: 2 }).crawl === true,
+      `${Kc.height} m high, ${Kc.out} m above the ground, vents ${(Kc.per * 150).toFixed(2)} per 150`);
+    const again = S.normalize(JSON.parse(JSON.stringify(Object.assign({}, scene, { crawl: { height: 1.2, out: 0.3, wallR: 1.76, vents: 'none' } }))));
+    const junk = S.normalize(JSON.parse(JSON.stringify(Object.assign({}, scene, { crawl: { height: 'tall', out: 9, wallR: -3, vents: 'windows' } })))), side = S.normalize(Object.assign(S.newScene('section'), { crawl: { height: 1 } }));
+    const ft = S.normalize(JSON.parse(JSON.stringify(Object.assign({}, scene, { crawl: { height: 1, out: 0.5 } })))); S.convertGrid(ft, 'ft');
+    const off = JSON.parse(JSON.stringify(scene)), had = S.setCrawl(off, null);
+    check('a saved file keeps it and brings junk into range; a side view has none; in feet its heights go to the nearest inch; and it can be taken away again',
+      again.crawl.height === 1.2 && again.crawl.out === 0.3 && again.crawl.wallR === 1.76 && again.crawl.vents === 'none' && S.crawlOf(again).per === 0 && near(S.crawlOf(again).rw, RW + 1.76, 1e-9)
+      && near(junk.crawl.height, HC, 1e-9) && junk.crawl.out === junk.crawl.height && junk.crawl.wallR == null && junk.crawl.vents === 'open' && !side.crawl
+      && near(ft.crawl.height, 39 * 0.0254, 1e-6) && near(ft.crawl.out, 20 * 0.0254, 1e-6) && had === true && !off.crawl && !S.setCrawl(off, null),
+      `1 m is ${(ft.crawl.height / 0.0254).toFixed(0)} in, 0.5 m is ${(ft.crawl.out / 0.0254).toFixed(0)} in on the foot grid`);
+  }
+
+  // --- (b) the air through its vents
+  {
+    const q = S.crawlVentFlow;
+    check('the air through its vents: none in still air at one temperature; with wind, 0.3 x half the vents x the wind at their height (a third of the weather\'s, by the handbook\'s power law for a spot 0.3 m up among houses); in still air the two-way trade through an opening 0.2 m tall; together the root of the sum of their squares',
+      q(0.12, 0, 0) === 0 && q(0, 5, 10) === 0 && near(windK, 0.331, 2e-3) && near(q(0.12, 4, 0), 0.3 * 0.06 * windK * 4, 1e-9) && near(q(0.12, 0, 9), 0.6 * 0.12 / 3 * Math.sqrt(9.81 * 0.2 * 9 / 283), 1e-9) && near(q(0.12, 0, -9), q(0.12, 0, 9), 1e-12)
+      && near(q(0.12, 4, 9), Math.hypot(q(0.12, 4, 0), q(0.12, 0, 9)), 1e-9) && near(q(0.24, 4, 9), 2 * q(0.12, 4, 9), 1e-9),
+      `${(q(0.12, 4, 0) * 1000).toFixed(1)} L/s through 0.12 m2 in a 4 m/s wind, ${(q(0.12, 0, 9) * 1000).toFixed(1)} L/s in still air 9 K apart`);
+  }
+
+  // --- (c) what the model is given
+  {
+    const scene = house(), sim = S.createSim(scene), cr = sim.crawl;
+    let dn = 0; for (const c of sim.dnCells) dn += sim.dnH[c]; dn *= sim.dx * sim.dx * sim.depth;
+    check('the floor over it: every cell of the room\'s floor passes to the crawl space\'s air what a bare floor does with still air on both faces, and nothing goes by the old rule; its walls run under the room\'s 17.2 m of outside wall',
+      !!cr && cr.cells.length === 1824 && sim.dnCells.length === 1824 && near(cr.uaFloor, uF * A, 1e-6) && near(dn, uF * A, 1e-6) && sim.botCells.length === 0 && near(cr.area, A, 1e-9) && near(cr.per, P, 1e-9) && near(cr.volume, A * HC, 1e-9),
+      `${cr.uaFloor.toFixed(2)} W/K through the floor; by hand ${(uF * A).toFixed(2)}`);
+    check('its walls: 18 in above the ground to the outdoor air, 18 in under it to the ground by the handbook\'s sum; its earth floor to the ground too, every point by how far it is from those walls; its vents 1/150 of the floor',
+      near(cr.per * cr.out / (2 / hi + cr.rw), gA0, 1e-9) && near(cr.uaBuried, gB0, 1e-9) && near(cr.uaGround, gG0, 0.004) && near(cr.vent, AV, 1e-9) && cr.rim.length >= 4 && cr.cap === AIR.rhoCp * cr.volume,
+      `${gA0.toFixed(2)} W/K to the air, ${cr.uaBuried.toFixed(2)} W/K through the walls to the ground, ${cr.uaGround.toFixed(2)} W/K through its earth floor (by hand ${gG0.toFixed(2)}); ${(cr.vent * 1e4).toFixed(0)} cm2 of vents`);
+    const by = restBy({ tin: 20, tout: -10, tnear: 0 }), b = S.crawlBalance(cr, { tin: 20, tout: -10, tnear: 0, wind: 0, qUp: 0, wOut: 0.0008 });
+    check('where it rests on this day, by hand: the heat that comes down through the floor is what its walls, the ground and the air through its vents carry off', near(b.T + 100, by.T + 100, 1e-4) && near(b.flow, by.q, 1e-4) && near(sim.crawl.state.T + 100, b.T + 100, 1e-6) && b.T > 0 && b.T < 10
+      && near(b.floor, uF * A * (20 - by.T), 1e-3) && near(b.ach, by.q * 3600 / (A * HC), 1e-3), `${b.T.toFixed(2)} C; by hand ${by.T.toFixed(2)} C; ${(b.flow * 1000).toFixed(1)} L/s through the vents, ${b.ach.toFixed(2)} changes an hour`);
+    // it starts there
+    check('the layout starts with the crawl space where it would rest, and the rooms\' floors are told its temperature', sim.crawl.state.T != null && near(sim.dnT[cr.cells[0]] + 100, sim.crawl.state.T + 100, 1e-6) && near(sim.dnT[cr.cells[900]] + 100, sim.crawl.state.T + 100, 1e-6), `${sim.crawl.state.T.toFixed(2)} C`);
+  }
+
+  // --- (d) at rest, against the hand sum and against the simple rule
+  {
+    const scene = house(), sim = S.createSim(scene);
+    rest(scene, sim, 30);
+    const r = S.roomStats(scene, sim, 0), now = S.crawlNow(sim), tin = meanT(sim), heat = sim.units[0].out, by = restBy({ tin, tout: -10, tnear: 0 }), p = now.parts;
+    check('at rest the heater gives what goes out through the walls, the ceiling and the floor; the floor loses to the crawl space what its R-value says for the room at 20 C and the crawl space where the hand sum puts it',
+      near(tin, 20, 2e-3) && near(heat, -(r.surface + r.floorLoss), 0.01) && near(-r.floorLoss, uF * A * (tin - by.T), 0.01) && near(r.crawlLoss, r.floorLoss, 1e-9) && Math.abs(r.storeyDown) < 1e-6 && Math.abs(now.T - by.T) < 0.05,
+      `heater ${heat.toFixed(0)} W, ${(-r.floorLoss).toFixed(0)} W of it down through the floor; the crawl space at ${now.T.toFixed(2)} C, by hand ${by.T.toFixed(2)} C`);
+    check('the crawl space\'s own books: what came down through the floor, as the solver counted it, is what left through its walls, into the ground and with the air through its vents',
+      Math.abs(p.floor + p.air + p.vents + p.up + p.ground - p.stored) < 1e-6 * p.floor && Math.abs(p.stored) < 0.5 && near(p.floor, -r.floorLoss, 0.01) && near(-p.air, gA0 * (now.T + 10), 1e-3) && near(-p.ground, (gB0 + gG0) * now.T, 0.005) && p.up === 0,
+      `${p.floor.toFixed(0)} W down; ${(-p.air).toFixed(0)} W through its walls to the air, ${(-p.ground).toFixed(0)} W to the ground, ${(-p.vents).toFixed(0)} W with the air through the vents`);
+    const plain = house({}, null), sp = S.createSim(plain);
+    rest(plain, sp, 30);
+    const rp = S.roomStats(plain, sp, 0);
+    check('by the simple rule the same floor loses to a space three quarters of the way to outdoors, at -2.5 C; worked out, this crawl space sits warmer, since the ground under it is at 0 C, and the floor loses less',
+      !sp.crawl && sp.botCells.length === 1824 && near(-rp.floorLoss, uF * A * 0.75 * 30, 0.01) && -r.floorLoss < -rp.floorLoss && now.T > -2.5, `${(-rp.floorLoss).toFixed(0)} W by the rule, ${(-r.floorLoss).toFixed(0)} W worked out`);
+    // vents shut, no vents, insulated walls, wind
+    const at = (crawl, env) => { const sc = house(env, crawl), sm = S.createSim(sc); return sm.crawl.state.T; };
+    const open = at(true), shut = at({ vents: 'shut' }), none = at({ vents: 'none' }), warm = at({ vents: 'none', wallR: 1.76 }), windy = at(true, { wind: 6 }), noneBy = restBy({ tin: 20, tout: -10, tnear: 0, av: 0 }).T;
+    const gAw = P * OUT / (1 / hi + RW + 1.76 + 1 / hi), gBw = P * ZB * wallU(RW + 1.76 + 1 / hi, 0, ZB), warmBy = restBy({ tin: 20, tout: -10, tnear: 0, av: 0, gA: gAw, gE: gBw + gG0 }).T;
+    check('wind through open vents cools it, shutting them warms it, a sealed one is warmer still, and insulation on its walls warmer again: each where the hand sum puts it',
+      windy < open && open < shut && shut < none && none < warm && Math.abs(none - noneBy) < 0.02 && Math.abs(warm - warmBy) < 0.02 && Math.abs(shut - restBy({ tin: 20, tout: -10, tnear: 0, av: A / 1500 }).T) < 0.02,
+      `${windy.toFixed(2)} C with a 6 m/s wind, ${open.toFixed(2)} C in still air, ${shut.toFixed(2)} C with the vents shut, ${none.toFixed(2)} C sealed, ${warm.toFixed(2)} C sealed with R 1.76 on its walls (by hand ${noneBy.toFixed(2)} and ${warmBy.toFixed(2)})`);
+  }
+
+  // --- (e) the leak air that comes up through the floor, and the report against the running model
+  {
+    const scene = house({ leak: 'leaky' }), sim = S.createSim(scene);
+    rest(scene, sim, 30);
+    const now = S.crawlNow(sim), r = S.roomStats(scene, sim, 0), tin = meanT(sim), heat = sim.units[0].out, qIn = S.leakInflow(sim), by = restBy({ tin, tout: -10, tnear: 0, qUp: 0.5 * qIn });
+    check('with leaks: half of the leak air comes up through the floor, and it is the crawl space\'s own air. It comes in at the crawl space\'s temperature, and that much outdoor air takes its place down there, which cools it',
+      sim.crawlAir === 0.5 && sim.leakAir === null && near(sim.tLeak + 100, -10 + 0.5 * (now.T + 10) + 100, 1e-6) && Math.abs(now.T - by.T) < 0.05 && near(now.parts.up, AIR.rhoCp * 0.5 * qIn * (-10 - now.T), 0.01) && qIn > 0 && now.T < restBy({ tin, tout: -10, tnear: 0 }).T,
+      `${(qIn * 1000).toFixed(2)} L/s leaks in, half of it by way of the crawl space at ${now.T.toFixed(2)} C (by hand ${by.T.toFixed(2)} C): the leak air comes in at ${sim.tLeak.toFixed(2)} C on the average`);
+    const design = { heat: { tout: -10, tin: 20, wind: 0 }, cool: { tout: 33, tin: 24, wind: 0, sun: 0, rhOut: 50, rhIn: 50 } }, rep = Loads.report(scene, sim, design), rm = rep.rooms[0];
+    check('the loads report has it the same way, and is the running model\'s figure: the floor to the crawl space, the leaks with half their air at its temperature, and the crawl space itself where the model has it',
+      !!rep.crawl && Math.abs(rep.crawl.heat.T - now.T) < 0.1 && near(rm.heat.floor, -r.floorLoss, 0.02) && near(rm.heat.leaks, -r.leakLoss, 0.04) && near(rm.heat.total, heat, 0.03) && near(rm.heat.floor, uF * A * (20 - rep.crawl.heat.T), 1e-6)
+      && near(rm.heat.leaks, AIR.rhoCp * rm.heat.leakFlow * (30 - 0.5 * (rep.crawl.heat.T + 10)), 1e-6) && rep.notes.some((t) => /crawl space is worked out as a space of its own/.test(t)),
+      `report ${rm.heat.total.toFixed(0)} W (floor ${rm.heat.floor.toFixed(0)}, leaks ${rm.heat.leaks.toFixed(0)}); the model ${heat.toFixed(0)} W (floor ${(-r.floorLoss).toFixed(0)}, leaks ${(-r.leakLoss).toFixed(0)})`);
+    check('in summer the report takes nothing off the load where the crawl space is cooler than the rooms, and counts the floor where it is warmer', rm.cool.floor >= 0 && near(rm.cool.floor, Math.max(0, uF * A * (rep.crawl.cool.T - 24)), 1e-6) && rep.crawl.cool.T > 20 && rep.crawl.cool.T < 33,
+      `the crawl space at ${rep.crawl.cool.T.toFixed(1)} C on the summer day, ${rm.cool.floor.toFixed(0)} W up through the floor`);
+  }
+
+  // --- (f) moisture
+  {
+    const scene = house(), sim = S.createSim(scene), cr = sim.crawl;
+    // a humid summer day: 30 C and 70% outdoors, the deep ground at 12 C, the rooms at 24 C, a light wind
+    const wOut = psy.wFromRh(30, 0.7), o = { tin: 24, tout: 30, tnear: 21, wind: 3, qUp: 0, wOut }, dry = S.crawlBalance(cr, o), damp = S.crawlBalance(cr, Object.assign({ damp: true }, o));
+    const ts = dry.T - Math.min(1, cr.uaGround / (hi * A)) * (dry.T - 21), kg = 2.0 / AIR.cp * A, m = AIR.rho * dry.flow, ws = psy.wSat(ts);
+    check('its moisture: over dry or covered ground its air holds what the outdoor air holds, and being cooler than outdoors it is nearer to saturation; over damp bare earth the earth gives off water as well, by how far the air is from what air at the earth\'s surface can hold',
+      dry.w === wOut && dry.rh > 0.7 && near(dry.ts, ts, 1e-9) && ws > wOut && near(damp.w, (m * wOut + kg * ws) / (m + kg), 1e-9) && damp.w > dry.w && damp.rh > dry.rh && near(damp.T, dry.T, 1e-12),
+      `${(dry.rh * 100).toFixed(0)}% over covered ground, ${(damp.rh * 100).toFixed(0)}% over damp earth, at ${dry.T.toFixed(1)} C with 70% at 30 C outdoors`);
+    // muggy air over cold ground: water comes out of it
+    const cold = S.crawlBalance(cr, { tin: 24, tout: 30, tnear: 12, wind: 0.5, qUp: 0, wOut: psy.wFromRh(30, 0.9) });
+    check('muggy outdoor air over ground colder than its dew point: water comes out of the air onto the ground, even a covered one, and the air ends up between the two', psy.wSat(cold.ts) < psy.wFromRh(30, 0.9) && cold.w < psy.wFromRh(30, 0.9) && cold.w > psy.wSat(cold.ts) && cold.rh > 0.9,
+      `${(cold.rh * 100).toFixed(0)}% in the crawl space, its earth at ${cold.ts.toFixed(1)} C`);
+    // the running model gets there
+    const wet = house({ tout: 30, tinit: 24, rhOut: 70, wind: 3, tground: 12, ground: 'damp' }, true, (sc) => { sc.devices.length = 0; S.addDevice(sc, 'cooler', 5.5, 4, 0, { power: -3000, tstat: true, setpoint: 24 }); });
+    const sw = S.createSim(wet);
+    sw.crawl.state.w = 0.004; sw.crawl.state.T = 15;      // (begun dry and cool, to see it move)
+    rest(wet, sw, 40);
+    const nw = S.crawlNow(sw), bw = S.crawlBalance(sw.crawl, { tin: meanT(sw), tout: 30, tnear: 21, wind: 3, qUp: 0, wOut: sw.humOut, damp: true });
+    check('begun dry and cool, the running model\'s crawl space comes to the temperature and the moisture the balance gives', Math.abs(nw.T - bw.T) < 0.15 && near(nw.w, bw.w, 0.01) && nw.parts.earthWater > 0 && nw.rh > 0.7,
+      `${nw.T.toFixed(2)} C and ${(nw.rh * 100).toFixed(0)}%; the balance ${bw.T.toFixed(2)} C and ${(bw.rh * 100).toFixed(0)}%`);
+  }
+
+  // --- (g) with heat stored: the books through a cold snap
+  {
+    const scene = house({ mass: 'medium' }), sim = S.createSim(scene), cr = sim.crawl;
+    const t0 = cr.state.T;
+    scene.env.tout = -20; S.applyWeather(scene, sim);
+    let got = 0, lost = 0, worst = 0;
+    for (let k = 0; k < 400; k++) {
+      S.control(sim, DT);
+      if (cr.parts && k > 0) { const p = cr.parts; got += p.floor * DT; worst = Math.max(worst, Math.abs(p.floor + p.air + p.vents + p.up + p.ground - p.stored)); }
+      lost -= S.roomStats(scene, sim, 0).crawlLoss * DT;
+      sim.step(DT);
+    }
+    check('with heat stored in its earth and framing (100 kJ/K for each m2) it moves slowly; through a cold snap every joule the rooms\' floors give up is a joule the crawl space gets, and its own sum closes at every step',
+      near(cr.cap, AIR.rhoCp * A * HC + 1e5 * A, 1e-9) && cr.state.T < t0 && cr.state.T > t0 - 0.5 && near(got, lost, 0.01) && worst < 1e-6 * Math.abs(got / (400 * DT)) + 1e-9,
+      `${(got / 1000).toFixed(1)} kJ down through the floor as the crawl space counted it, ${(lost / 1000).toFixed(1)} kJ as the rooms lost it; it cooled ${(t0 - cr.state.T).toFixed(3)} K in ${(400 * DT / 60).toFixed(0)} minutes`);
+  }
+
+  // --- (h) two rooms, one over a crawl space and one on a slab; and a house on two storeys
+  {
+    const s = S.newScene('plan');
+    s.env = Object.assign(s.env, { tout: -10, tinit: 20, wind: 0, mass: 'none', ceiling: 'r19', leak: 'leaky', floor: 'slab', tground: 10 });
+    s.roof = { kind: 'none' };
+    S.addRoom(s, 2, 2, 7, 6, 'stud2x4', 0.2); S.addRoom(s, 7, 2, 11, 6, 'stud2x4', 0.2);
+    const scene = S.normalize(s), s0 = S.createSim(scene);
+    S.setRoomShell(scene, s0, 0, { floor: 'crawl19' }); S.setCrawl(scene, true);
+    const sim = S.createSim(scene), cr = sim.crawl, aA = 4.8 * 3.8, aB = 3.8 * 3.8;
+    let slabCells = 0; for (const c of sim.botCells) if (sim.roomOf[c] === 1) slabCells++;
+    check('one room over a crawl space and one on a slab: the crawl space is under the first room only, with walls under that room\'s own outside walls; the slab keeps its edge loss; and the leak air that comes up is that room\'s share of the floor',
+      !!cr && near(cr.area, aA, 1e-9) && near(cr.per, 4.8 * 2 + 3.8, 0.03) && near(cr.uaFloor, aA / (3.3 + 2 / hi), 1e-6) && sim.botCells.length > 0 && slabCells === sim.botCells.length && near(sim.crawlAir, 0.5 * aA / (aA + aB), 1e-6) && sim.leakAir === null,
+      `${cr.area.toFixed(2)} m2 of crawl space with ${cr.per.toFixed(1)} m of wall; ${(sim.crawlAir * 100).toFixed(1)}% of the leak air comes up through it`);
+    // two storeys over a crawl space
+    const two = house(); S.addStorey(two, two.walls.slice(0, 4)); S.showStorey(two, 0);
+    const st = S.createSim(two), sts = S.storeySims(two, st);
+    check('a house on two storeys: the crawl space is under the storey that stands on the ground, and the storey over that one has none', sts.length === 2 && !!sts[0].sim.crawl && !sts[1].sim.crawl && sts[1].sim.crawlAir === 0 && sts[1].sim.botCells.length === 0, `${sts.length} storeys`);
+    // a basement under one room, a crawl space under the other
+    const mix = S.normalize(Object.assign(S.newScene('plan'), {}));
+    mix.env = Object.assign(mix.env, { tout: -10, tinit: 20, wind: 0, mass: 'none', ceiling: 'r19', leak: 'none', floor: 'crawl', tground: 10 }); mix.roof = { kind: 'none' };
+    S.addRoom(mix, 2, 2, 7, 6, 'stud2x4', 0.2); S.addRoom(mix, 7, 2, 11, 6, 'stud2x4', 0.2);
+    S.addDevice(mix, 'heater', 4.5, 4, 0, { power: 4000, tstat: true, setpoint: 20 }); S.addDevice(mix, 'heater', 9, 4, 0, { power: 4000, tstat: true, setpoint: 20 });
+    S.addBasement(mix, mix.walls.slice(0, 4)); S.setCrawl(mix, true);
+    const sb = S.createSim(mix), all = S.storeySims(mix, sb), up = all[1].sim, B = S.basementOf(mix), Km = S.crawlOf(mix);
+    S.joinStoreys(mix, sb);
+    let dt = 5; while (sb.time < 6 * 3600) { S.ffBegin(sb, dt, mix); S.ffStoreys.begin(mix, sb, dt); for (let k = 0; k < S.FF_SPIN; k++) { sb.step(DT); sb.addMean(); S.ffStoreys.spin(mix, sb); } const used = dt; dt = Math.min(S.ffEnd(sb, used), S.ffStoreys.end(mix, sb, used)); }
+    const upScene = all[1].scene, rA = S.roomStats(upScene, up, 0), rB = S.roomStats(upScene, up, 1);
+    check('a basement under one room and a crawl space under the other: the floor over the crawl space stands as far above the ground as the basement puts it, and the first floor loses through one floor to the basement\'s air and through the other to the crawl space\'s, each by its own term',
+      !sb.crawl && !!up.crawl && near(Km.out, B.out + S.FLOOR_T, 1e-9) && near(up.crawl.area, aB, 0.01) && rA.crawlLoss === 0 && Math.abs(rA.storeyDown) > 1 && rB.crawlLoss < -50 && Math.abs(rB.storeyDown) < 1e-6 && near(rB.crawlLoss, -uF * aB * (rB.temp - up.crawl.state.T), 0.02),
+      `the room over the basement trades ${rA.storeyDown.toFixed(0)} W with it; the room over the crawl space loses ${(-rB.crawlLoss).toFixed(0)} W to it, at ${up.crawl.state.T.toFixed(1)} C`);
+  }
+
+  // --- (i) the year, the load line, two versions, the report to print
+  {
+    const scene = house({ leak: 'leaky' }), sim = S.createSim(scene), design = { heat: { tout: -10, tin: 20, wind: 0 }, cool: { tin: 26 }, price: 0.2 };
+    const sh = Loads.shell(scene, sim, design), L = Loads.shellLoss(sh, 30, 0), ct = Loads.crawlTerms(sh, 20, -10, 0, null, L.flows[sh.crawl.level]), rep = Loads.report(scene, sim, design);
+    check('the building\'s shell for the year: the crawl space is kept apart, and at the winter day the shell with it loses what the report says; so does the heating load line',
+      !!sh.crawl && sh.crawl.air === 0.5 && sh.crawl.level === 0 && near(ct.T + 100, rep.crawl.heat.T + 100, 1e-9) && near(L.total * 30 + ct.loss, rep.heat.total, 1e-6) && near(ct.loss, ct.k * 30 - ct.gain, 1e-9) && ct.gain > 0
+      && near(Sizing.loadLine(scene, sim, design).need(-10), rep.heat.total, 1e-6), `${(L.total * 30 + ct.loss).toFixed(1)} W by the shell, ${rep.heat.total.toFixed(1)} W in the report; ${ct.k.toFixed(2)} W/K through the crawl space to outdoors, ${ct.gain.toFixed(0)} W back from the ground`);
+    const year = (fn) => {
+      const wx = { place: 'Made up', lat: 44, lon: -100, tz: -7, n: 0, published: null, t: [], dew: [], wind: [], sun: [], level: [], sky: [], doy: [], hour: [] };
+      for (let d = 1; d <= 365; d++) for (let h = 0; h < 24; h++) { const x = fn(d, h); wx.t.push(x.t); wx.dew.push(x.t - 5); wx.wind.push(3); wx.sun.push(0); wx.level.push(0); wx.sky.push(0); wx.doy.push(d); wx.hour.push(h + 0.5); wx.n++; }
+      return wx;
+    };
+    // the same cold hour all year: the deep ground is then that cold too
+    const cold = Season.season(scene, sim, design, year(() => ({ t: -10 })), {}), L3 = Loads.shellLoss(sh, 30, 3), c3 = Loads.crawlTerms(sh, 20, -10, 3, -10, L3.flows[0]);
+    check('a year of one cold hour: every hour loses what the shell and the crawl space lose in that weather, with the deep ground at the year\'s own average; and the year says how cold the crawl space ran',
+      near(cold.heat.need, (L3.total * 30 + c3.loss) * 8760 / 1000, 2e-3) && !!cold.crawl && near(cold.crawl.low + 100, c3.T + 100, 1e-6) && near(cold.crawl.high + 100, c3.T + 100, 1e-6) && cold.crawl.hours === 8760 && cold.crawl.deep === -10,
+      `${cold.heat.need.toFixed(0)} kWh; the crawl space at ${cold.crawl.low.toFixed(1)} C all year`);
+    // a humid summer: hours at 80% or more
+    const muggy = Season.season(scene, sim, design, year((d) => ({ t: d > 150 && d < 250 ? 27 : 5 })), {});
+    check('a year with a muggy summer counts the hours the crawl space\'s air is at 80% humidity or more: outdoor air with a dew point 5 K under its temperature, cooled by the ground', muggy.crawl.damp > 1000 && muggy.crawl.damp < 8760 && muggy.crawl.high < 27 && muggy.crawl.low > 0,
+      `${muggy.crawl.damp} hours at 80% or more; from ${muggy.crawl.low.toFixed(1)} to ${muggy.crawl.high.toFixed(1)} C through the year`);
+    const other = JSON.parse(JSON.stringify(scene)); other.crawl = { height: 1.2, out: 0.3, wallR: 1.76, vents: 'none' };
+    const ruled = JSON.parse(JSON.stringify(scene)); delete ruled.crawl;
+    const diffs = Compare.differences(scene, other, {}).map((l) => l.text), back = Compare.differences(ruled, scene, {}).map((l) => l.text), none = Compare.differences(scene, JSON.parse(JSON.stringify(scene)), {});
+    const facts = Report.constructions(scene, sim, design, false), fact = (facts.facts || facts).find((x) => x[0] === 'Crawl space');
+    check('two versions that differ in the crawl space say so, and the report to print names it', diffs.length === 1 && /^Crawl space: /.test(diffs[0]) && /no vents/.test(diffs[0]) && back.length === 1 && /by the simple rule/.test(back[0]) && none.length === 0 && !!fact && /space of its own/.test(fact[1]) && /open vents/.test(fact[1]),
+      diffs[0] + ' | ' + (fact ? fact[1] : 'no fact'));
+    // taken away again: the rule, as it was
+    const was = house({ leak: 'leaky' }, null), sw = S.createSim(was), off = house({ leak: 'leaky' }); S.setCrawl(off, null);
+    const so = S.createSim(off);
+    let same = so.botCells.length === sw.botCells.length && so.dnCells.length === 0 && so.crawl === null && so.tLeak === sw.tLeak && so.humLeak === sw.humLeak;
+    for (let c = 0; c < so.n && same; c++) if (so.botH[c] !== sw.botH[c] || so.T[c] !== sw.T[c]) same = false;
+    check('taken away again, the layout is as it was by the simple rule, to the last bit', same, `${so.botCells.length} cells of floor on the rule`);
+  }
+
+  // --- (j) 3D air
+  {
+    const scene = house(); scene.air3d = true;
+    const sim = S.createSim(scene), s3 = S3.create3(scene, sim, {}), c3 = s3.crawl;
+    let g = 0; for (const q of s3.dnCols) g += s3.dnG[q];
+    let bot = 0; for (let q = 0; q < s3.nx * s3.ny; q++) bot += s3.botG[q];
+    check('3D air: the columns over the crawl space pass down to its air what the floor of each does, over the 3D room\'s own 5 by 4 m; it is the same crawl space the flat picture has, air and all',
+      !!c3 && c3.state === sim.crawl.state && c3.cols.length === 500 && s3.dnCols.length === 500 && near(g, 20 * uF, 1e-6) && near(c3.uaFloor, 20 * uF, 1e-6) && bot === 0 && s3.crawlAir === 0.5 && s3.leakAir === null, `${g.toFixed(2)} W/K through the floor of ${c3.cols.length} columns`);
+    let dt = 20;
+    while (s3.time < 8 * 3600) { S3.ffBegin3(scene, sim, s3, dt); for (let k = 0; k < S3.FF_SPIN3; k++) { s3.step(S3.DT3); s3.addMean(); } sim.time = s3.time; dt = S3.ffEnd3(s3, dt); }
+    const st = S3.roomStats3(scene, sim, s3, 0), now = S.crawlNow(s3), heat = s3.units[0].out, b = S.crawlBalance(c3, { tin: st.tempFloor, tout: -10, tnear: 0, wind: 0, qUp: 0, wOut: s3.humOut });
+    check('3D air at rest: the heater gives what goes out through the walls, the ceiling and the floor; the floor loses to the crawl space by the air at the floor, which is cooler than the room\'s average; and the crawl space rests where the balance puts it for that air',
+      near(heat, -(st.surface + st.floorLoss), 0.03) && near(st.crawlLoss, st.floorLoss, 1e-9) && Math.abs(st.storeyDown) < 1e-6 && near(-st.floorLoss, c3.uaFloor * (st.tempFloor - now.T), 0.03) && Math.abs(now.T - b.T) < 0.15 && st.tempFloor < st.temp,
+      `heater ${heat.toFixed(0)} W, ${(-st.floorLoss).toFixed(0)} W down through the floor; ${st.tempFloor.toFixed(1)} C at the floor, the crawl space at ${now.T.toFixed(2)} C, the balance ${b.T.toFixed(2)} C`);
+  }
+}
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');
 process.exit(failed ? 1 : 0);

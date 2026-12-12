@@ -153,6 +153,36 @@
         }
       }
     }
+    // A crawl space of its own, under the storey that stands on the ground: the space under that floor along the
+    // cut, in the colour of its temperature, between its low walls of block, with its earth floor and a vent in
+    // each wall where it has vents.
+    drawCrawl(g) {
+      const app = this.app, state = app.state, scene = state.scene, ctx = this.ctx, sc = this.cam.scale, K = S.crawlOf(scene);
+      if (!K || scene.mode !== 'plan') return;
+      const gk = S.groundStorey(scene), now = S.storeyNow(scene), st0 = now === gk ? null : S.storeySims(scene, state.sim)[gk], sm = now === gk ? state.sim : st0 && st0.sim, cr = sm && sm.crawl;
+      if (!cr || !cr.uf) return;
+      const z0 = (S.storeyCount(scene) > 1 ? S.storeyBase(scene, gk) : 0) - this.base, X = (s) => this.X(s), Y = (z) => this.Y(z + z0);
+      const R2 = app.renderer, lut = window.AirRender.LUT.temp, lo = R2.range.temp.lo, kk = 255 / Math.max(0.5, R2.range.temp.hi - lo);
+      const tempCol = (t) => { let q = (t - lo) * kk; q = q < 0 ? 0 : q > 255 ? 255 : q | 0; const v = lut[q]; return `rgb(${v & 255},${(v >> 8) & 255},${(v >> 16) & 255})`; };
+      // the stretches of the cut that lie over it (a wall between two of its rooms does not part it)
+      const over = (s) => { const p = g.pt(s), c = sm.cellAt(p[0], p[1]); return c >= 0 && cr.uf[c] > 0; }, step = sm.dx, runs = [];
+      { let s0 = null; for (let s = step / 2; s < g.span + step; s += step) { const o = s < g.span && over(s); if (o && s0 == null) s0 = s - step / 2; else if (!o && s0 != null) { runs.push([s0, s - step / 2]); s0 = null; } } }
+      for (let k = runs.length - 1; k > 0; k--) if (runs[k][0] - runs[k - 1][1] < 0.5) { runs[k - 1][1] = runs[k][1]; runs.splice(k, 1); }
+      const now2 = S.crawlNow(sm), slab = Math.max(3, 0.1 * sc), wall = Math.max(3, 0.2 * sc), ventH = Math.min(0.2, 0.6 * K.out);
+      for (const [a, b] of runs) {
+        const x0 = X(a), x1 = X(b), yT = Y(0) + slab, yB = Y(-K.height);
+        ctx.fillStyle = state.layer === 'temp' && now2 ? tempCol(now2.T) : '#222a36'; ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+        ctx.fillStyle = cr.damp ? '#35291f' : '#5a4d3f'; ctx.fillRect(x0, yB, x1 - x0, Math.max(2, 0.04 * sc));      // its earth floor (dark where it is damp)
+        ctx.fillStyle = '#8b8a80'; ctx.fillRect(x0 - wall, Y(0), wall, yB - Y(0) + 2); ctx.fillRect(x1, Y(0), wall, yB - Y(0) + 2);      // its walls, under the building's
+        if (K.per > 0 && ventH > 0.05) {
+          // a vent in each wall, in the part above the ground
+          const vy = Y(-(K.out - ventH) / 2);
+          ctx.fillStyle = K.vents === 'open' ? '#0c1320' : '#4b545e';
+          ctx.fillRect(x0 - wall, vy, wall, ventH * sc); ctx.fillRect(x1, vy, wall, ventH * sc);
+        }
+        if (now2 && x1 - x0 > 120) R2.label(ctx, 'Crawl space · ' + app.fmt.temp(now2.T, 0) + ' · ' + Math.round(now2.rh * 100) + '%', (x0 + x1) / 2, (yT + yB) / 2 - 8, 'center');
+      }
+    }
     drawStoreys(g) {
       const state = this.app.state, scene = state.scene, ctx = this.ctx, sc = this.cam.scale;
       this.base = 0;
@@ -249,6 +279,18 @@
       this.base = S.storeyCount(scene) > 1 ? S.storeyBase(scene, S.storeyNow(scene)) : 0;
       // (with a basement the ground lies higher than the lowest floor: gz is its height above the floor of the storey shown)
       const gz = S.groundLevel(scene) - this.base;
+      // (a basement whose walls stand in the ground by different amounts, a walk-out side: how high the ground lies at each cell, sim.below.gz)
+      const bsim = S.hasBasement(scene) ? (S.isBasement(scene) ? sim : S.storeySims(scene, sim)[0].sim) : null, gzs = bsim && bsim.below ? bsim.below.gz : null;
+      if (gzs) {
+        // the ground along the cut: outside the basement at the height its nearest outside wall says, under it below its floor
+        const step = sim.dx, low = -this.base, hs = [];
+        for (let s = step / 2; s < g.span; s += step) { const p = g.pt(s), c = bsim.cellAt(p[0], p[1]); hs.push(c < 0 ? gz : bsim.roomOf[c] === -2 ? gzs[c] - this.base : null); }
+        ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(low), this.cssW, this.cssH - Y(low));
+        const col = (x0, x1, h) => { if (h == null || x1 <= x0) return; ctx.fillStyle = '#1f1a15'; ctx.fillRect(x0, Y(h), x1 - x0 + 0.6, (h - low) * sc + 1); ctx.fillStyle = '#5f8f4a'; ctx.fillRect(x0, Y(h), x1 - x0 + 0.6, 2); };
+        for (let k = 0; k < hs.length; k++) col(X(k * step), X((k + 1) * step), hs[k]);
+        const first = hs.find((h) => h != null), last = hs.slice().reverse().find((h) => h != null);
+        col(0, X(0), hs[0] != null ? hs[0] : first == null ? gz : first); col(X(g.span), this.cssW, hs[hs.length - 1] != null ? hs[hs.length - 1] : last == null ? gz : last);
+      } else {
       ctx.fillStyle = '#1f1a15'; ctx.fillRect(0, Y(Math.min(gz, 0)), this.cssW, this.cssH - Y(Math.min(gz, 0)));
       if (gz > 0) {
         // the basement is the storey shown: the ground stands round it, up its walls
@@ -258,7 +300,9 @@
         for (let s = step / 2; s < g.span + step; s += step) { const o = s < g.span && isOut(s); if (o && s0 == null) s0 = s - step / 2; else if (!o && s0 != null) { earth(X(s0), X(s - step / 2)); s0 = null; } }
         earth(0, X(0)); earth(X(g.span), this.cssW);
       } else { ctx.fillStyle = '#5f8f4a'; ctx.fillRect(0, Y(gz), this.cssW, 2); }
+      }
       this.drawStoreys(g);
+      this.drawCrawl(g);
       const roomAtS = (s) => { const p = g.pt(s), c = sim.cellAt(p[0], p[1]); return c >= 0 ? sim.roomOf[c] : -1; };
       const runs = [];                       // stretches of the cut that lie in one room
       { let cur = -9, s0 = 0; const step = sim.dx; for (let s = step / 2; s < g.span + step; s += step) { const r = s < g.span ? roomAtS(s) : -9; if (r !== cur) { if (cur >= 0) runs.push({ room: cur, s0, s1: s - step / 2 }); cur = r; s0 = s - step / 2; } } }

@@ -264,7 +264,7 @@
       // the ground around it
       const ground = new T.Mesh(new T.PlaneGeometry(W * 6, sec ? dp * 8 + 30 : H * 6), new T.MeshLambertMaterial({ color: sec ? 0x39452f : 0x0e1218 }));
       ground.rotation.x = -Math.PI / 2;
-      ground.position.set(W / 2, -0.012, sec ? -dp / 2 : H / 2);
+      ground.position.set(W / 2, -0.012 + (sec ? 0 : Math.min(0, S.groundLevel(scene))), sec ? -dp / 2 : H / 2);      // (with a crawl space of its own the floor stands above the ground)
       ground.receiveShadow = true;
       this.root.add(ground); this.ground = ground;
       if (sec) {
@@ -457,6 +457,7 @@
       if (!sec && sim.planRoof && sim.planRoof.cells.length && app.state.roofShow !== 'off') this.buildRoof(sim.planRoof);
       // the other storeys of the building
       this.buildStoreys();
+      if (!sec) this.buildCrawl();
       // flow streaks
       { let m = 0; for (const r of sim.rooms || []) m += r.length; this.roomCells = new Int32Array(m); m = 0; for (const r of sim.rooms || []) { this.roomCells.set(r, m); m += r.length; } }
       // the middle of the rooms (walls between it and the eye are the ones in the way)
@@ -592,14 +593,48 @@
     // The other storeys of a building of several: their walls, windows and doors, the floor each stands on and the
     // roof over what no storey covers, below and above the storey shown (whose floor stays at height 0). The storeys
     // above it go by the roof's setting: see-through, solid, or not shown. None of it can be clicked.
+    // A crawl space of its own: its walls of block under the storey that stands on the ground, from the ground up to
+    // that floor, with a vent about every 8 ft where it has vents.
+    buildCrawl() {
+      const app = this.app, scene = app.state.scene, sim = app.state.sim, K = S.crawlOf(scene);
+      if (!K || scene.mode !== 'plan' || !(K.out > 0.02)) return;
+      const gk = S.groundStorey(scene), now = S.storeyNow(scene), st = now === gk ? null : S.storeySims(scene, sim)[gk], sm = now === gk ? sim : st && st.sim, cr = sm && sm.crawl;
+      if (!cr || !cr.uf) return;
+      const { nx, ny, dx } = sm, z0 = (S.storeyCount(scene) > 1 ? S.storeyBase(scene, gk) : 0) - this.base, foot = new Uint8Array(nx * ny), r = Math.max(1, Math.ceil(0.35 / dx));
+      // under its rooms and the walls round them
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const c = i + j * nx;
+        if (cr.uf[c] > 0) { foot[c] = 1; continue; }
+        if (!sm.solid[c]) continue;
+        for (let b = Math.max(0, j - r); b <= Math.min(ny - 1, j + r) && !foot[c]; b++) for (let a = Math.max(0, i - r); a <= Math.min(nx - 1, i + r); a++) if (cr.uf[a + b * nx] > 0) { foot[c] = 1; break; }
+      }
+      const mat = this.lam(0x8b8a80);
+      let open = new Map();
+      for (let j = 0; j <= ny; j++) {
+        const next = new Map();
+        if (j < ny) for (let i = 0; i < nx; i++) {
+          if (!foot[i + j * nx]) continue;
+          let e = i; while (e + 1 < nx && foot[e + 1 + j * nx]) e++;
+          const key = i + ':' + e, was = open.get(key);
+          if (was) { was.j1 = j; next.set(key, was); open.delete(key); } else next.set(key, { i0: i, i1: e, j0: j, j1: j });
+          i = e;
+        }
+        for (const q of open.values()) this.box((q.i0 + q.i1 + 1) / 2 * dx, (q.j0 + q.j1 + 1) / 2 * dx, 0, (q.i1 - q.i0 + 1) * dx, (q.j1 - q.j0 + 1) * dx, z0 - K.out, z0 - 0.004, mat);
+        open = next;
+      }
+      if (K.per > 0 && cr.rim) {
+        const high = Math.min(0.2, 0.6 * K.out), mid = z0 - (K.out - high) / 2 - high / 2, dark = this.lam(K.vents === 'open' ? 0x10141a : 0x4b545e);
+        if (high > 0.05) for (const v of cr.rim) this.box(v.x + v.nx * 0.012, v.y + v.ny * 0.012, v.nx ? 90 : 0, 0.4, 0.03, mid - high / 2, mid + high / 2, dark);
+      }
+    }
     buildStoreys() {
       const T = this.T, app = this.app, scene = app.state.scene, sim = app.state.sim;
       this.base = 0;
       if (this.section || S.storeyCount(scene) < 2) return;
       const sts = S.storeySims(scene, sim), now = S.storeyNow(scene), base0 = sts[now].base, show = app.state.roofShow;
       this.base = base0;
-      this.ground.position.y = -0.012 - base0;
       const gl = S.groundLevel(scene);
+      this.ground.position.y = -0.012 - base0 + Math.min(0, gl);
       if (gl > 0) {
         // a basement: the ground lies round the building at its own height, with a pit where the basement stands
         const foot = sts[0].foot, nx = sim.nx, ny = sim.ny, dx = sim.dx, W = S.sceneW(scene), H = S.sceneH(scene);
@@ -614,8 +649,43 @@
           shape.holes.push(hole);
         }
         this.ground.geometry.dispose();
-        this.ground.geometry = new T.ShapeGeometry(shape);
-        this.ground.position.set(0, -0.012 - base0 + gl, 0);
+        const gzs = sts[0].sim.below ? sts[0].sim.below.gz : null;
+        if (gzs && foot) {
+          // Walls that stand in the ground by different amounts (a walk-out side): the ground is a surface. Each cell
+          // of it lies as high as its nearest outside wall says, smoothed over a few feet so that it slopes along the
+          // walls between a high side and a low one; it runs on past the field at the height it has at the edge.
+          const n = nx * ny, rad = Math.max(1, Math.round(1.2 / dx));
+          const blur = (src) => {
+            // (a box of 2 rad + 1 cells, along the rows and then along the columns)
+            const tmp = new Float32Array(n), out = new Float32Array(n);
+            for (let j = 0; j < ny; j++) { let s = 0; for (let i = -rad; i < nx; i++) { if (i + rad < nx) s += src[i + rad + j * nx]; if (i - rad - 1 >= 0) s -= src[i - rad - 1 + j * nx]; if (i >= 0) tmp[i + j * nx] = s; } }
+            for (let i = 0; i < nx; i++) { let s = 0; for (let j = -rad; j < ny; j++) { if (j + rad < ny) s += tmp[i + (j + rad) * nx]; if (j - rad - 1 >= 0) s -= tmp[i + (j - rad - 1) * nx]; if (j >= 0) out[i + j * nx] = s; } }
+            return out;
+          };
+          let num = new Float32Array(n), den = new Float32Array(n);
+          for (let c = 0; c < n; c++) if (!foot[c]) { num[c] = gzs[c]; den[c] = 1; }
+          for (let r = 0; r < 2; r++) { num = blur(num); den = blur(den); }
+          const hgt = (c) => (den[c] > 1e-6 ? num[c] / den[c] : gl);
+          const NX = nx + 3, NY = ny + 3, pos = new Float32Array(NX * NY * 3), idx = [];
+          const vh = (i, j) => { let s = 0, k = 0; for (let b = j - 1; b <= j; b++) for (let a = i - 1; a <= i; a++) if (a >= 0 && b >= 0 && a < nx && b < ny && !foot[a + b * nx]) { s += hgt(a + b * nx); k++; } return k ? s / k : gl; };
+          for (let J = 0; J < NY; J++) for (let I = 0; I < NX; I++) {
+            const i = Math.max(0, Math.min(nx, I - 1)), j = Math.max(0, Math.min(ny, J - 1)), q = 3 * (I + J * NX);
+            pos[q] = I === 0 ? -2.5 * W : I === NX - 1 ? 3.5 * W : i * dx; pos[q + 1] = -(J === 0 ? -2.5 * H : J === NY - 1 ? 3.5 * H : j * dx); pos[q + 2] = vh(i, j);
+          }
+          for (let J = 0; J < NY - 1; J++) for (let I = 0; I < NX - 1; I++) {
+            const i = I - 1, j = J - 1;
+            if (i >= 0 && j >= 0 && i < nx && j < ny && foot[i + j * nx]) continue;      // (the pit where the basement stands)
+            const a = I + J * NX, b = a + 1, c = a + NX, d = c + 1;
+            idx.push(c, d, b, c, b, a);
+          }
+          const geo = new T.BufferGeometry();
+          geo.setAttribute('position', new T.BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+          this.ground.geometry = geo;
+          this.ground.position.set(0, -0.012 - base0, 0);
+        } else {
+          this.ground.geometry = new T.ShapeGeometry(shape);
+          this.ground.position.set(0, -0.012 - base0 + gl, 0);
+        }
         this.ground.material.color.setHex(0x1d1711);      // (earth)
       }
       const glass = new T.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.34, depthWrite: false });

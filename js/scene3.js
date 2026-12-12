@@ -223,20 +223,23 @@
         // levels above it lose to the outdoor air (nothing on their far side). The true heights count, not the
         // levels': the wall stands `up` out of the ground and reaches B3.zf into it. A window or a door in it is in
         // the part above the ground: its faces stay wall, and what it passes is added to them afterwards.
-        const kR = ka || kb, room = colRoom[ka ? a2 : b2c], up = Math.max(0, (room < high.length ? high[room] : depth) - B3.zf), wide = A / h, rO = rWall + 1 / FILM_STILL;
+        // (zf: how deep the floor lies under the ground at this wall: the basement's, or the wall's own; none on a walk-out side)
+        const zf = S.wallZf(B3, w);
+        const kR = ka || kb, room = colRoom[ka ? a2 : b2c], up = Math.max(0, (room < high.length ? high[room] : depth) - zf), wide = A / h, rO = rWall + 1 / FILM_STILL;
         const ops = byWall[wi].filter((o) => !o.through && o.kind !== 'gap' && (pick ? (pick.get(wi + ':' + sKey(s)) || []).some((e) => e.o === o) : s >= o.pos - o.w / 2 - EPS && s < o.pos + o.w / 2 - EPS));
-        let nB = up > 0 ? Math.max(0, Math.min(kR, Math.round(B3.zf / h))) : kR;
+        let nB = up > 0 ? Math.max(0, Math.min(kR, Math.round(zf / h))) : kR;
+        if (zf > 0 && nB < 1 && kR > 1) nB = 1;      // (and a wall that reaches into the ground has a level there)
         if ((up > 0 || ops.length) && nB >= kR && kR > 1) nB = kR - 1;      // (at least one level of it stands out of the ground)
         for (let k = 0; k < kR; k++) {
           const inner = (ka ? a2 : b2c) + sz * k, outer = (ka ? b2c : a2) + sz * k, key = (isU ? 'u' : 'v') + idx2 + '.' + k;
           if (isU) s3.fu[(idx2 % NU) + NU * (((idx2 / NU) | 0) + ny * k)] = BLOCKED;
           else s3.fv[(idx2 % nx) + nx * (((idx2 / nx) | 0) + (ny + 1) * k)] = BLOCKED;
           let G, far;
-          if (k < nB) { const d2 = B3.zf * (nB - k) / nB, d1 = B3.zf * (nB - 1 - k) / nB; G = S.wallBelowU(rO, d1, d2) * (d2 - d1) * wide; far = outer; }
+          if (k < nB) { const d2 = zf * (nB - k) / nB, d1 = zf * (nB - 1 - k) / nB; G = S.wallBelowU(rO, d1, d2) * (d2 - d1) * wide; far = outer; }
           else { G = wide * (up / (kR - nB)) / (2 / FILM_STILL + rWall); far = -1; }
           const t = prevT.has(key) ? prevT.get(key) : null, wt = prevW.get(key);
           // (a new face above the ground starts halfway between the room's air and the outdoor air, where it settles)
-          const e = { a: inner, b: far, ga: 2 * G, gb: 2 * G, c: Math.max(200, cWall * A), t: t == null && far < 0 ? 0.5 * (s3.T[inner] + s3.tout) : t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: rWall, absorb: 0, below: true };
+          const e = { a: inner, b: far, ga: 2 * G, gb: 2 * G, c: Math.max(200, cWall * A), t: t == null && far < 0 ? 0.5 * (s3.T[inner] + s3.tout) : t, key, area: A, wa: wt ? wt[0] : 0, wb: wt ? wt[1] : 0, isU, rs: rWall, absorb: 0, below: true, zf };
           list.push(e);
           if (far < 0) for (const o of ops) { if (!belowOps.has(o)) belowOps.set(o, { faces: [], up, r: rWall }); belowOps.get(o).faces.push(e); }
         }
@@ -414,7 +417,10 @@
     {
       const leak = S.LEAKS[scene.env.leak] || S.LEAKS.none, atBase = s3.atticBase;
       const floors = shells.floor, kinds = floors.length ? [...new Set(floors)] : [S.FLOORS.none];
-      s3.leakAir = S.floorAir(floors, roomCols.map((cols) => cols.length));
+      // (a crawl space of its own, as the flat picture has it: its floors lose to its air, and the leak air that comes up through them is its air)
+      const cr2 = sim2.crawl || null;
+      s3.crawlAir = cr2 ? sim2.crawlAir || 0 : 0;
+      s3.leakAir = S.floorAir(cr2 ? floors.map((fl) => (fl.crawl ? S.FLOORS.none : fl)) : floors, roomCols.map((cols) => cols.length));
       s3.leakGround = s3.leakAir && scene.env.ground === 'damp' ? { share: s3.leakAir.air, t: scene.env.tground == null ? 10 : scene.env.tground } : null;
       const isIn = (c) => c >= 0 && roomOf[c] >= 0 && roomOf[c] < atBase, isOut = (c) => c < 0 || roomOf[c] === -2;
       // the outside walls: faces with a room on one side and outdoor air on the other (windows and doors are such faces too)
@@ -433,7 +439,7 @@
       s3.indoorCells = Int32Array.from(indoor);
       s3.vent.fill(0);
       s3.windSpeed = sim2.windSpeed != null ? sim2.windSpeed : scene.env.wind || 0;
-      const tight = B3 ? B3.out / B3.depth : 1;
+      const tight = B3 ? (sim2.below && sim2.below.tight != null ? sim2.below.tight : B3.out / B3.depth) : 1;      // (walls with their own depth: the share of all the outside wall that stands out)
       if (leak.ach50 > 0 && total > 0 && tight > 0) {
         s3.ventCells = Int32Array.from(area.keys()); s3.ventW = Float32Array.from(area.values(), (a) => a / total / cellVol);
         s3.leakEla = S.leakArea(leak.ach50, indoor.length * cellVol) * tight;
@@ -468,22 +474,46 @@
           const strip = cols.filter((q) => dist[q] > 0 && mine(q)), u = strip.length ? floor.edge * along / (strip.length * h * h) : 0;
           for (const q of strip) s3.botG[q] = u * h * h;
         } else {
-          const u = S.floorU(floor);
+          const u = cr2 && floor.crawl ? 0 : S.floorU(floor);
           if (u > 0) for (const q of cols) if (mine(q)) s3.botG[q] = u * h * h;
+        }
+      }
+      // the columns over the crawl space: what the floor of each passes to its air (the 3D room's own floor, which reaches to the middle of its walls)
+      s3.crawl = null;
+      if (cr2) {
+        const qs = [], g = [];
+        let ua = 0;
+        for (const q of cols) { const fl = floors[colRoom[q]]; if (!fl || !fl.crawl || (under3 && under3[q])) continue; const u = h * h / (fl.rsi + 2 / FILM_STILL); qs.push(q); g.push(u); ua += u; }
+        if (qs.length) {
+          const over = new Uint8Array(nx * ny); for (const q of qs) over[q] = 1;
+          s3.crawl = Object.assign({}, cr2, { cells: null, cols: Int32Array.from(qs), g: Float32Array.from(g), over, uaFloor: ua, wired: null, air: s3.crawlAir });      // (its state is the one object both pictures move on)
+          S.crawlStep(s3);
         }
       }
       // an upper storey: nothing through the floor over the storey below; where it sticks out, a floor over outdoor air
       if (under3 && (sim2.storey || 0) > S.groundStorey(scene)) { const u = S.floorU(S.FLOOR_OVER); for (const q of cols) s3.botG[q] = under3[q] ? 0 : u * h * h; }
       else if (under3) { for (const q of cols) if (under3[q]) s3.botG[q] = 0; }      // (over a basement: nothing downward there; the rest keeps what is under the building)
-      // a basement's floor: each column by how far it is from the outside walls (the flat picture's cells under it: S.basementShell)
-      if (B3 && sim2.below) {
-        const fu = sim2.below.floorU, near = S.floorBelowU(B3.rf, B3.zf, sim2.dx / 2);
-        for (const q of cols) {
-          const i0 = (q % nx) * f, j0 = ((q / nx) | 0) * f;
-          let u = 0, k = 0;
-          for (let b = 0; b < f; b++) for (let a = 0; a < f; a++) { const v = fu[i0 + a + sim2.nx * (j0 + b)]; if (v > 0) { u += v; k++; } }
-          s3.botG[q] = (k ? u / k : near) * h * h;
+      // A basement's floor: each column by how far it is from the outside walls, by the handbook's sum (as
+      // S.basementShell does for the flat picture, here over the 3D room's own floor, which reaches to the middle of
+      // its walls). A column beside a wall begins half a cell from it, and at half the depth the floor lies under
+      // the ground at that wall (nothing on a walk-out side); the way over the columns is added, straight and
+      // diagonal steps, and heat takes the wall for which the sum is least.
+      if (B3) {
+        const d = new Float32Array(nx * ny).fill(1e9), R2 = Math.SQRT2;
+        for (const fc of list) if (fc.below && fc.a < sz) { const v = 0.5 + fc.zf / (2 * h); if (v < d[fc.a]) d[fc.a] = v; }
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const c = i + j * nx; let v = d[c];
+          if (i > 0 && d[c - 1] + 1 < v) v = d[c - 1] + 1;
+          if (j > 0) { if (d[c - nx] + 1 < v) v = d[c - nx] + 1; if (i > 0 && d[c - nx - 1] + R2 < v) v = d[c - nx - 1] + R2; if (i < nx - 1 && d[c - nx + 1] + R2 < v) v = d[c - nx + 1] + R2; }
+          d[c] = v;
         }
+        for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) {
+          const c = i + j * nx; let v = d[c];
+          if (i < nx - 1 && d[c + 1] + 1 < v) v = d[c + 1] + 1;
+          if (j < ny - 1) { if (d[c + nx] + 1 < v) v = d[c + nx] + 1; if (i < nx - 1 && d[c + nx + 1] + R2 < v) v = d[c + nx + 1] + R2; if (i > 0 && d[c + nx - 1] + R2 < v) v = d[c + nx - 1] + R2; }
+          d[c] = v;
+        }
+        for (const q of cols) s3.botG[q] = d[q] < 1e8 ? h * h * S.floorBelowCell(B3.rf, d[q] * h, h) : 0;
       }
     }
     if (R) { R.fillAbove(); R.publish(s3); } else s3.topT.fill(s3.tout);
@@ -1027,17 +1057,18 @@
       if (b >= 0 && roomOf[b] === r) surf -= s3.wallGb[m] * (T[b] - s3.wallT[m]);
     }
     // down through the floor, and out with the air that leaks
-    let down = 0, lk = 0, lf = 0, sUp = 0, sDown = 0;      // (sUp, sDown: through the floor between storeys, from the storey above and from the one below)
+    let down = 0, lk = 0, lf = 0, sUp = 0, sDown = 0, crawlW = 0;      // (sUp, sDown: through the floor between storeys, from the storey above and from the one below)
+    const crawlOver = s3.crawl ? s3.crawl.over : null;      // (down to a crawl space of its own: the room's floor, not a storey below)
     for (let m = 0; m < cells.length; m++) {
       const c = cells[m], col = c % sz;
       if (s3.topCell[col] === c && s3.topG[col] > 0) up -= s3.topG[col] * (T[c] - s3.topT[col]);
       if (c < sz && s3.botG[c] > 0) down -= s3.botG[c] * (T[c] - s3.tBelow);
       if (s3.upG[col] > 0 && s3.upCell[col] === c) sUp -= s3.upG[col] * (T[c] - s3.upT[col]);
-      if (c < sz && s3.dnG[c] > 0) sDown -= s3.dnG[c] * (T[c] - s3.dnT[c]);
+      if (c < sz && s3.dnG[c] > 0) { const x = s3.dnG[c] * (T[c] - s3.dnT[c]); if (crawlOver && crawlOver[c]) crawlW -= x; else sDown -= x; }
       const vn = s3.vent[c] + s3.mk[c];
       if (vn > 0) { lk -= vn * (T[c] - (s3.tLeak == null ? s3.tout : s3.tLeak)); lf += vn; }
     }
-    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol, pressure: S.pressureAt(s3, cells[0]), crack: (() => { let q = 0; for (let m = 0; m < cells.length; m++) q += s3.crk[cells[m]]; return q * vol; })(),
+    return Object.assign(st, { temp: t / cells.length, hum: w / cells.length, heat: q * vol, surface: surf + up, ceilingLoss: up, floorLoss: down + crawlW, crawlLoss: crawlW, leakLoss: lk * AIR.rhoCp * vol, leakFlow: lf * vol, pressure: S.pressureAt(s3, cells[0]), crack: (() => { let q = 0; for (let m = 0; m < cells.length; m++) q += s3.crk[cells[m]]; return q * vol; })(),
       tempFloor: lay[0], tempCeil: lay[top - 1], layers: lay, sideLoss: 0, storeyUp: sUp, storeyDown: sDown });
   }
 

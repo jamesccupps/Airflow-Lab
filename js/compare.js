@@ -148,8 +148,11 @@
         if (na !== nb) all.unshift({ what: 'storeys', text: 'Storeys: ' + na + ARROW + nb });
         {
           // a basement: whether the lowest storey is one, how far its walls stand out of the ground, what is under its slab
-          const Ba = S.basementOf(a), Bb = S.basementOf(b), say = (B) => (B ? 'walls ' + (B.out > 0 ? fmt.len(B.out) : 'no way') + ' out of the ground, ' + (B.floorR > 0 ? fmt.rvalue(B.floorR) + ' under the slab' : 'a bare slab') : 'none');
-          if (say(Ba) !== say(Bb)) all.push({ what: 'basement', text: 'Basement: ' + say(Ba) + ARROW + say(Bb) });
+          // (and its walls that have their own: the walk-out sides, and the others by their length and height)
+          const own = (sc, B) => { const ws = (S.storeyPlan(sc, 0).walls || []).filter((w) => w.out >= 0), walk = ws.filter((w) => S.isWalkout(B, w)), rest = ws.filter((w) => !S.isWalkout(B, w));
+            return (walk.length ? ', ' + (walk.length === 1 ? 'a walk-out side ' : walk.length + ' walk-out sides, ') + fmt.len(walk.reduce((s, w) => s + S.wallLen(w), 0)) + ' long' : '') + rest.map((w) => ', a wall ' + fmt.len(S.wallOut(B, w)) + ' out').join(''); };
+          const Ba = S.basementOf(a), Bb = S.basementOf(b), say = (B, sc) => (B ? 'walls ' + (B.out > 0 ? fmt.len(B.out) : 'no way') + ' out of the ground, ' + (B.floorR > 0 ? fmt.rvalue(B.floorR) + ' under the slab' : 'a bare slab') + own(sc, B) : 'none');
+          if (say(Ba, a) !== say(Bb, b)) all.push({ what: 'basement', text: 'Basement: ' + say(Ba, a) + ARROW + say(Bb, b) });
         }
         for (let k = 0; k < Math.min(na, nb); k++) for (const l of differences(one(a, k), one(b, k), opts)) if (!seen.has(l.text)) all.push({ what: l.what, text: S.storeyName(b, k) + ': ' + l.text.charAt(0).toLowerCase() + l.text.slice(1) });
         return all;
@@ -219,6 +222,11 @@
       const lab = (e) => (key === 'ceiling' && S.CEILINGS[e.ceiling] ? S.ceilingText(e, fmt.rvalue, us) : key === 'floor' && S.FLOORS[e.floor] ? S.floorText(e, fmt.rvalue) : label(table, e[key]));
       // (the same kind on both sides with other layers, or another R-value typed for the floor, is a change too)
       if (ea[key] !== eb[key] || ((key === 'ceiling' && ea.ceiling === 'layers') || key === 'floor') && lab(ea) !== lab(eb)) add('env', name + ': ' + lab(ea) + ARROW + lab(eb));
+    }
+    {
+      // a crawl space of its own: its height, how far the floor over it stands above the ground, its walls and its vents
+      const Ka = S.crawlOf(a), Kb = S.crawlOf(b), sayK = (K) => (K ? 'a space of its own, ' + fmt.len(K.height) + ' high, the floor ' + (K.out > 0 ? fmt.len(K.out) : 'no way') + ' above the ground, ' + (K.wallR > 0 ? fmt.rvalue(K.wallR) + ' on its walls' : 'bare walls') + ', ' + S.CRAWL_VENTS[K.vents].short : 'by the simple rule');
+      if (sayK(Ka) !== sayK(Kb)) add('env', 'Crawl space: ' + sayK(Ka) + ARROW + sayK(Kb));
     }
     if (ea.ceiling === 'set' && eb.ceiling === 'set' && pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue)) add('env', 'Ceiling, R-value: ' + pair(S.ceilingRsi(ea), S.ceilingRsi(eb), fmt.rvalue));
     if (!near(a.depth, b.depth)) add('env', 'Ceiling height: ' + fmt.len(a.depth) + ARROW + fmt.len(b.depth));

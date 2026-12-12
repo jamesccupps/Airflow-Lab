@@ -37,7 +37,8 @@
   // at which the people and equipment switched on would hold it alone.
   function loadLine(scene, sim, design) {
     const sh = Loads.shell(scene, sim, design), D = sh.design, tin = D.heat.tin, wind = D.heat.wind;
-    const need = (t) => (t < tin ? Loads.shellLoss(sh, tin - t, wind).total * (tin - t) + Math.max(0, Loads.groundLoss(sh, tin, t)) : 0);      // (with what a basement loses to the ground)
+    // (with what a basement loses to the ground, and what the floor over a crawl space of its own loses to it)
+    const need = (t) => { if (!(t < tin)) return 0; const L = Loads.shellLoss(sh, tin - t, wind), ct = sh.crawl ? Loads.crawlTerms(sh, tin, t, wind, null, L.flows[sh.crawl.level]) : null; return L.total * (tin - t) + Math.max(0, Loads.groundLoss(sh, tin, t)) + (ct ? ct.loss : 0); };
     const gains = sh.people + sh.equipment + sh.byArea.people + sh.byArea.lights + sh.byArea.plugs;
     let tfree = tin;
     if (gains > 0) { let lo = tin - 60, hi = tin; for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; if (need(m) > gains) lo = m; else hi = m; } tfree = (lo + hi) / 2; }

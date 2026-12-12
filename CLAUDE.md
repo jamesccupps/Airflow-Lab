@@ -368,6 +368,42 @@ known limit. This file is what to keep in mind when changing or publishing it.
   - Page: `basementFields`, `addBasement` in `app.js` (`data-k` `basementadd`, `basementis`, `basementout`,
     `basementfloor`, `tground`); the ground in the plan (`render.js`), the Side view (`cutview.js`) and 3D
     (`buildStoreys` in `view3d.js`). A new window on a basement storey is a low one (`editor.js`). Checks: group L28.
+  - A wall of the basement can have its own height out of the ground: `w.out` (m; `S.BASEMENT.all`: all of it, a
+    walk-out side; kept by `normalize`, not copied to a new storey). **Ask `S.wallOut(B, w)`, `S.wallZf(B, w)` (how
+    deep the floor lies under the ground at that wall) and `S.isWalkout(B, w)`, never `B.zf` for a wall.** With any
+    such wall (`sim.below.varied`) `basementShell` seeds the floor's distances with each wall's `zf / 2`
+    (`S.gridSpread`, `S.floorBelowCell`: the sum across a cell), works the leaks out again by what stands out
+    (`sim.below.tight`, which `rasterize3` and `levelsOf` in `loads.js` read) and keeps `sim.below.gz`, the height of
+    the ground at each cell by its nearest outside wall, for the views (grass in `drawField`, the ground's profile in
+    `cutview.js`, the ground as a surface in `buildStoreys`). With no such wall everything is as it was, to the last
+    bit. In the loads a piece has `zf` and `walkout`; the sun counts on a walk-out piece (report and `shell`), never
+    in the moving air. `rasterize3` has its own floor sum, column by column from its `below` faces (`fc.zf`). Page:
+    the wall's panel (`data-k` `wallwalkout`, `wallout`). Checks: group L29.
+- A crawl space as a space of its own. `scene.crawl = { height, out, wallR, vents }` (`S.setCrawl`, `normalize` keeps
+  it): **ask `S.crawlOf(scene)`** (`height`, `out`, `zb`, `rw`, `vents`, `per`; under a building with a basement `out`
+  follows the basement). The floors that are a crawl space's are the `FLOORS` marked `crawl` (ask `f.crawl`, a typed
+  one too). `shellLosses` leaves those floors out of `botH` and out of `sim.leakAir` (`sim.crawlAir` is the share of
+  the leak air that comes up through them) and calls `S.crawlShell`, which keeps `sim.crawl`: its parts (`uaFloor`,
+  `per`, `uaBuried`, `uaGround`, `vent`, `volume`, `cap`, `rim`: where the views draw vents) and `state`
+  (`{ T, w, last }`), the one object the flat picture and 3D air both move on (`rasterize3` makes `s3.crawl` with
+  `cols`, `g`, `over`).
+  - **The solvers know nothing new**: the cells (columns) over it lose down through the term for the floor between
+    storeys (`dnH` / `dnG`, `dnT`, `dnJ`), which `S.crawlWire` keeps together with `slabHeat`'s own cells (a basement
+    under part of the building). `S.crawlStep(sim)`, called first in `control`, moves the crawl space on to the
+    solver's time from the joules counted (`dnJ`), its walls, the ground (`S.groundNear`), its vents
+    (`S.crawlVentFlow`) and the leak air that went up (`S.leakInflow`), then hands `dnT` its new temperature.
+    `updateLeak` gives `tLeak` and `humLeak` the crawl space's share. `S.crawlBalance(cr, o)` is where it rests (the
+    start state, the report, the year); `S.crawlNow(sim)` its readings. `roomStats` / `roomStats3` put that heat in
+    `floorLoss` (`crawlLoss`), not in `storeyDown`.
+  - Loads: `levelsOf` gives a level `crawl` and `crawlAir`; the report's floor and leaks go by `S.crawlBalance` on each
+    design day (`rep.crawl`); `Loads.shell` has `crawl` (`parts`, `air`, `level`), `shellLoss` returns `flows`, and
+    **`Loads.crawlTerms(sh, tin, tout, wind, tDeep, flow, wOut)`** is its loss as `k (tin - tout) - gain`, which the
+    year adds hour by hour (`year.crawl`: its low, high and the hours at 80% humidity or more) and `Sizing` to the
+    load line. A loss added to the crawl space goes into `crawlStep` and `crawlBalance` both.
+  - `S.groundLevel` is negative with a crawl space of its own (the floor stands above the ground). Page:
+    `crawlFields`, `crawlSim` in `app.js` (`data-k` `crawlown`, `crawlheight`, `crawlout`, `crawlwall`, `crawlvents`,
+    `crawlday`; the reading `rdCrawl`), `drawCrawl` in `cutview.js`, `buildCrawl` in `view3d.js`, the corner label in
+    `drawWind`. Checks: group L30.
 - The start state (`resetState`): rooms at the start temperature, outdoors at the outdoor temperature. The air in an
   open opening with indoor air on every side (a doorway between two rooms) is indoor air too; with every opening shut
   its cells are the shut door and in no room, so they are found again after the layout is put in with its openings as

@@ -127,8 +127,12 @@
     // whose deep end is the year's own average outdoor temperature. In the hour's sum that is Ke more W/K to
     // outdoors and Ke x (ground - outdoors) W coming in.
     const Ke = sh.earth > 0 ? sh.earth : 0;
+    // A crawl space of its own (sh.crawl) comes to rest every hour with that hour's weather (Loads.crawlTerms): the
+    // rooms lose kc W/K more to outdoors through the floor over it, and the ground under it gives a little back.
+    // The deep ground is the year's own average here too.
+    const CR = sh.crawl || null, crawl = { low: Infinity, high: -Infinity, damp: 0, sum: 0, hours: 0 };
     let tDeep = sh.tDeep;
-    if (Ke > 0 && n > 0) { let s = 0, k = 0; for (let i = 0; i < n; i++) if (Number.isFinite(wx.t[i])) { s += wx.t[i]; k++; } if (k) tDeep = s / k; }
+    if ((Ke > 0 || CR) && n > 0) { let s = 0, k = 0; for (let i = 0; i < n; i++) if (Number.isFinite(wx.t[i])) { s += wx.t[i]; k++; } if (k) tDeep = s / k; }
 
     const hour = (i, count) => {
       const tout = wx.t[i], wind = Number.isFinite(wx.wind[i]) ? wx.wind[i] : usualWind;
@@ -140,18 +144,21 @@
       const set = Loads.settings(U, Th, Tc, wx.doy[i], wx.hour[i]), Thi = set.heat, Tci = set.cool;      // (this hour's two temperatures: set back while it is empty)
       const G = (sh.people + by.people) * here + lit + sh.equipment + Loads.shellSun(sh, beam, from, height, spread, wind) + (Ke > 0 ? Ke * (S.groundNear({ tground: tDeep, tout }) - tout) : 0);
       const wOut = Number.isFinite(wx.dew[i]) ? psy.wFromRh(wx.dew[i], 1) : null;
-      const wet = (L) => (wOut == null ? 0 : Math.max(0, AIR.rho * L.leakFlow * (S.leakHumidity(wOut, sh.ground) - wIn) * psy.L_VAP) + Math.max(0, AIR.rho * sh.vent.flow * air * (wOut - wIn) * psy.L_VAP) * (1 - sh.vent.keepMoist)) + (sh.peopleWater + by.water) * here * psy.L_VAP;
+      // (ct: the crawl space this hour; the leak air that comes up through it holds its moisture)
+      const wet = (L, ct) => (wOut == null ? 0 : Math.max(0, AIR.rho * (L.leakFlow * (S.leakHumidity(wOut, sh.ground) - wIn) + (ct ? L.flows[CR.level] * CR.air * (ct.w - wOut) : 0)) * psy.L_VAP) + Math.max(0, AIR.rho * sh.vent.flow * air * (wOut - wIn) * psy.L_VAP) * (1 - sh.vent.keepMoist)) + (sh.peopleWater + by.water) * here * psy.L_VAP;
       // with all it could want
       const airing = mild && !set.back && tout <= Tci - AIRING;      // (nobody opens a window in an empty building)
-      const Li = Loads.shellLoss(sh, Ti - tout, wind, air), ri = hourStep(Ti, tout, Li.total + Ke, G, sh.store, Thi, Tci, Infinity, Infinity, 3600, airing);
+      const Li = Loads.shellLoss(sh, Ti - tout, wind, air), ci = CR ? Loads.crawlTerms(sh, Ti, tout, wind, tDeep, Li.flows[CR.level], wOut == null ? undefined : wOut) : null;
+      const ri = hourStep(Ti, tout, Li.total + Ke + (ci ? ci.k : 0), G + (ci ? ci.gain : 0), sh.store, Thi, Tci, Infinity, Infinity, 3600, airing);
       Ti = ri.T;
       // with what the layout has
-      const La = Loads.shellLoss(sh, Ta - tout, wind, air), moist = wet(La);
+      const La = Loads.shellLoss(sh, Ta - tout, wind, air), ca = CR ? Loads.crawlTerms(sh, Ta, tout, wind, tDeep, La.flows[CR.level], wOut == null ? undefined : wOut) : null, moist = wet(La, ca);
       const most = P.pumps.map((p) => [p.heat ? S.heatPumpMost(p.hp, true, tout) : 0, p.cool ? S.heatPumpMost(p.hp, false, tout) : 0]);
       const capHp = most.reduce((a, m) => a + m[0], 0), capCp = most.reduce((a, m) => a + m[1], 0);
-      const ra = hourStep(Ta, tout, La.total + Ke, G, sh.store, Thi, Tci, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
+      const ra = hourStep(Ta, tout, La.total + Ke + (ca ? ca.k : 0), G + (ca ? ca.gain : 0), sh.store, Thi, Tci, capHp + P.gas + P.electric, Math.max(0, capCp + P.coolers - moist), 3600, airing);
       Ta = ra.T;
       if (!count) return;
+      if (ca) { crawl.hours++; crawl.sum += ca.T; if (ca.T < crawl.low) crawl.low = ca.T; if (ca.T > crawl.high) crawl.high = ca.T; if (wOut != null && ca.rh >= 0.8) crawl.damp++; }
       const qh = ra.heat / 3600, fromPumps = Math.min(qh, capHp), fromGas = Math.min(qh - fromPumps, P.gas), back = qh - fromPumps - fromGas;      // W, over the hour: the heat pumps first, then gas, then electric heat
       const wetOut = moist * ra.onC / 3600, qc = ra.cool / 3600 + wetOut, coolPumps = Math.min(qc, capCp), coolRoom = qc - coolPumps;
       let eh = 0, ec = 0;
@@ -160,7 +167,7 @@
         if (coolPumps > 0 && most[k][1] > 0) ec += S.heatPumpPower(-coolPumps * most[k][1] / capCp, p.hp.size, Tci, tout, p.hp);
       });
       const er = coolRoom > 0 ? coolRoom / S.heatPumpCop(false, Tci, tout) : 0;
-      const needH = ri.heat / 3600, needC = ri.cool / 3600, needWet = wet(Li) * ri.onC / 3600;
+      const needH = ri.heat / 3600, needC = ri.cool / 3600, needWet = wet(Li, ci) * ri.onC / 3600;
       sum.needHeat += needH; sum.needCool += needC; sum.needWet += needWet;
       sum.heat += qh; sum.pumpHeat += fromPumps; sum.gasHeat += fromGas; sum.backHeat += back; sum.elecPumpHeat += eh;
       sum.cool += ra.cool / 3600; sum.wet += wetOut; sum.pumpCool += coolPumps; sum.elecPumpCool += ec; sum.elecRoomCool += er;
@@ -205,7 +212,9 @@
       // year on those hours, and what they cost (not in the heating and cooling sums: their heat is)
       use: { kind: sh.inside.kind, hours: U.hours, occupied: sum.occupied, setBack: sum.setBack, back: U.back && U.hours !== 'always', backHeat: Math.min(Th, U.backHeat), backCool: Math.max(Tc, U.backCool),
         lights: sum.lights * k, costLights: sum.lights * k * price, people: sum.people * k, ventOff },
-      ground: Ke > 0 ? { earth: Ke, deep: tDeep } : null,      // (a basement: W/K to the ground, and the deep ground the year took: its own average)
+      ground: Ke > 0 ? { earth: Ke, deep: tDeep } : null,
+      // (a crawl space of its own over the year: its coldest and warmest hour, its average, and the hours its air is at 80% humidity or more)
+      crawl: CR && crawl.hours ? { low: crawl.low, high: crawl.high, mean: crawl.sum / crawl.hours, damp: crawl.damp, hours: crawl.hours, deep: tDeep } : null,      // (a basement: W/K to the ground, and the deep ground the year took: its own average)
       plant: { pumps: P.pumps.length, sheets: P.sheets, canHeat: P.pumps.some((p) => p.heat) || P.electric > 0 || P.gas > 0, gas: P.gas, canCool: P.pumps.some((p) => p.cool) || P.coolers > 0, electric: P.electric, coolers: P.coolers, wood: P.wood },
     };
   }
