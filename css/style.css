@@ -192,6 +192,14 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .field select { padding: 0 4px; }
 .field.wide { grid-template-columns: minmax(0, 1fr) 162px; }
 .hintline { color: var(--dim); line-height: 1.45; margin: 0 0 10px; }
+/* Simple and Advanced: what Simple leaves out carries `adv`; `simple-only` is said only in Simple */
+body.simple .adv { display: none !important; }
+body:not(.simple) .simple-only { display: none !important; }
+#levelSeg { margin-bottom: 8px; }
+#levelSeg button { flex: 1; }
+#levelText { font-size: 12px; margin-bottom: 8px; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+.linkish:hover { color: #fff; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .actions .btn { height: 26px; padding: 0 9px; font-size: 12px; }
 .btn.danger:hover { border-color: var(--danger); color: var(--danger); }

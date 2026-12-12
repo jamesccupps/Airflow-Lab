@@ -16,6 +16,11 @@ The picture is a live simulation in real units, not an animation. It runs
 entirely in the browser: no install, no account, no build step, and nothing you
 draw is sent anywhere.
 
+It opens in **Simple**: the tools to draw rooms and put in heaters, coolers and
+fans, and the weather. The switch at the top right turns on **Advanced**, with
+everything below: storeys, roofs, ducts, constructions, the loads report. A
+layout is the same in both.
+
 ![A house under snow in 3D: warm rooms, the air in the attic, snow and ice on the roof](docs/house-3d.png)
 
 | The air through a room | Ducts sized and balanced |

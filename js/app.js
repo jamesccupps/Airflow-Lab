@@ -25,6 +25,7 @@
     folded: {},                 // groups of the list of things on the left that are folded shut
     wallsFade: true,            // in the 3D view, walls between the eye and the rooms turn to glass when seen from the side
     gpu3: true,                 // run 3D air on the graphics card when the browser can
+    level: 'advanced',          // how much of the page is shown: 'simple' (the basics) or 'advanced' (everything)
   };
   const undoStack = [], redoStack = [];
   let lastCommitted = '';
@@ -350,7 +351,7 @@
   function autosave() { try { localStorage.setItem(STORE_KEY, lastCommitted); } catch (e) { /* storage may be off */ } }
   function savePrefs() {
     try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow, folded: state.folded, sheet: reportOpt.sheet }));
+      localStorage.setItem(PREF_KEY, JSON.stringify({ units: state.units, layer: state.layer, particles: state.particles, labels: state.labels, dims: state.dims, chartQ: state.chartQ, dockOpen: state.dockOpen, view3d: state.view3d, roofShow: state.roofShow, gpu3: state.gpu3, shadows: state.shadows, cloud: state.cloud, wallsFade: state.wallsFade, ceiling: state.ceilingShow, folded: state.folded, sheet: reportOpt.sheet, level: state.level }));
     } catch (e) { /* ignore */ }
   }
   // Call after any finished change to the layout.
@@ -1428,7 +1429,71 @@
     if (state.sel.type === 'device' && o.kind === 'ahu') { const sy = unitSys(o); return 'ahu|' + (sy ? 'ducted|' + (sy.sup.ducted ? 'S' : '') + (ductNet().warnings.length) : ''); }
     return '';
   }
-  function renderSel() {
+  // ---- Simple and Advanced: how much of the page is shown ----
+  // Simple keeps to the basics. Everything else carries the class `adv`, which the style sheet hides while the page's
+  // body has the class `simple`. Nothing in a layout changes with it, and a setting keeps working while it is hidden.
+  const SIMPLE_TOOLS = new Set(['select', 'wall', 'room', 'window', 'door', 'gap', 'erase', 'measure',
+    'radiator', 'spaceheater', 'baseboard', 'stove', 'fireplace', 'heatpump', 'windowac', 'cooler',
+    'ceilfan', 'fan', 'windowfan', 'bathfan', 'hood', 'shower', 'humid', 'dehum',
+    'person', 'range', 'fridge', 'tv', 'computer', 'light', 'smoke', 'sensor']);
+  const keepOf = (exact, starts) => (label) => exact.has(label) || starts.some((s) => label.startsWith(s));
+  // the settings Simple shows, by their label: of a thing that is picked or about to be made, and under Conditions
+  const KEEP_SEL = keepOf(new Set(['Switched on', 'Open', 'Name', 'Mode', 'Run on a thermostat', 'Hold room at', 'Hold humidity at', 'Air speed', 'Airflow', 'Smoke', 'Moisture given off',
+    'Made of', 'Built from', 'Glass', 'Width', 'Length', 'Points toward', 'Inside, across', 'Inside, down the page']), ['Heat output', 'Cooling', 'Capacity']);
+  const KEEP_ENV = keepOf(new Set(['Air moves', 'Air leaks', 'Outdoor temperature', 'Outdoor humidity', 'Rooms start at', 'Wind', 'Wind from', 'Sun', 'Sun at noon', 'Sun from the', 'Sun across the sky',
+    'Ceiling height', 'Ceiling height of this storey', 'Room depth']), []);
+  // readings of a room that Simple leaves out
+  const LIVE_ADV = new Set(['Dew point', 'Air leaks', 'Fresh air supplied', 'Air pulled out', 'Through the cracks', 'Pressure', 'Air changes per hour', 'Supply per square foot', 'Supply per m²']);
+  // Mark what a panel holds as basic or advanced. A line of explanation goes with the setting above it. rest: whether
+  // a block that is not a setting (readings, buttons) is basic. more: what to say where something was left out.
+  function tagLevel(body, keep, rest, more) {
+    let prev = true, hid = 0;
+    for (const n of Array.from(body.children)) {
+      if (n.classList.contains('simple-only')) continue;
+      const hint = n.matches('p.hintline');
+      let basic = prev;
+      if (!hint) {
+        if (n.matches('.field, label.check')) { const lab = n.querySelector(n.matches('label.check') ? 'span' : 'label'); basic = keep(lab ? lab.textContent : ''); }
+        else basic = rest && !n.matches('.layers, .sheet, .sheet-add');
+        prev = basic;
+        if (basic && n.matches('.live')) {
+          for (const dt of n.querySelectorAll('dt')) {
+            if (!LIVE_ADV.has(dt.textContent)) continue;
+            dt.classList.add('adv'); if (dt.nextElementSibling) dt.nextElementSibling.classList.add('adv');
+            prev = false; hid++;
+          }
+        }
+        if (!basic) hid++;
+      }
+      n.classList.toggle('adv', !basic);
+    }
+    if (hid) {
+      const p = el('p', 'hintline simple-only'), b = el('button', 'linkish', 'Advanced'); b.type = 'button';
+      b.addEventListener('click', () => setLevel('advanced'));
+      p.append(more + ' ', b, '.'); body.append(p);
+    }
+  }
+  // The examples Simple lists: the ones that need only what Simple shows. The rest are listed in Advanced.
+  const SIMPLE_EXAMPLES = new Set(['radiator', 'heatpump', 'sunnyday', 'kitchen', 'home', 'breeze', 'empty-plan']);
+  function fillExamples() {
+    const sel = $('examples'), simple = state.level === 'simple';
+    sel.textContent = '';
+    { const o = el('option', null, 'Examples…'); o.value = ''; sel.append(o); }
+    for (const ex of S.EXAMPLES) { if (ex.hidden || (simple && !SIMPLE_EXAMPLES.has(ex.id))) continue; const o = el('option', null, ex.label); o.value = ex.id; sel.append(o); }
+    if (simple) { const o = el('option', null, 'More examples are in Advanced'); o.value = ''; o.disabled = true; sel.append(o); }
+    sel.value = '';
+  }
+  function setLevel(v) {
+    state.level = v === 'simple' ? 'simple' : 'advanced';
+    document.body.classList.toggle('simple', state.level === 'simple');
+    setSeg($('levelSeg'), 'level', state.level);
+    if (state.level === 'simple' && !SIMPLE_TOOLS.has(state.tool)) setTool('select');
+    fillExamples(); savePrefs(); refreshTop();
+  }
+  function renderSel() { renderSel0(); tagLevel($('selBody'), KEEP_SEL, true, 'More settings for this are in'); }
+  function renderToolOpts() { renderToolOpts0(); tagLevel($('toolOptsBody'), KEEP_SEL, true, 'More settings for this are in'); }
+  function renderEnv() { renderEnv0(); tagLevel($('envBody'), KEEP_ENV, false, 'The roof, what is under the floor, storeys, weather through the day and more are in'); }
+  function renderSel0() {
     const body = $('selBody'), title = $('selTitle'), obj = getSelected(), sc = state.scene, sim = state.sim;
     body.textContent = ''; liveSel = null; selShown = selSignature();
     if (state.multi) {
@@ -1956,7 +2021,7 @@
     body.append(el('p', 'hintline', u || shgc ? 'Typed from the label. ' + g.label + ' is usually U-factor ' + fmt.uvalue(uUsual).replace(/^U-/, '') + ' and solar heat gain ' + g.sun.toFixed(2) + ': type those to go back.'
       : 'The two figures on a window\'s label: how fast it passes heat' + (us() ? ' (BTU/h for each sq ft and °F)' : '') + ', and the share of the sun on it that comes indoors. The kind of glass gives the usual ones; the label\'s can be typed over them.'));
   }
-  function renderToolOpts() {
+  function renderToolOpts0() {
     const box = $('toolOpts'), body = $('toolOptsBody'), t = state.tool, o = state.toolOpts;
     body.textContent = '';
     if (t === 'wall' || t === 'room') {
@@ -2015,7 +2080,7 @@
     } else box.hidden = true;
   }
 
-  function renderEnv() {
+  function renderEnv0() {
     const body = $('envBody'), sc = state.scene, env = sc.env, section = sc.mode === 'section';
     body.textContent = '';
     if (!section) {
@@ -2222,6 +2287,7 @@
     for (const [cap, ids] of THINGS) {
       const head = el('button', 'cap fold', cap); head.type = 'button'; head.dataset.group = cap;
       head.setAttribute('aria-expanded', state.folded[cap] ? 'false' : 'true');
+      if (!ids.some((id) => SIMPLE_TOOLS.has(id))) head.classList.add('adv');
       nav.append(head);
       for (const id of ids) {
         const def = S.DEVICES[id], b = el('button', 'item'); b.type = 'button'; b.dataset.tool = id; b.dataset.group = cap;
@@ -2229,6 +2295,7 @@
         b.innerHTML = '<svg viewBox="0 0 24 24">' + (ICON[id] || ICON.appliance) + '</svg>';
         b.append(el('span', null, TOOL_ITEMS[id] ? TOOL_ITEMS[id][0] : def.short || def.label));
         b.hidden = !!state.folded[cap];
+        if (!SIMPLE_TOOLS.has(id)) b.classList.add('adv');
         nav.append(b);
       }
     }
@@ -2439,7 +2506,7 @@
     {
       // the storey shown (floor plans): the storeys from the top down
       const sc = state.scene, box = $('storeyBox'), sel = $('storeySel'), n = S.storeyCount(sc), now = S.storeyNow(sc);
-      box.hidden = sc.mode !== 'plan';
+      box.hidden = sc.mode !== 'plan' || (state.level === 'simple' && n < 2);      // (Simple: only a building that has storeys shows which one)
       const want = Array.from({ length: n }, (_, i) => n - 1 - i).map((k) => k + ':' + (n > 1 ? S.storeyName(sc, k) : 'One storey')).join('|');
       if (sel.dataset.list !== want) {
         sel.dataset.list = want; sel.textContent = '';
@@ -2447,6 +2514,18 @@
       }
       sel.value = String(now); sel.disabled = n < 2;
       $('btnStorey').disabled = n >= S.STOREYS_MOST;
+    }
+    {
+      // under the Simple / Advanced switch: what each shows, and what this layout has that Simple does not show
+      const sc = state.scene, has = [];
+      if (S.storeyCount(sc) > 1) has.push('more than one storey');
+      if (sc.mode === 'plan' && sc.roof && sc.roof.kind !== 'none') has.push('a roof');
+      if ((sc.ducts || []).length) has.push('ducts');
+      const one = has.length === 1 && has[0] !== 'ducts';
+      const text = state.level !== 'simple' ? 'Everything is shown. Simple keeps to the basics.'
+        : 'The basics: rooms, heating, cooling, fans and the weather. Advanced adds storeys, a roof, ducts, the loads report and more.'
+          + (has.length ? ' This layout has ' + (has.length > 1 ? has.slice(0, -1).join(', ') + ' and ' + has[has.length - 1] : has[0]) + ': switch to Advanced to change ' + (one ? 'it' : 'them') + '.' : '');
+      if ($('levelText').textContent !== text) $('levelText').textContent = text;
     }
   }
   function refreshNote() {
@@ -2481,7 +2560,8 @@
     ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Water held by furnishings', 'rdHeld'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
-  for (const [label, id] of READ_ROWS) { const dt = el('dt', null, label), dd = el('dd', null, '–'); readEl[id] = dd; readEl[id + 'L'] = dt; $('readings').append(dt, dd); }
+  const READ_ADV = ['rdFresh', 'rdHeld', 'rdMax', 'rdSolver'];      // readings Simple leaves out
+  for (const [label, id] of READ_ROWS) { const dt = el('dt', null, label), dd = el('dd', null, '–'); readEl[id] = dd; readEl[id + 'L'] = dt; if (READ_ADV.includes(id)) { dt.classList.add('adv'); dd.classList.add('adv'); } $('readings').append(dt, dd); }
   const setRead = (id, text) => { if (readEl[id].textContent !== text) readEl[id].textContent = text; };
   function updateTotals() {
     const sim = state.sim, sc = state.scene;
@@ -3849,8 +3929,7 @@
   $('loads').addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault(); });
   $('loads').addEventListener('drop', (e) => { const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (!f) return; e.preventDefault(); designFromFile(f); });
   const exSel = $('examples');
-  { const o = el('option', null, 'Examples…'); o.value = ''; exSel.append(o); }
-  for (const ex of S.EXAMPLES) { if (ex.hidden) continue; const o = el('option', null, ex.label); o.value = ex.id; exSel.append(o); }
+  fillExamples();      // (filled again below once it is known whether the page is in Simple or Advanced)
   exSel.addEventListener('change', () => {
     const ex = S.EXAMPLES.find((x) => x.id === exSel.value);
     exSel.value = '';
@@ -3947,6 +4026,18 @@
     if (typeof p.sheet === 'string' && /^(auto|[a-z0-9]+-(up|side))$/.test(p.sheet)) reportOpt.sheet = p.sheet;
     // (the 3D view always starts off: it is switched on with its button)
   } catch (e) { /* ignore */ }
+  {
+    // Simple or Advanced: as chosen last. A first visit starts in Simple; someone who has used the page before it had
+    // the switch stays where everything is.
+    let lv = null, seen = false;
+    try { lv = JSON.parse(localStorage.getItem(PREF_KEY) || '{}').level; seen = localStorage.getItem(GUIDE_KEY) === '1'; } catch (e) { /* ignore */ }
+    state.level = lv === 'simple' || lv === 'advanced' ? lv : seen ? 'advanced' : 'simple';
+    document.body.classList.toggle('simple', state.level === 'simple');
+    setSeg($('levelSeg'), 'level', state.level);
+    fillExamples();
+    if (lv !== state.level) savePrefs();
+  }
+  $('levelSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setLevel(b.dataset.level); });
   $('chkParticles').checked = state.particles;
   $('chkShadows').checked = state.shadows;
   $('chkShadows').addEventListener('change', (e) => { state.shadows = e.target.checked; savePrefs(); });
