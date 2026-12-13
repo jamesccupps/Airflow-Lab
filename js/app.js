@@ -2535,6 +2535,20 @@
           + (has.length ? ' This layout has ' + (has.length > 1 ? has.slice(0, -1).join(', ') + ' and ' + has[has.length - 1] : has[0]) + ': switch to Advanced to change ' + (one ? 'it' : 'them') + '.' : '');
       if ($('levelText').textContent !== text) $('levelText').textContent = text;
     }
+    fitTop();
+  }
+  // The top bar holds more in Advanced than in Simple, and a storey's name can be long: it is made tighter a step at
+  // a time (the classes t1 to t5, in the style sheet) until nothing in it is cut off. Worked out again only when what
+  // it holds or its width has changed.
+  const TIGHT = ['t1', 't2', 't3', 't4', 't5'];
+  let topKey = '';
+  function fitTop() {
+    const t = $('topbar');
+    const key = [t.clientWidth, state.level, $('storeySel').dataset.list || '', $('storeyBox').hidden, $('clock').textContent.length + $('rate').textContent.length].join('|');
+    if (key === topKey) return;
+    topKey = key;
+    t.classList.remove(...TIGHT);
+    for (const c of TIGHT) { if (t.scrollWidth <= t.clientWidth) break; t.classList.add(c); }
   }
   function refreshNote() {
     const sc = state.scene, show = !!sc.note && !state.noteHidden;
@@ -3540,6 +3554,7 @@
     lastReadout = now;
     $('clock').textContent = fmt.time(sim.time);
     $('rate').textContent = state.playing ? (rateEma < 10 ? rateEma.toFixed(1) : commas(rateEma)) + '×' : 'paused';
+    fitTop();      // (a clock that has grown by a digit can need the room)
     const avg = roomAverage(sim);
     readEl.rdAvgL.textContent = avg.enclosed ? 'Room air, average' : 'All air, average';
     setRead('rdAvg', fmt.temp(avg.value));
@@ -4112,5 +4127,6 @@
   let seenGuide = false;
   try { seenGuide = localStorage.getItem(GUIDE_KEY) === '1'; } catch (e) { /* ignore */ }
   if (!seenGuide) showGuide(true);
+  new ResizeObserver(fitTop).observe($('topbar'));
   requestAnimationFrame((t) => { lastFrame = t; nextFrame = requestAnimationFrame(frame); });
 })();

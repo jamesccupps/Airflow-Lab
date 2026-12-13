@@ -38,6 +38,8 @@ const SHOTS = [
     run: `shot.example('shop'); await shot.until(1800); await shot.settle(5); shot.pick('ahu');` },
   { name: 'loads-report', what: 'The Loads window: what each room of the ducted house loses and gains on the design days',
     run: `shot.example('ducted'); await shot.until(1800); shot.click('#btnLoads'); await shot.wait(1500); document.querySelector('#loadsBody h2').scrollIntoView({ block: 'start' }); await shot.wait(300);` },
+  { name: 'simple', what: 'The page as a first visit sees it, in Simple: a short list of tools, a room with a heater, the weather',
+    run: `shot.click('#levelSeg [data-level="simple"]'); shot.example('radiator'); await shot.until(1500, '30'); shot.view('plan'); shot.chart(false); await shot.settle(4);` },
   { name: 'report-print', what: 'The report to print: the shop drawn to scale on a sheet, with its equipment tags',
     run: `shot.example('shop'); await shot.until(600); shot.click('#btnLoads'); await shot.wait(1200); shot.click('#loadsPrint'); await shot.wait(1800);` },
 ];

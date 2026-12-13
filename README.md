@@ -16,14 +16,6 @@ The picture is a live simulation in real units, not an animation. It runs
 entirely in the browser: no install, no account, no build step, and nothing you
 draw is sent anywhere.
 
-It opens in **Simple**, for trying it out: five tools to draw a room, nine
-things to put in it (a radiator, a heat pump, a fan, a person, smoke, a
-sensor), three colours to look at and four weather settings. The switch at the
-top right turns on **Advanced**, with everything below: storeys, roofs, ducts,
-constructions, the loads report. A layout is the same in both. The **Guide**
-is a list of short topics, five of them in Simple, beginning with five things
-to try.
-
 ![A house under snow in 3D: warm rooms, the air in the attic, snow and ice on the roof](docs/house-3d.png)
 
 | The air through a room | Ducts sized and balanced |
@@ -35,6 +27,16 @@ to try.
 ![A small home in 3D: a range under its hood, a refrigerator, a bathroom with a shower and a bath fan in the ceiling, a radiator under the window, a ceiling fan](docs/home-3d.png)
 
 ![A real one-bedroom apartment on a cold night, in 3D: one heat pump head in the kitchen, the living room two openings away the coldest room, as its real sensors showed](docs/apartment-3d.png)
+
+It opens in **Simple**, for trying it out: five tools to draw a room, nine
+things to put in it (a radiator, a heat pump, a fan, a person, smoke, a
+sensor), three colours to look at and four weather settings. The switch at the
+top right turns on **Advanced**, with everything below: storeys, roofs, ducts,
+constructions, the loads report. A layout is the same in both. The **Guide**
+is a list of short topics, five of them in Simple, beginning with five things
+to try.
+
+![The page as it opens, in Simple: a short list of tools on the left, a room with a heater under a cold window, three colours to look at and the weather on the right](docs/simple.png)
 
 ## What you can do
 

@@ -105,6 +105,10 @@ known limit. This file is what to keep in mind when changing or publishing it.
   or two**: a new feature gets a point in the topic it belongs to, or a new topic, never a long paragraph. The first
   topic's five things to try go with the first example: change them together. Text that names the panel says
   Weather in Simple and Conditions in Advanced (two spans, `simple-only` and `adv`).
+- The top bar fits itself: `fitTop` (called from `refreshTop`, from the clock's update and when the bar's width
+  changes) adds the classes `t1` to `t5` to `#topbar` one at a time until nothing is cut off; each class is a step
+  in the style sheet. **A new button in the top bar needs no breakpoint, but check the bar at 1,366 and 1,100 px in
+  Advanced** (a two-storey layout has the longest bar). There are no width media queries for it any more.
 - Picking: `state.sel` is the one thing picked (or a room, or the roof); with two or more, `state.multi` lists them all
   and `state.sel` is the last. Use `app.picked()` and `app.isPicked(type, id)` for anything that should work on
   several; `select()` ends a pick of several. Copy and paste are `grab` / `dropCopy` in `app.js`; a new kind of
