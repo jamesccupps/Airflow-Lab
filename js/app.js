@@ -1432,18 +1432,19 @@
   // ---- Simple and Advanced: how much of the page is shown ----
   // Simple keeps to the basics. Everything else carries the class `adv`, which the style sheet hides while the page's
   // body has the class `simple`. Nothing in a layout changes with it, and a setting keeps working while it is hidden.
-  const SIMPLE_TOOLS = new Set(['select', 'wall', 'room', 'window', 'door', 'gap', 'erase', 'measure',
-    'radiator', 'spaceheater', 'baseboard', 'stove', 'fireplace', 'heatpump', 'windowac', 'cooler',
-    'ceilfan', 'fan', 'windowfan', 'bathfan', 'hood', 'shower', 'humid', 'dehum',
-    'person', 'range', 'fridge', 'tv', 'computer', 'light', 'smoke', 'sensor']);
+  // (kept short on purpose: Simple is for trying the page out. A thing a layout has and Simple does not list can still
+  // be clicked, switched and moved.)
+  const SIMPLE_TOOLS = new Set(['select', 'wall', 'room', 'window', 'door', 'erase',
+    'radiator', 'spaceheater', 'heatpump', 'windowac', 'ceilfan', 'fan', 'person', 'smoke', 'sensor']);
+  // the colours and the chart readings Simple offers
+  const SIMPLE_LAYERS = ['temp', 'speed', 'smoke'];
   const keepOf = (exact, starts) => (label) => exact.has(label) || starts.some((s) => label.startsWith(s));
   // the settings Simple shows, by their label: of a thing that is picked or about to be made, and under Conditions
-  const KEEP_SEL = keepOf(new Set(['Switched on', 'Open', 'Name', 'Mode', 'Run on a thermostat', 'Hold room at', 'Hold humidity at', 'Air speed', 'Airflow', 'Smoke', 'Moisture given off',
-    'Made of', 'Built from', 'Glass', 'Width', 'Length', 'Points toward', 'Inside, across', 'Inside, down the page']), ['Heat output', 'Cooling', 'Capacity']);
-  const KEEP_ENV = keepOf(new Set(['Air moves', 'Air leaks', 'Outdoor temperature', 'Outdoor humidity', 'Rooms start at', 'Wind', 'Wind from', 'Sun', 'Sun at noon', 'Sun from the', 'Sun across the sky',
-    'Ceiling height', 'Ceiling height of this storey', 'Room depth']), []);
-  // readings of a room that Simple leaves out
-  const LIVE_ADV = new Set(['Dew point', 'Air leaks', 'Fresh air supplied', 'Air pulled out', 'Through the cracks', 'Pressure', 'Air changes per hour', 'Supply per square foot', 'Supply per m²']);
+  const KEEP_SEL = keepOf(new Set(['Switched on', 'Open', 'Mode', 'Run on a thermostat', 'Hold room at', 'Air speed', 'Airflow', 'Smoke', 'Built from', 'Glass']), ['Heat output', 'Cooling', 'Capacity']);
+  const KEEP_ENV = keepOf(new Set(['Outdoor temperature', 'Rooms start at', 'Wind', 'Sun', 'Sun at noon']), []);
+  // readings of a room or a thing that Simple leaves out
+  const LIVE_ADV = new Set(['Humidity', 'Dew point', 'CO₂', 'Through the ceiling', 'Through the floor', 'To the storey above', 'To the storey below', 'Air leaks', 'Fresh air supplied', 'Air pulled out', 'Through the cracks',
+    'Pressure', 'Air changes per hour', 'Supply per square foot', 'Supply per m²', 'Working against', 'Room it senses']);
   // Mark what a panel holds as basic or advanced. A line of explanation goes with the setting above it. rest: whether
   // a block that is not a setting (readings, buttons) is basic. more: what to say where something was left out.
   function tagLevel(body, keep, rest, more) {
@@ -1474,7 +1475,7 @@
     }
   }
   // The examples Simple lists: the ones that need only what Simple shows. The rest are listed in Advanced.
-  const SIMPLE_EXAMPLES = new Set(['radiator', 'heatpump', 'sunnyday', 'kitchen', 'home', 'breeze', 'empty-plan']);
+  const SIMPLE_EXAMPLES = new Set(['radiator', 'heatpump', 'sunnyday', 'kitchen', 'breeze', 'empty-plan']);
   function fillExamples() {
     const sel = $('examples'), simple = state.level === 'simple';
     sel.textContent = '';
@@ -1487,12 +1488,18 @@
     state.level = v === 'simple' ? 'simple' : 'advanced';
     document.body.classList.toggle('simple', state.level === 'simple');
     setSeg($('levelSeg'), 'level', state.level);
-    if (state.level === 'simple' && !SIMPLE_TOOLS.has(state.tool)) setTool('select');
+    if (state.level === 'simple') {
+      if (!SIMPLE_TOOLS.has(state.tool)) setTool('select');
+      // what is shown must be something Simple has a button for
+      if (!SIMPLE_LAYERS.includes(state.layer)) setLayer('temp');
+      if (!SIMPLE_LAYERS.includes(state.chartQ)) setChartQ('temp');
+    }
     fillExamples(); savePrefs(); refreshTop();
+    if (!$('guide').hidden) showTopic(guide.topic);
   }
   function renderSel() { renderSel0(); tagLevel($('selBody'), KEEP_SEL, true, 'More settings for this are in'); }
   function renderToolOpts() { renderToolOpts0(); tagLevel($('toolOptsBody'), KEEP_SEL, true, 'More settings for this are in'); }
-  function renderEnv() { renderEnv0(); tagLevel($('envBody'), KEEP_ENV, false, 'The roof, what is under the floor, storeys, weather through the day and more are in'); }
+  function renderEnv() { renderEnv0(); tagLevel($('envBody'), KEEP_ENV, false, 'Air leaks, the roof, what is under the floor and much more are in'); }
   function renderSel0() {
     const body = $('selBody'), title = $('selTitle'), obj = getSelected(), sc = state.scene, sim = state.sim;
     body.textContent = ''; liveSel = null; selShown = selSignature();
@@ -2284,10 +2291,11 @@
   const TOOL_ITEMS = { duct: ['Duct', DUCT_TIP], dock: ['Dock door', 'Dock door|A wide insulated door that rolls up, 9 ft by 10 ft to begin with, for a loading dock. Click a wall, or drag along it to size it. Double-click one later to open or close it.'] };
   function buildPalette() {
     const nav = $('tools');
+    // (Simple: one short list under one heading; the groups and their headings are for Advanced)
+    nav.append(el('div', 'cap simple-only', 'Put in the room'));
     for (const [cap, ids] of THINGS) {
-      const head = el('button', 'cap fold', cap); head.type = 'button'; head.dataset.group = cap;
+      const head = el('button', 'cap fold adv', cap); head.type = 'button'; head.dataset.group = cap;
       head.setAttribute('aria-expanded', state.folded[cap] ? 'false' : 'true');
-      if (!ids.some((id) => SIMPLE_TOOLS.has(id))) head.classList.add('adv');
       nav.append(head);
       for (const id of ids) {
         const def = S.DEVICES[id], b = el('button', 'item'); b.type = 'button'; b.dataset.tool = id; b.dataset.group = cap;
@@ -2487,7 +2495,7 @@
     renderer.clearTrails();
     savePrefs(); updateReadouts(true);
   }
-  function cycleLayer() { setLayer(LAYERS[(LAYERS.indexOf(state.layer) + 1) % LAYERS.length]); }
+  function cycleLayer() { const list = state.level === 'simple' ? SIMPLE_LAYERS : LAYERS; setLayer(list[(list.indexOf(state.layer) + 1) % list.length]); }
   function refreshRangeInputs() {
     const k = CONV.temp(), lo = $('rangeLo'), hi = $('rangeHi');
     $('chkAuto').checked = state.range.auto;
@@ -2523,7 +2531,7 @@
       if ((sc.ducts || []).length) has.push('ducts');
       const one = has.length === 1 && has[0] !== 'ducts';
       const text = state.level !== 'simple' ? 'Everything is shown. Simple keeps to the basics.'
-        : 'The basics: rooms, heating, cooling, fans and the weather. Advanced adds storeys, a roof, ducts, the loads report and more.'
+        : 'Just the basics, to try it out. Advanced shows everything: a roof, ducts, storeys, the loads report.'
           + (has.length ? ' This layout has ' + (has.length > 1 ? has.slice(0, -1).join(', ') + ' and ' + has[has.length - 1] : has[0]) + ': switch to Advanced to change ' + (one ? 'it' : 'them') + '.' : '');
       if ($('levelText').textContent !== text) $('levelText').textContent = text;
     }
@@ -2560,7 +2568,7 @@
     ['Sun on the building', 'rdSun'], ['Fresh air supplied', 'rdFresh'], ['Water on cold surfaces', 'rdWet'], ['Water held by furnishings', 'rdHeld'], ['Snow on the roof', 'rdSnow'], ['Ice on the roof', 'rdIce'], ['Meltwater', 'rdMelt'], ['Electricity, about', 'rdElec'], ['Used since Restart', 'rdKwh'], ['Fastest air', 'rdMax'], ['Time per step', 'rdSolver'],
   ];
   const readEl = {};
-  const READ_ADV = ['rdFresh', 'rdHeld', 'rdMax', 'rdSolver'];      // readings Simple leaves out
+  const READ_ADV = ['rdRooms', 'rdCeil', 'rdFloor', 'rdStorey', 'rdLeak', 'rdAttic', 'rdCrawl', 'rdSun', 'rdFresh', 'rdWet', 'rdHeld', 'rdSnow', 'rdIce', 'rdMelt', 'rdKwh', 'rdMax', 'rdSolver'];      // readings Simple leaves out
   for (const [label, id] of READ_ROWS) { const dt = el('dt', null, label), dd = el('dd', null, '–'); readEl[id] = dd; readEl[id + 'L'] = dt; if (READ_ADV.includes(id)) { dt.classList.add('adv'); dd.classList.add('adv'); } $('readings').append(dt, dd); }
   const setRead = (id, text) => { if (readEl[id].textContent !== text) readEl[id].textContent = text; };
   function updateTotals() {
@@ -3499,10 +3507,29 @@
     if (show) { renderLoads(); $('loads').querySelector('.loads-card').scrollTop = 0; $('loadsClose').focus({ preventScroll: true }); }
   }
 
+  // The Guide: a list of topics on the left, one topic shown at a time. The topics are sections in index.html; the
+  // ones for Advanced carry `adv`, so Simple has a short guide. It opens where it was left.
+  const guide = { topic: 'start' };
+  const guideTopics = () => Array.from($('guidePages').children).filter((s) => state.level !== 'simple' || !s.classList.contains('adv'));
+  function showTopic(id) {
+    const list = guideTopics(), now = list.find((s) => s.dataset.topic === id) || list[0], i = list.indexOf(now), next = list[i + 1];
+    guide.topic = now.dataset.topic;
+    for (const s of $('guidePages').children) s.hidden = s !== now;
+    for (const b of $('guideNav').querySelectorAll('button[data-topic]')) {
+      const on = b.dataset.topic === guide.topic;
+      b.classList.toggle('on', on);
+      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    }
+    $('guidePrev').disabled = i === 0;
+    $('guideNext').hidden = !next;
+    if (next) $('guideNext').textContent = 'Next: ' + next.dataset.title;
+    $('guideMore').textContent = ($('guidePages').children.length - list.length) + ' more topics in Advanced';
+    $('guidePages').scrollTop = 0;
+  }
+  function stepTopic(by) { const list = guideTopics(), i = list.findIndex((s) => s.dataset.topic === guide.topic) + by; if (list[i]) showTopic(list[i].dataset.topic); }
   function showGuide(show) {
     $('guide').hidden = !show;
-    // (on a short window the guide scrolls: start it at the top, not at the button that takes the focus)
-    if (show) { $('guideClose').focus({ preventScroll: true }); $('guide').querySelector('.guide-card').scrollTop = 0; }
+    if (show) { showTopic(guide.topic); $('guideClose').focus({ preventScroll: true }); }
     else { try { localStorage.setItem(GUIDE_KEY, '1'); } catch (e) { /* ignore */ } }
   }
 
@@ -3985,12 +4012,30 @@
     e.stopImmediatePropagation();
     if (e.key === 'Escape') { e.preventDefault(); showLoads(false); }
   }, true);
-  // while the guide is open, Esc and Enter close it and nothing reaches the editor
+  // while the guide is open nothing reaches the editor: Esc closes it (Enter too, unless a button of the guide has
+  // the keyboard, which it then presses), and the arrow keys go from topic to topic
   window.addEventListener('keydown', (e) => {
     if ($('guide').hidden) return;
     e.stopImmediatePropagation();
-    if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showGuide(false); }
+    const onButton = e.target && e.target.closest && e.target.closest('#guide button, #guide a');
+    if (e.key === 'Escape' || ((e.key === 'Enter' || e.key === ' ') && !onButton)) { e.preventDefault(); showGuide(false); }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); stepTopic(1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); stepTopic(-1); }
   }, true);
+  {
+    // the guide's list of topics, from its sections
+    const nav = $('guideNav');
+    for (const s of $('guidePages').children) {
+      const b = el('button', s.classList.contains('adv') ? 'adv' : null, s.dataset.title); b.type = 'button'; b.dataset.topic = s.dataset.topic;
+      nav.append(b);
+    }
+    const more = el('button', 'simple-only more'); more.type = 'button'; more.id = 'guideMore';
+    more.addEventListener('click', () => { setLevel('advanced'); const first = $('guidePages').querySelector('section.adv'); if (first) showTopic(first.dataset.topic); });      // (on to the first of the topics that were not listed)
+    nav.append(more);
+    nav.addEventListener('click', (e) => { const b = e.target.closest('button[data-topic]'); if (b) showTopic(b.dataset.topic); });
+    $('guidePrev').addEventListener('click', () => stepTopic(-1));
+    $('guideNext').addEventListener('click', () => stepTopic(1));
+  }
   {
     // colour key in the guide, straight from the definitions so it cannot drift
     const key = $('guideKey');
@@ -4034,6 +4079,10 @@
     state.level = lv === 'simple' || lv === 'advanced' ? lv : seen ? 'advanced' : 'simple';
     document.body.classList.toggle('simple', state.level === 'simple');
     setSeg($('levelSeg'), 'level', state.level);
+    if (state.level === 'simple') {
+      if (!SIMPLE_LAYERS.includes(state.layer)) state.layer = 'temp';
+      if (!SIMPLE_LAYERS.includes(state.chartQ)) state.chartQ = 'temp';
+    }
     fillExamples();
     if (lv !== state.level) savePrefs();
   }

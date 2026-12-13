@@ -30,7 +30,7 @@
       <button id="btnPlay" class="btn play" data-tip="Play or pause|Space"><svg viewBox="0 0 24 24" id="icoPlay"><path d="M7 4l13 8-13 8z"/></svg><svg viewBox="0 0 24 24" id="icoPause"><path d="M7 4h4v16H7zM14 4h4v16h-4z"/></svg><span id="playText">Pause</span></button>
       <button id="btnReset" class="btn" data-tip="Restart|Puts the air back to its start state: rooms at the start temperature, everything at rest.">Restart</button>
       <div class="seg" id="speedSeg" data-tip="Speed|How fast time runs. Max goes as fast as this computer can.">
-        <button data-speed="1">1×</button><button data-speed="2">2×</button><button data-speed="5">5×</button><button data-speed="30">Max</button><button data-speed="ff" data-tip="Fast-forward|Covers hours in seconds: the air runs for a moment, then heat and moisture jump ahead with that air flow held. Fine detail in the air is lost; the heat and water balance is kept.">≫ Fast</button>
+        <button data-speed="1">1×</button><button data-speed="2" class="adv">2×</button><button data-speed="5">5×</button><button data-speed="30" class="adv">Max</button><button data-speed="ff" data-tip="Fast-forward|Covers hours in seconds: the air runs for a moment, then heat and moisture jump ahead with that air flow held. Fine detail in the air is lost; the heat and water balance is kept.">≫ Fast</button>
       </div>
       <div class="clock" data-tip="Clock|Simulated time since Restart, and how fast it is really running."><span id="clock">0:00</span><span id="rate" class="dim">1.0×</span></div>
     </div>
@@ -70,10 +70,10 @@
     <button data-tool="room" data-tip="Room (B)|Drag a box to make four walls at once."><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" stroke-width="3"/></svg><span>Room</span></button>
     <button data-tool="window" data-tip="Window (N)|Click a wall to put a window in it, or drag along the wall to size it."><svg viewBox="0 0 24 24"><path d="M2 12h5M17 12h5" stroke-width="4"/><path d="M7 12h10M7 9v6M17 9v6" stroke-width="1.5"/></svg><span>Window</span></button>
     <button data-tool="door" data-tip="Door (D)|Click a wall to put a door in it, or drag along the wall to size it."><svg viewBox="0 0 24 24"><path d="M2 18h5M17 18h5" stroke-width="4"/><path d="M7 18V8a10 10 0 0 1 10 10" stroke-width="1.5"/></svg><span>Door</span></button>
-    <button data-tool="gap" data-tip="Opening (I)|A way through a wall with no door in it: a doorway, an archway or a pass-through. Click a wall, or drag along it to size it."><svg viewBox="0 0 24 24"><path d="M2 18h5M17 18h5" stroke-width="4"/><path d="M7 18V7h10v11" stroke-width="1.5"/></svg><span>Opening</span></button>
+    <button data-tool="gap" class="adv" data-tip="Opening (I)|A way through a wall with no door in it: a doorway, an archway or a pass-through. Click a wall, or drag along it to size it."><svg viewBox="0 0 24 24"><path d="M2 18h5M17 18h5" stroke-width="4"/><path d="M7 18V7h10v11" stroke-width="1.5"/></svg><span>Opening</span></button>
     <button data-tool="vent" class="adv" data-tip="Vent (G)|A louvred vent in a wall or roof, such as attic vents under the eaves or at the ridge. Double-click to open or shut."><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1.5"/><path d="M7 10h10M7 14h10"/></svg><span>Vent</span></button>
     <button data-tool="erase" data-tip="Erase (E)|Click a wall, window, door or device to remove it."><svg viewBox="0 0 24 24"><path d="M8 20h12M5 15l9-10 6 5-9 10H8z"/></svg><span>Erase</span></button>
-    <button data-tool="measure" data-tip="Measure (Q)|Drag between two points to see the distance."><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2"/></svg><span>Measure</span></button>
+    <button data-tool="measure" class="adv" data-tip="Measure (Q)|Drag between two points to see the distance."><svg viewBox="0 0 24 24"><path d="M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2"/></svg><span>Measure</span></button>
     <button data-tool="blueprint" class="wide adv" data-tip="Blueprint|A picture of a floor plan laid under the drawing: set its scale, then trace the walls over it."><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M3 10h9v10M12 14h9M8 4v6"/></svg><span>Blueprint</span></button>
     <!-- the things to place are listed here by app.js (THINGS), from their definitions in scene.js -->
   </nav>
@@ -104,7 +104,7 @@
     <header id="dockHead">
       <button id="dockToggle" type="button" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg><span>Sensor chart</span></button>
       <div class="chips" id="chartChips">
-        <button data-q="temp">Temperature</button><button data-q="speed">Air speed</button><button data-q="rh">Humidity</button><button data-q="co2">CO₂</button><button data-q="smoke">Smoke</button>
+        <button data-q="temp">Temperature</button><button data-q="speed">Air speed</button><button data-q="rh" class="adv">Humidity</button><button data-q="co2" class="adv">CO₂</button><button data-q="smoke">Smoke</button>
       </div>
       <div class="spacer"></div>
       <button id="btnAddSensor" type="button" class="btn small" data-tip="Add a sensor|Then click where you want to measure. Up to eight.">+ Sensor</button>
@@ -120,7 +120,7 @@
 
   <aside id="side">
     <section id="levelBox">
-      <div class="seg" id="levelSeg" role="group" aria-label="How much is shown"><button type="button" data-level="simple" data-tip="Simple|The basics: rooms, windows and doors, heating, cooling, fans and the weather. A good place to start.">Simple</button><button type="button" data-level="advanced" data-tip="Advanced|Everything: storeys, a roof, ducts, how walls and ceilings are built, what is under the floor, the loads report and more.">Advanced</button></div>
+      <div class="seg" id="levelSeg" role="group" aria-label="How much is shown"><button type="button" data-level="simple" data-tip="Simple|Just the basics, to try it out: a few tools, a few things to put in a room, and the weather.">Simple</button><button type="button" data-level="advanced" data-tip="Advanced|Everything: storeys, a roof, ducts, how walls and ceilings are built, what is under the floor, the loads report and more.">Advanced</button></div>
       <p class="hintline" id="levelText"></p>
     </section>
     <section id="note" hidden>
@@ -131,20 +131,20 @@
     <section>
       <h2>Show</h2>
       <div class="chips" id="layerChips">
-        <button data-layer="temp">Temperature</button><button data-layer="speed">Air speed</button><button data-layer="rh">Humidity</button><button data-layer="smoke">Smoke</button><button data-layer="co2">CO₂</button><button data-layer="pressure">Pressure</button>
+        <button data-layer="temp">Temperature</button><button data-layer="speed">Air speed</button><button data-layer="rh" class="adv">Humidity</button><button data-layer="smoke">Smoke</button><button data-layer="co2" class="adv">CO₂</button><button data-layer="pressure" class="adv">Pressure</button>
       </div>
-      <label class="check"><input type="checkbox" id="chkParticles" checked><span>Flow lines (moving air)</span></label>
-      <label class="check"><input type="checkbox" id="chkLabels" checked><span>Names on the picture</span></label>
-      <label class="check"><input type="checkbox" id="chkDims" checked><span>Sizes on the picture</span></label>
+      <label class="check adv"><input type="checkbox" id="chkParticles" checked><span>Flow lines (moving air)</span></label>
+      <label class="check adv"><input type="checkbox" id="chkLabels" checked><span>Names on the picture</span></label>
+      <label class="check adv"><input type="checkbox" id="chkDims" checked><span>Sizes on the picture</span></label>
       <label class="check adv" id="shadowRow"><input type="checkbox" id="chkShadows" checked><span>Shadows (3D)</span></label>
-      <label class="check" id="cloudRow"><input type="checkbox" id="chkCloud" checked><span>Air through the room (3D, with 3D air)</span></label>
+      <label class="check adv" id="cloudRow"><input type="checkbox" id="chkCloud" checked><span>Air through the room (3D, with 3D air)</span></label>
       <label class="check adv" id="fadeRow"><input type="checkbox" id="chkFade" checked><span>See through the near walls (3D)</span></label>
       <label class="check adv" id="ceilRow"><input type="checkbox" id="chkCeil" checked><span>Ceiling, see-through (3D)</span></label>
       <div id="rangeRow" class="row3 adv">
         <label class="check"><input type="checkbox" id="chkAuto" checked><span>Auto colour range</span></label>
         <input type="number" id="rangeLo" class="num" step="1" disabled aria-label="Coldest colour"><input type="number" id="rangeHi" class="num" step="1" disabled aria-label="Hottest colour">
       </div>
-      <div id="sliceRow"></div>
+      <div id="sliceRow" class="adv"></div>
     </section>
 
     <section id="toolOpts" hidden>
@@ -158,7 +158,7 @@
     </section>
 
     <section>
-      <h2>Conditions</h2>
+      <h2><span class="adv">Conditions</span><span class="simple-only">Weather</span></h2>
       <div id="envBody"></div>
     </section>
 
@@ -194,56 +194,271 @@
 <style id="rpPage"></style>
 <div id="guide" hidden>
   <div class="guide-card" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
-    <h1 id="guideTitle">How Airflow Lab works</h1>
-    <p class="lead">You build a room, put things in it that heat, cool or move air, and watch what the air does. The picture is a live simulation of real air, not an animation.</p>
-    <div class="guide-cols">
-      <section>
-        <h2>What you are looking at</h2>
-        <ul>
-          <li><b>The colours</b> are the air temperature: blue is cold, red is hot. The scale is at the bottom left.</li>
-          <li><b>The white streaks</b> are moving air. Longer streaks mean faster air.</li>
-          <li><b>The bars</b> are walls. Air closed in by them is a room; everything else is outdoors.</li>
-          <li><b>The blocks</b> are things you placed. Each has its name beside it:</li>
-        </ul>
-        <div id="guideKey" class="key"></div>
-        <ul class="after-key">
-          <li><b>Point at anything</b> to see what it is, what it does and its reading.</li>
-          <li><b>Click inside a room</b> for its square feet, cubic feet, CFM and air changes per hour.</li>
-          <li><b>Simple and Advanced</b>, at the top right: Simple shows the basics, enough to draw rooms, heat and cool them and change the weather. Advanced shows everything: storeys, a roof, ducts, how walls and ceilings are built, what is under the floor, the loads report. A layout is the same in both, and you can switch at any time.</li>
-        </ul>
-      </section>
-      <section>
-        <h2>Build</h2>
-        <ul>
-          <li>Pick a tool on the left, then draw on the picture. <b>Room</b> makes four walls from one drag. A card at the top right says what the tool makes and how to use it. The tools work the same in the <b>floor plan</b> and in <b>3D</b>.</li>
-          <li><b>Sizes can be typed:</b> while drawing a wall, point the way it goes, type its length (12' 6", 12.5, or 3.8 m) and press Enter. With <b>Room</b>, type the inside size on the right and click. Click a wall later and type a new <b>Length</b>: what is joined to its far end moves with it.</li>
-          <li class="adv"><b>Blueprint</b> lays a picture of a floor plan under the drawing to trace over: choose the picture, click the two ends of a length you know and type it, drag the picture into place, then draw the walls on top. The picture never leaves your computer.</li>
-          <li><b>Window</b> and <b>Door</b> go on a wall: click the wall. Double-click one later to open or close it. <b>Opening</b> is a way through with no door in it: a doorway, an archway, or a pass-through once you raise its bottom.</li>
-          <li>Pick a thing from the list on the left, by its name (a radiator, a baseboard, a bath fan, a range hood, a shower), and click where it goes. The groups fold: click a heading. A see-through preview shows where it will land. Things that belong on a wall (a heat pump head, a baseboard, a range hood, a supply or exhaust grille) click onto the wall you point at, facing the room; hold Alt to place them freely. Things for the ceiling (a bath fan, a ceiling fan, a light) go on the ceiling.</li>
-          <li class="adv"><b>Ducts:</b> place an <b>Air handler</b>, pick <b>Duct</b>, click its front (supply) or back (return), then click your way to a room and double-click. Or click the air handler and press <b>Run a supply duct</b>. Ducts run in the ceiling or the attic; set "Runs through" to "in the open" for a warehouse. Click a duct for its size, CFM and speed; click the air handler for static pressure.</li>
-          <li class="adv"><b>Several at once:</b> Shift+click (or Ctrl+click) adds a thing to what is picked, Shift+drag over empty floor draws a box around more (in 3D, Ctrl+drag), Ctrl+A picks everything. Drag one to move them all; <b>R</b> turns them a quarter turn. <b>Ctrl+C</b> copies, <b>Ctrl+X</b> cuts, <b>Ctrl+V</b> pastes where the pointer is, even into another layout (a window or door goes onto the wall you point at); <b>Ctrl+D</b> duplicates, <b>Delete</b> removes, <b>Ctrl+Z</b> undoes and <b>Ctrl+Y</b> redoes, <b>Ctrl+S</b> saves.</li>
-          <li>Click anything to select it. Its settings appear on the right. Drag to move it, <b>drag the round handle to turn it</b> (or press R), Delete to remove it. In 3D a thing slides over the floor as you drag it, and its blue arrow raises or lowers it; drag anything else to turn the view.</li>
-        </ul>
-        <h2>Run and measure</h2>
-        <ul>
-          <li><b>Pause</b>, <b>Restart</b> and the speed buttons are at the top.</li>
-          <li><b>Floor plan</b>, <b>Side view</b> and <b>3D</b> are three views of the same building. The Side view is an upright cut along the dashed line in the floor plan; drag that line to look somewhere else. (A layout drawn as a side-view slice has no floor plan.) In 3D the things you placed are drawn as what they are, and walls show what they are made of; the shadows can be turned off under <b>Show</b>. With 3D air on, the 3D view also shows the air through the whole room as a see-through cloud: clear where the air is like the rest of its room, coloured where it is warmer, colder, smokier or faster.</li>
-          <li><b>3D air:</b> under Conditions, set "Air moves" to "In 3D" for air that rises and falls. It runs on the graphics card; "In 3D, fine" uses cells half the size for more detail.</li>
-          <li class="adv"><b>Roof:</b> under Conditions, pick a roof (gable, hip, shed or flat), its pitch, the ceiling insulation and the attic vents. It shows in the Side view and 3D; click it for the attic temperature, snow and ice. Under Show, the roof can be see-through, shown or hidden.</li>
-          <li class="adv"><b>Leaks and the floor:</b> under Conditions, pick how leaky the building is (<b>Air leaks</b>) and what is <b>Under the floor</b>: a heated room, a crawl space, a basement or a slab. A new layout starts airtight over a heated room. Over a crawl space or basement, <b>Ground under it</b> can be damp bare earth: the air that comes up through the floor then carries the ground's moisture. Click a room to see what it loses each way.</li>
-          <li class="adv"><b>Fans and pressure:</b> a fan moves what the building lets through. In a shut room it needs a way for air to follow: an open vent, window or door, or a building that leaks (<b>Air leaks</b>). Click a room to see its <b>Pressure</b> against outdoors; click a fan to see how much of its set air it is really moving.</li>
-          <li class="adv"><b>What is in the rooms:</b> floors, walls and furnishings hold heat and water vapour, so a room's air sags only a degree or two when the heating stops, and its humidity takes hours to follow a change. <b>Rooms hold heat and moisture like</b> under Conditions sets how much; pick <b>Nothing</b> to see bare air.</li>
-          <li class="adv"><b>Loads</b> at the top works out, from the drawing, what each room loses on a winter design day and gains on a summer one, and the air it takes to carry that: the numbers heating and cooling are sized from. Click inside a room to give it a <b>name</b>. A wall's <b>R-value</b>, the <b>U-factor</b> and <b>solar heat gain</b> on a window's label and the ceiling's R-value can be typed over the usual ones: click the wall or the window, or choose "An R-value I type" for the ceiling under Conditions. A wall or a ceiling can also be <b>built up layer by layer</b> (choose "Layers I choose"): siding, sheathing, insulation between wood or steel studs, foam board, brick, drywall, each as thick as you type, and the R-value is worked out, framing and all. Over a crawl space or a basement the <b>floor's R-value</b> can be typed, and a door has a <b>kind</b> (solid wood, insulated steel, glass, a dock door insulated or bare): click the door. A building can have <b>more than one storey</b>: <b>+ Storey</b> at the top puts another on top of it, beginning with the outside walls of the storey under it, and the box beside that button picks the storey that is shown and drawn on (name a storey or take one away under Conditions). <b>Add a basement</b> under Conditions puts a storey in the ground under the building: its walls and its floor lose heat to the ground, less the deeper and the further in, and the part of its walls that stands out of the ground loses to the outdoor air (how far that is, the insulation under its slab and the ground's temperature are set there). Click an outside wall of the basement to make it a <b>walk-out side</b>, all above the ground, or to give it its own height out of the ground. With a crawl space under the floor, <b>Work the crawl space out as a space of its own</b> under Conditions gives it its own temperature and humidity from its walls, its earth floor, its vents and the weather: they are among the readings, and the Side view draws it. A ceiling under a storey above and a floor over a storey below lose nothing to outdoors: heat passes through that floor between the two storeys, by what it is built of (<b>Floor between storeys</b> under Conditions); the Loads window adds every storey up, and the 3D and Side views show the whole building. Every storey's air runs, whichever one is shown. <b>Stairs or an open well</b> (under Between storeys in the list of things, placed on the upper of two storeys) is a hole in that storey's floor: in the cold the building draws outdoor air in on the lower storeys, sends it up the stairs and lets it out above, and where it is warmer below than above the two trade places through the opening. Click the stairs to see how much air is passing, or to shut them. A <b>Duct riser</b> (the same list) carries a duct through the floor of the storey it is placed on: draw a duct to it there, and a duct to the same spot on the storey below, where it shows as a dashed ring. The two are then one duct, so one air handler serves registers upstairs and down. Air sent upstairs has to get back: it comes down the stairs, and where there are none it is pushed out through the upper storey's cracks while the lower storey draws as much in from outdoors. The example <b>A house on two storeys</b> has all of this in one small house: stairs, a riser, and one air handler for both storeys. A room can have a <b>ceiling and a floor of its own</b> (a slab under the shop, a crawl space under the offices): click inside the room. It can have a <b>ceiling height of its own</b> too (a high bay beside offices): type it there. The roof follows the rooms: a flat roof steps down over a lower room, and under a sloped roof the attic reaches down to it. For a whole house or a shop, set <b>Field</b> under Conditions to the large one. In the Loads window, drop in a <b>weather file</b> (.epw) for the place to set the design days from its hours, and say what the building is used for to count its <b>ventilation air</b>. With a weather file in, the same window works through <b>the whole year</b> hour by hour: the energy the heating and cooling use, from each heat pump's data sheet, and what it costs at your price for electricity, month by month and by outdoor temperature. <b>Report to print</b>, in the same window, puts the floor plan drawn to scale, the equipment with a tag each, the loads and what the building is made of on sheets to print or save as a PDF. For a shop or a warehouse, the group <b>Shops and warehouses</b> has a rooftop unit with outdoor air and an economizer, a make-up air unit, a unit heater, a roof exhaust fan and a big ceiling fan; type a size into any box to go past its slider. There too are a <b>dock door</b> and an <b>air curtain</b> to hang over a door; a unit heater, a make-up air unit and an air handler's furnace can burn gas, an economizer can go by enthalpy and the outdoor air by CO₂. A <b>VAV box</b> (under Ducted system) goes on the duct to a room or zone: the air handler then holds its supply air at a set temperature and each box lets through what its rooms need. <b>Plants and laboratories</b> has a machine or process, a process cooling unit, a fume hood and a dust collector. In the Loads window, <b>Choosing the equipment</b> sets the loads against what you have drawn: the size to pick, the heat pumps against the cold with the outdoor temperature where they stop keeping up, and the air each room gets against what it needs. <b>Two versions side by side</b>, at the end of that window, keeps the layout as it is so you can change something (the insulation, a unit, the place) and see both: the loads, the year's cost, and the years of savings that pay back what the change costs. Under <b>People, lights and plugs</b> there, a shop or an office can have its people, lights and plugs counted by the floor area (a room can have a <b>use of its own</b>, such as offices beside a warehouse floor), and its <b>hours</b>: the year then counts the people only while they are in, and the temperatures can be set back while it is empty. For a big building, <b>Field</b> under Conditions goes up to 512 ft by 320 ft on cells of 2 ft: everything keeps its real size, and the air is worked out in whole cells, so small things are rougher there.</li>
-          <li class="adv"><b>Heat pumps:</b> click one and tick <b>Set from its data sheet</b> to type in what its maker publishes (the heat it gives and the watts it draws at each outdoor temperature); it then gives and draws that, less in the cold as the sheet says. <b>Runs: On and off</b> makes it start and stop like a single-speed unit: watch it at 1× to Max, with a sensor on the chart.</li>
-          <li>Under <b>Show</b> on the right, switch the colours to air speed, smoke, CO₂ or pressure.</li>
-          <li>Place a <b>Sensor</b> and open the <b>Sensor chart</b> at the bottom to watch readings over time. The chart keeps the average of each stretch of time, with a band for how far the reading swung within it. Click a sensor to have it read the air itself or the way a real room sensor does (air and surfaces, a few minutes behind).</li>
-          <li class="adv">Under Conditions, set the <b>sun</b>, a <b>day and night</b> cycle, and (with a roof) <b>snow and rain</b>. Press <b>≫ Fast</b> to run hours in seconds.</li>
-          <li><b>Examples</b> at the top loads a ready-made layout to play with.</li>
-          <li class="simple-only">This is the short guide, for Simple. Switch to <b>Advanced</b> at the top right and open it again for the rest: roofs, ducts, storeys, air leaks and the loads report.</li>
-        </ul>
-      </section>
+    <div class="guide-head"><h1 id="guideTitle">Guide</h1><span class="dim">How Airflow Lab works, a topic at a time.</span></div>
+    <div class="guide-body">
+      <nav id="guideNav" aria-label="Topics"></nav>
+      <div id="guidePages">
+        <section data-topic="start" data-title="Start here">
+          <h2>Start here</h2>
+          <p class="lead">You build a room, put things in it that heat, cool or move air, and watch what the air does. The picture is a live simulation of real air, not an animation.</p>
+          <h3>What you are looking at</h3>
+          <ul>
+            <li><b>The colours</b> are the air temperature: blue is cold, red is hot. The scale is at the bottom left.</li>
+            <li><b>The white streaks</b> are moving air. Longer streaks mean faster air.</li>
+            <li><b>The walls</b> close in a room. Everything outside them is outdoors.</li>
+            <li><b>Each thing</b> in the room has its name beside it. Point at anything to see what it is and its reading.</li>
+          </ul>
+          <h3>Five things to try</h3>
+          <p class="guide-note">They go with the first of the <b>Examples</b> at the top, <b>Radiator under a cold window</b>.</p>
+          <ol>
+            <li>Click the <b>heater</b> under the window, then untick <b>Switched on</b> on the right. The room cools down.</li>
+            <li><b>Double-click the window</b> to open it. Outdoor air comes in and the room cools faster.</li>
+            <li>Under <b><span class="simple-only">Weather</span><span class="adv">Conditions</span></b> on the right, make it colder outdoors or turn up the wind.</li>
+            <li>Press <b>Side view</b> or <b>3D</b> at the top: the same room from the side, and as a whole.</li>
+            <li>Press <b>≫ Fast</b> to run hours in seconds, and <b>Restart</b> to begin again.</li>
+          </ol>
+          <h3>Simple and Advanced</h3>
+          <p>The switch at the top right picks how much the page shows. <b>Simple</b> keeps to the basics: a few tools, a few things to put in a room, and the weather. <b>Advanced</b> shows everything: a roof, ducts, storeys, how walls are built, the loads report. A layout is the same in both, and you can switch at any time.</p>
+        </section>
+
+        <section data-topic="draw" data-title="Draw a room" hidden>
+          <h2>Draw a room</h2>
+          <ul>
+            <li>Pick <b>Room</b> on the left and drag a box on the picture: four walls at once.</li>
+            <li><b>Wall</b> draws one wall: drag, or click from point to point. Use it to split a room in two.</li>
+            <li><b>Window</b> and <b>Door</b> go on a wall: pick the tool, then click the wall. Drag along the wall for a wider one.</li>
+            <li><b>Double-click</b> a window or a door to open or close it.</li>
+            <li><b>Erase</b> removes what you click. <b>Undo</b> at the top (Ctrl+Z) takes back the last change.</li>
+            <li>A card at the top right of the picture says what the tool you picked does.</li>
+            <li>Click a wall or a window afterwards to choose what it is made of. It changes how much heat gets through.</li>
+            <li>For a clean start, pick <b>Empty floor plan</b> under <b>Examples</b>.</li>
+            <li class="adv"><b>Sizes can be typed:</b> while drawing a wall, point the way it goes, type its length (12' 6", 12.5, or 3.8 m) and press Enter. With <b>Room</b>, type the inside size on the right and click.</li>
+            <li class="adv">Click a wall later and type a new <b>Length</b>: what is joined to its far end moves with it.</li>
+            <li class="adv"><b>Opening</b> is a way through a wall with no door in it: a doorway, an archway, or a pass-through once you raise its bottom.</li>
+            <li class="adv"><b>Vent</b> is a louvred vent in a wall or a roof. Double-click it to open or shut it.</li>
+            <li class="adv"><b>Measure</b>: drag between two points to see the distance.</li>
+            <li class="adv">The tools work the same in the <b>floor plan</b> and in <b>3D</b>.</li>
+          </ul>
+        </section>
+
+        <section data-topic="things" data-title="Put things in it" hidden>
+          <h2>Put things in it</h2>
+          <ul>
+            <li>Pick a thing from the list on the left (a radiator, a fan, a person) and click where it goes. A see-through preview shows where it will land.</li>
+            <li><b>Click a thing</b> to select it. Its settings appear on the right: its switch, how much heat or air it gives, its thermostat.</li>
+            <li><b>Drag</b> a thing to move it. <b>Drag its round handle to turn it</b> (or press R). Delete removes it.</li>
+            <li>Things that belong on a wall, such as a heat pump head, click onto the wall you point at, facing the room.</li>
+            <li>A <b>Smoke source</b> makes the path of the air easy to see: switch the colours to <b>Smoke</b> under <b>Show</b>.</li>
+            <li class="adv">The list is in groups that fold: click a heading.</li>
+            <li class="adv">Hold Alt to place a wall thing freely. Things for the ceiling (a bath fan, a ceiling fan, a light) go on the ceiling.</li>
+            <li class="adv">In 3D a thing slides over the floor as you drag it, and its blue arrow raises or lowers it. Drag anything else to turn the view.</li>
+            <li class="adv"><b>Several at once:</b> Shift+click (or Ctrl+click) adds a thing to what is picked. Shift+drag over empty floor draws a box around more (in 3D, Ctrl+drag). Drag one to move them all. The topic <b>Keys</b> has copy, paste and the rest.</li>
+          </ul>
+          <div class="adv">
+            <h3>The colour of each kind of thing</h3>
+            <div id="guideKey" class="key"></div>
+          </div>
+        </section>
+
+        <section data-topic="run" data-title="Run it and look" hidden>
+          <h2>Run it and look</h2>
+          <ul>
+            <li><b>Pause</b>, <b>Restart</b> and the speed buttons are at the top. <b>≫ Fast</b> covers hours in seconds.</li>
+            <li><b>Floor plan</b>, <b>Side view</b> and <b>3D</b> are three views of the same building. The Side view is an upright cut along the dashed line in the floor plan: drag that line to look somewhere else.</li>
+            <li>Under <b>Show</b> on the right, switch the colours from temperature to air speed or smoke<span class="adv">, humidity, CO₂ or pressure</span>.</li>
+            <li>Place a <b>Sensor</b> and open the <b>Sensor chart</b> at the bottom to watch its readings over time.</li>
+            <li><b>Click inside a room</b> for its size and what its air is doing.</li>
+            <li>Roll the mouse wheel to zoom, right-drag to move the view. <b>Fit</b> shows everything again.</li>
+            <li><b>Save</b> keeps the layout in a file on your computer and <b>Open</b> brings it back. Nothing is sent anywhere.</li>
+            <li class="adv">The chart keeps the average of each stretch of time, with a band for how far the reading swung within it.</li>
+            <li class="adv">Click a sensor to have it read the air itself, or the way a real room sensor does: air and surfaces, a few minutes behind.</li>
+            <li class="adv">In 3D the things you placed are drawn as what they are, and walls show what they are made of. With 3D air on, the 3D view also shows the air through the whole room as a see-through cloud: clear where the air is like the rest of its room, coloured where it is warmer, colder, smokier or faster.</li>
+            <li class="adv">The shadows, the cloud and the see-through walls of the 3D view can be turned off under <b>Show</b>.</li>
+            <li class="adv">A layout drawn as a side-view slice has no floor plan.</li>
+          </ul>
+        </section>
+
+        <section data-topic="weather" data-title="The weather" hidden>
+          <h2>The weather</h2>
+          <ul>
+            <li>Under <b><span class="simple-only">Weather</span><span class="adv">Conditions</span></b> on the right, set the <b>Outdoor temperature</b>, the <b>Wind</b> and the <b>Sun</b>.</li>
+            <li><b>Rooms start at</b> is the temperature the rooms have after <b>Restart</b>.</li>
+            <li>Colder outdoors, more wind, an open window: the heating has more to do. Click a heater to see what it is giving right now.</li>
+            <li>With the sun on, it warms the walls it shines on and comes in through the windows on that side.</li>
+            <li class="adv">The wind's direction, the outdoor humidity and where the sun stands are there too.</li>
+            <li class="adv"><b>Weather</b> under Conditions sets a <b>day and night</b> cycle, and with a roof <b>snow and rain</b>. Press <b>≫ Fast</b> to run through the hours.</li>
+          </ul>
+        </section>
+
+        <section data-topic="air" data-title="3D air, leaks and pressure" class="adv" hidden>
+          <h2>3D air, leaks and pressure</h2>
+          <ul>
+            <li><b>3D air:</b> under Conditions, set "Air moves" to "In 3D" for air that rises and falls. It runs on the graphics card. "In 3D, fine" uses cells half the size for more detail.</li>
+            <li><b>Air leaks:</b> under Conditions, pick how leaky the building is. A new layout starts airtight.</li>
+            <li><b>Fans and pressure:</b> a fan moves what the building lets through. In a shut room it needs a way for air to follow: an open vent, window or door, or a building that leaks.</li>
+            <li>Click a room to see its <b>Pressure</b> against outdoors. Click a fan to see how much of its set air it is really moving.</li>
+            <li><b>What is in the rooms:</b> floors, walls and furnishings hold heat and water vapour. So a room's air sags only a degree or two when the heating stops, and its humidity takes hours to follow a change.</li>
+            <li><b>Rooms hold heat and moisture like</b> under Conditions sets how much. Pick <b>Nothing</b> to see bare air.</li>
+          </ul>
+        </section>
+
+        <section data-topic="shell" data-title="Roof, floor and basement" class="adv" hidden>
+          <h2>Roof, floor and basement</h2>
+          <h3>Roof</h3>
+          <ul>
+            <li>Under Conditions, pick a roof (gable, hip, shed or flat), its pitch, the ceiling insulation and the attic vents.</li>
+            <li>It shows in the Side view and in 3D. Click it for the attic temperature, snow and ice. Under Show, the roof can be see-through, shown or hidden.</li>
+          </ul>
+          <h3>Under the floor</h3>
+          <ul>
+            <li>Under Conditions, pick what is <b>Under the floor</b>: a heated room, a crawl space, a basement or a slab. A new layout starts over a heated room.</li>
+            <li>Over a crawl space or a basement, <b>Ground under it</b> can be damp bare earth: the air that comes up through the floor then carries the ground's moisture.</li>
+            <li>Over a crawl space or a basement the floor's <b>R-value</b> can be typed.</li>
+            <li>Click a room to see what it loses each way.</li>
+          </ul>
+          <h3>A basement</h3>
+          <ul>
+            <li><b>Add a basement</b> under Conditions puts a storey in the ground under the building. Its walls and its floor lose heat to the ground, less the deeper and the further in. The part of its walls that stands out of the ground loses to the outdoor air.</li>
+            <li>How far the walls stand out, the insulation under the slab and the ground's temperature are set there.</li>
+            <li>Click an outside wall of the basement to make it a <b>walk-out side</b>, all above the ground, or to give it its own height out of the ground.</li>
+          </ul>
+          <h3>A crawl space of its own</h3>
+          <ul>
+            <li>With a crawl space under the floor, tick <b>Work the crawl space out as a space of its own</b> under Conditions. It then has its own temperature and humidity, from its walls, its earth floor, its vents and the weather.</li>
+            <li>They are among the readings, and the Side view draws the crawl space.</li>
+          </ul>
+          <h3>A room unlike the rest</h3>
+          <ul>
+            <li>A room can have a <b>ceiling and a floor of its own</b> (a slab under the shop, a crawl space under the offices) and a <b>ceiling height of its own</b> (a high bay beside offices): click inside the room.</li>
+            <li>The roof follows the rooms: a flat roof steps down over a lower room, and under a sloped roof the attic reaches down to it.</li>
+          </ul>
+        </section>
+
+        <section data-topic="built" data-title="How walls and windows are built" class="adv" hidden>
+          <h2>How walls, windows and doors are built</h2>
+          <ul>
+            <li>Click a wall to type its <b>R-value</b> over the usual one. Click a window to type the <b>U-factor</b> and <b>solar heat gain</b> from its label.</li>
+            <li>For the ceiling, choose "An R-value I type" under Conditions.</li>
+            <li>A wall or a ceiling can be <b>built up layer by layer</b> (choose "Layers I choose"): siding, sheathing, insulation between wood or steel studs, foam board, brick, drywall, each as thick as you type. The R-value is worked out, framing and all.</li>
+            <li>A door has a <b>kind</b>: solid wood, insulated steel, glass, or a dock door, insulated or bare. Click the door.</li>
+          </ul>
+        </section>
+
+        <section data-topic="storeys" data-title="Storeys and stairs" class="adv" hidden>
+          <h2>Storeys and stairs</h2>
+          <ul>
+            <li><b>+ Storey</b> at the top puts another storey on the building. It begins with the outside walls of the storey under it.</li>
+            <li>The box beside that button picks the storey that is shown and drawn on. Name a storey or take one away under Conditions.</li>
+            <li>Every storey's air runs, whichever one is shown. The 3D and Side views show the whole building, and the Loads window adds every storey up.</li>
+            <li>A ceiling under a storey above and a floor over a storey below lose nothing to outdoors. Heat passes through that floor between the two storeys, by what it is built of: <b>Floor between storeys</b> under Conditions.</li>
+          </ul>
+          <h3>Stairs</h3>
+          <ul>
+            <li><b>Stairs or an open well</b> is under <b>Between storeys</b> in the list of things. Place it on the upper of two storeys: it is a hole in that storey's floor.</li>
+            <li>In the cold the building draws outdoor air in on the lower storeys, sends it up the stairs and lets it out above. Where it is warmer below than above, the two trade places through the opening.</li>
+            <li>Click the stairs to see how much air is passing, or to shut them.</li>
+          </ul>
+          <h3>A duct from one storey to the next</h3>
+          <ul>
+            <li>A <b>Duct riser</b> (the same list) carries a duct through the floor of the storey it is placed on. Draw a duct to it there, and a duct to the same spot on the storey below, where it shows as a dashed ring.</li>
+            <li>The two are then one duct, so one air handler serves registers upstairs and down.</li>
+            <li>Air sent upstairs has to get back. It comes down the stairs. Where there are none it is pushed out through the upper storey's cracks, while the lower storey draws as much in from outdoors.</li>
+            <li>The example <b>A house on two storeys</b> has all of this in one small house: stairs, a riser, and one air handler for both storeys.</li>
+          </ul>
+        </section>
+
+        <section data-topic="ducts" data-title="Ducts and air handlers" class="adv" hidden>
+          <h2>Ducts and air handlers</h2>
+          <ol>
+            <li>Place an <b>Air handler</b>.</li>
+            <li>Pick <b>Duct</b> and click the air handler's front (supply) or its back (return).</li>
+            <li>Click your way to a room and double-click: the run ends in a register.</li>
+          </ol>
+          <ul>
+            <li>Or click the air handler and press <b>Run a supply duct</b>.</li>
+            <li>Ducts run in the ceiling or the attic. Set "Runs through" to "in the open" for a warehouse.</li>
+            <li>Click a duct for its size, CFM and speed. Click the air handler for its static pressure.</li>
+            <li>An air handler can bring in <b>outdoor air</b>, with an economizer that goes by temperature or by enthalpy, and the outdoor air can go by CO₂: click the unit.</li>
+            <li>A <b>VAV box</b> (under Ducted system) goes on the duct to a room or a zone. The air handler then holds its supply air at a set temperature, and each box lets through what its rooms need.</li>
+          </ul>
+        </section>
+
+        <section data-topic="pumps" data-title="Heat pumps" class="adv" hidden>
+          <h2>Heat pumps</h2>
+          <ul>
+            <li>Click a heat pump and tick <b>Set from its data sheet</b> to type in what its maker publishes: the heat it gives and the watts it draws at each outdoor temperature.</li>
+            <li>It then gives and draws that, less in the cold as the sheet says.</li>
+            <li><b>Runs: On and off</b> makes it start and stop like a single-speed unit. Watch it at 1× to Max, with a sensor on the chart.</li>
+          </ul>
+        </section>
+
+        <section data-topic="big" data-title="Shops, warehouses and plants" class="adv" hidden>
+          <h2>Shops, warehouses and plants</h2>
+          <ul>
+            <li>The group <b>Shops and warehouses</b> in the list of things has a rooftop unit with outdoor air and an economizer, a make-up air unit, a unit heater, a roof exhaust fan and a big ceiling fan.</li>
+            <li>There too are a <b>dock door</b> and an <b>air curtain</b> to hang over a door.</li>
+            <li>A unit heater, a make-up air unit and an air handler's furnace can burn gas.</li>
+            <li><b>Plants and laboratories</b> has a machine or process, a process cooling unit, a fume hood and a dust collector.</li>
+            <li>Type a size into any box to go past its slider.</li>
+            <li>For a whole house or a shop, set <b>Field</b> under Conditions to the large one.</li>
+            <li>For a big building, <b>Field</b> goes up to 512 ft by 320 ft on cells of 2 ft. Everything keeps its real size, and the air is worked out in whole cells, so small things are rougher there.</li>
+          </ul>
+        </section>
+
+        <section data-topic="loads" data-title="Loads, the year and the report" class="adv" hidden>
+          <h2>Loads, the year and the report</h2>
+          <ul>
+            <li><b>Loads</b> at the top works out, from the drawing, what each room loses on a winter design day and gains on a summer one, and the air it takes to carry that. Heating and cooling are sized from these numbers.</li>
+            <li>Click inside a room to give it a <b>name</b>.</li>
+          </ul>
+          <h3>In the Loads window</h3>
+          <ul>
+            <li>Drop in a <b>weather file</b> (.epw) for the place, to set the design days from its hours.</li>
+            <li>Say what the building is used for, to count its <b>ventilation air</b>.</li>
+            <li>Under <b>People, lights and plugs</b>, a shop or an office can have them counted by the floor area, and a room can have a <b>use of its own</b>, such as offices beside a warehouse floor.</li>
+            <li>Give the building its <b>hours</b>: the year then counts the people only while they are in, and the temperatures can be set back while it is empty.</li>
+            <li><b>The whole year:</b> with a weather file in, the window works through the year hour by hour: the energy the heating and cooling use, from each heat pump's data sheet, and what it costs at your price for electricity, month by month and by outdoor temperature.</li>
+            <li><b>Choosing the equipment</b> sets the loads against what you have drawn: the size to pick, the heat pumps against the cold with the outdoor temperature where they stop keeping up, and the air each room gets against what it needs.</li>
+            <li><b>Two versions side by side</b>, at the end of the window, keeps the layout as it is so you can change something (the insulation, a unit, the place) and see both: the loads, the year's cost, and the years of savings that pay back what the change costs.</li>
+            <li><b>Report to print</b> puts the floor plan drawn to scale, the equipment with a tag each, the loads and what the building is made of on sheets to print or save as a PDF.</li>
+          </ul>
+        </section>
+
+        <section data-topic="trace" data-title="Tracing a blueprint" class="adv" hidden>
+          <h2>Tracing a blueprint</h2>
+          <p><b>Blueprint</b> on the left lays a picture of a floor plan under the drawing, to trace over.</p>
+          <ol>
+            <li>Choose the picture.</li>
+            <li>Click the two ends of a length you know, and type that length.</li>
+            <li>Drag the picture into place.</li>
+            <li>Draw the walls on top.</li>
+          </ol>
+          <p>The picture never leaves your computer.</p>
+        </section>
+
+        <section data-topic="keys" data-title="Keys" class="adv" hidden>
+          <h2>Keys</h2>
+          <dl class="guide-keys">
+            <dt>Space</dt><dd>Play or pause</dd>
+            <dt>1, 2, 3</dt><dd>Floor plan, Side view, 3D</dd>
+            <dt>0</dt><dd>Fit the whole field in the picture</dd>
+            <dt>V, W, B</dt><dd>Select, Wall, Room</dd>
+            <dt>N, D, I, G</dt><dd>Window, Door, Opening, Vent</dd>
+            <dt>E, Q, T</dt><dd>Erase, Measure, Sensor</dd>
+            <dt>R</dt><dd>Turn what is picked a quarter turn</dd>
+            <dt>Delete</dt><dd>Remove what is picked</dd>
+            <dt>Ctrl+A</dt><dd>Pick everything</dd>
+            <dt>Ctrl+C, Ctrl+X</dt><dd>Copy, cut</dd>
+            <dt>Ctrl+V</dt><dd>Paste where the pointer is, even into another layout. A window or a door goes onto the wall you point at.</dd>
+            <dt>Ctrl+D</dt><dd>Duplicate</dd>
+            <dt>Ctrl+Z, Ctrl+Y</dt><dd>Undo, redo</dd>
+            <dt>Ctrl+S</dt><dd>Save</dd>
+          </dl>
+          <p>A thing in the list on the left shows its own key when you point at it.</p>
+        </section>
+      </div>
     </div>
-    <div class="guide-foot"><button id="guideClose" type="button" class="btn primary">Got it</button><span class="dim">Open this again any time with the Guide button at the top.</span></div>
+    <div class="guide-foot"><button id="guidePrev" type="button" class="btn">Back</button><button id="guideNext" type="button" class="btn">Next</button><span class="spacer"></span><span class="dim" id="guideAgain">Open this again any time with the Guide button at the top.</span><button id="guideClose" type="button" class="btn primary">Got it</button></div>
     <p class="guide-about">Airflow Lab <span id="appVersion">0.8.0</span> · free and open source (MIT) · everything runs in this browser, nothing is sent anywhere · <a href="https://github.com/jamesccupps/Airflow-Lab" target="_blank" rel="noopener">source, ideas and problems on GitHub</a></p>
   </div>
 </div>

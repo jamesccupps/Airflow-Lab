@@ -87,14 +87,24 @@ known limit. This file is what to keep in mind when changing or publishing it.
 - Simple and Advanced (`state.level`, kept in the prefs; the switch is `#levelSeg` at the top of `#side`). **Simple only
   hides controls**: what it leaves out carries the class `adv`, hidden by the style sheet while `body` has the class
   `simple`; `simple-only` is said only in Simple. Nothing in a layout or a solver may ever go by the level. Fixed parts
-  of the page carry `adv` in `index.html` (the Loads button, + Storey, the Vent and Blueprint tools, the 3D extras under
-  Show, the long Guide points); the list of things goes by `SIMPLE_TOOLS`, the examples by `SIMPLE_EXAMPLES`
+  of the page carry `adv` in `index.html` (the Loads button, + Storey, the Opening, Vent, Measure and Blueprint tools, two
+  of the speeds, every tick box under Show, the humidity, CO2 and pressure colours); the list of things goes by `SIMPLE_TOOLS`, the examples by `SIMPLE_EXAMPLES`
   (`fillExamples`), and the panels are marked after they are drawn: `renderSel`, `renderToolOpts` and `renderEnv` are
   thin wrappers that call the real ones (`renderSel0`, ...) and then `tagLevel`, which keeps the settings whose label
   is in `KEEP_SEL` / `KEEP_ENV` and gives a line of explanation the fate of the setting above it. **A new setting is
   advanced until its label is added to one of those lists.** A first visit starts in Simple (no prefs and the Guide not
   seen); the page tests and `tools/shots.mjs` begin with the Guide seen, so they run in Advanced. Change it with a real
-  click test in both levels (`setLevel`).
+  click test in both levels (`setLevel`). **Simple is kept short on purpose** (he found the first, longer one "not
+  actually that simple"): add to it only when asked. Its colours and chart readings are `SIMPLE_LAYERS`; going to
+  Simple puts a colour or a chart reading it has no button for back on temperature, which is the one thing the switch
+  changes. Its list of things is flat under one heading (the group headings carry `adv`), and Conditions is headed
+  Weather there.
+- The Guide (`#guide`) is topics, one shown at a time: each is a `section` in `#guidePages` with `data-topic` and
+  `data-title` (the name in the list on the left, built by `app.js`), and `adv` on the ones Simple leaves out.
+  `showTopic`, `stepTopic`, `guideTopics`; it opens where it was left (`guide.topic`). **Keep every point to a sentence
+  or two**: a new feature gets a point in the topic it belongs to, or a new topic, never a long paragraph. The first
+  topic's five things to try go with the first example: change them together. Text that names the panel says
+  Weather in Simple and Conditions in Advanced (two spans, `simple-only` and `adv`).
 - Picking: `state.sel` is the one thing picked (or a room, or the roof); with two or more, `state.multi` lists them all
   and `state.sel` is the last. Use `app.picked()` and `app.isPicked(type, id)` for anything that should work on
   several; `select()` ends a pick of several. Copy and paste are `grab` / `dropCopy` in `app.js`; a new kind of

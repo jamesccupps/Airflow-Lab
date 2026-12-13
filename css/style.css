@@ -182,7 +182,7 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .field { display: grid; grid-template-columns: minmax(0, 1fr) 116px; gap: 4px 8px; align-items: center; margin-bottom: 8px; }
 .field > label { color: var(--text); }
 .field .with-unit { display: flex; align-items: center; gap: 5px; }
-.field .unit { color: var(--dim); font-size: 11px; min-width: 30px; }
+.field .unit { color: var(--dim); font-size: 11px; min-width: 30px; flex: none; }
 .field input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; height: 16px; }
 .num, .field select, .field input[type=number], .field input[type=text], .storey-row input[type=text] {
   font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; height: 26px;
@@ -198,6 +198,8 @@ body:not(.simple) .simple-only { display: none !important; }
 #levelSeg { margin-bottom: 8px; }
 #levelSeg button { flex: 1; }
 #levelText { font-size: 12px; margin-bottom: 8px; }
+/* Simple: the things to put in a room are one short list, whatever was folded in Advanced */
+body.simple #tools button.item:not(.adv)[hidden] { display: flex !important; }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
 .linkish:hover { color: #fff; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
@@ -371,20 +373,38 @@ body:not(.simple) .simple-only { display: none !important; }
 
 /* guide */
 #guide { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgba(5, 7, 10, .68); }
+/* (a list of topics on the left, one topic on the right; the card keeps its size from topic to topic) */
 .guide-card {
-  width: min(800px, 100%); max-height: 100%; overflow: auto; padding: 22px 24px 18px; user-select: text;
+  width: min(860px, 100%); height: min(730px, 100%); display: flex; flex-direction: column; overflow: hidden;
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .6);
 }
-.guide-card h1 { margin: 0 0 6px; font-size: 19px; }
-.guide-card .lead { margin: 0 0 16px; color: #bcc6d2; line-height: 1.5; font-size: 13.5px; }
-.guide-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
-@media (max-width: 720px) { .guide-cols { grid-template-columns: 1fr; } }
-.guide-card h2 { margin: 0 0 7px; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
-.guide-card ul + h2 { margin-top: 15px; }
-.guide-card ul { margin: 0; padding-left: 17px; line-height: 1.5; }
-.guide-card li { margin-bottom: 5px; }
-.guide-card ul.after-key { margin-top: 9px; }
-.key { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; margin: 6px 0 0 17px; }
+.guide-head { display: flex; align-items: baseline; gap: 12px; padding: 15px 22px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.guide-card h1 { margin: 0; font-size: 18px; }
+.guide-body { display: grid; grid-template-columns: 214px 1fr; flex: 1; min-height: 0; }
+#guideNav { display: flex; flex-direction: column; gap: 1px; padding: 10px 8px; overflow: auto; border-right: 1px solid var(--line); background: rgba(0, 0, 0, .14); }
+#guideNav button { font: inherit; font-size: 13px; text-align: left; color: #aab5c2; background: none; border: 1px solid transparent; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+#guideNav button:hover { color: var(--text); background: var(--panel-2); }
+#guideNav button.on { color: #fff; background: #24384a; border-color: var(--accent); }
+#guideNav button.more { margin-top: 8px; color: var(--accent); font-size: 12px; }
+#guidePages { overflow: auto; padding: 18px 24px 20px; user-select: text; line-height: 1.55; font-size: 13.5px; }
+#guidePages section[hidden] { display: none; }
+.guide-card h2 { margin: 0 0 10px; font-size: 17px; font-weight: 600; color: #fff; }
+.guide-card h3 { margin: 16px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: .6px; text-transform: uppercase; color: var(--dim); }
+.guide-card .lead { margin: 0 0 4px; color: #c8d1dc; font-size: 14px; }
+.guide-card p { margin: 0 0 8px; }
+.guide-card .guide-note { color: var(--dim); font-size: 12.5px; }
+.guide-card ul, .guide-card ol { margin: 0 0 4px; padding-left: 19px; }
+.guide-card li { margin-bottom: 6px; }
+.guide-card ol li::marker { color: var(--accent); font-weight: 600; }
+.guide-keys { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 12px; }
+.guide-keys dt { color: #fff; font-weight: 600; white-space: nowrap; }
+.guide-keys dd { margin: 0; }
+@media (max-width: 720px) {
+  .guide-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  #guideNav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); max-height: 132px; }
+  #guideAgain { display: none; }
+}
+.key { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 12px; margin: 6px 0 0; }
 .key div { display: flex; align-items: center; gap: 7px; }
 .key i { width: 14px; height: 14px; border-radius: 3px; flex: none; border: 1px solid rgba(0, 0, 0, .45); }
 /* the tool card: what the picked tool makes and how to use it */
@@ -402,8 +422,10 @@ body:not(.simple) .simple-only { display: none !important; }
 .tc-warn { margin: 6px 0 0; color: #ffcf7a; }
 .tc-then { margin: 6px 0 0; color: #b9c4d0; }
 .tc-keys { margin: 6px 0 0; color: var(--dim); font-size: 11px; }
-.guide-foot { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
-.guide-about { margin: 14px 0 0; padding-top: 11px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; line-height: 1.5; }
+.guide-foot { display: flex; align-items: center; gap: 10px; padding: 11px 22px; border-top: 1px solid var(--line); flex: none; }
+.guide-foot .spacer { flex: 1; }
+.guide-foot .dim { font-size: 12px; }
+.guide-about { margin: 0; padding: 8px 22px 11px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px; line-height: 1.5; flex: none; }
 .guide-about a { color: var(--accent); }
 .hintline.warn { color: #ffcf6b; }
 /* a small box on the drawing for typing a length */

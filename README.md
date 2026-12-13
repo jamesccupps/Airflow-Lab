@@ -16,10 +16,13 @@ The picture is a live simulation in real units, not an animation. It runs
 entirely in the browser: no install, no account, no build step, and nothing you
 draw is sent anywhere.
 
-It opens in **Simple**: the tools to draw rooms and put in heaters, coolers and
-fans, and the weather. The switch at the top right turns on **Advanced**, with
-everything below: storeys, roofs, ducts, constructions, the loads report. A
-layout is the same in both.
+It opens in **Simple**, for trying it out: five tools to draw a room, nine
+things to put in it (a radiator, a heat pump, a fan, a person, smoke, a
+sensor), three colours to look at and four weather settings. The switch at the
+top right turns on **Advanced**, with everything below: storeys, roofs, ducts,
+constructions, the loads report. A layout is the same in both. The **Guide**
+is a list of short topics, five of them in Simple, beginning with five things
+to try.
 
 ![A house under snow in 3D: warm rooms, the air in the attic, snow and ice on the roof](docs/house-3d.png)
 
